@@ -1544,3 +1544,45 @@ Decided in the Settings-revamp grilling session (2026-11-17); desktop only
   ARCHITECTURE`) summarizes Automerge CRDT local storage, OS Keychain token
   isolation, and the 15-minute background sync cadence.
 - Guarded by `tests/settings-revamp.spec.ts`.
+
+## Help & tour screen — per-screen rules
+
+Decided in the Help & tour revamp (2026-11-28); desktop only (zero CRDT schema
+changes, `mobile/` untouched).
+
+### Shell & navigation
+
+- **Sidebar stays frozen**: `Help & tour` remains a single entry in
+  `.sidebar-bottom-section`. Inside `.app-main`, `HelpApp` adopts the shared
+  group-shell architecture (`.pomodoro-container.help-shell >
+  .help-shell-inner`, `max-width: 1280px`, `padding: 1.25rem`, `gap: 1.25rem` —
+  exact cross-group padding parity with Focus, Plan, Progress, and Settings).
+- **Header & tab strip**: mono eyebrow `HELP & TOUR` above a dynamic `h1`
+  (`OKR guide` · `About myOKR`), `.plan-tab-strip.help-tabs` underline tabs
+  with module-level in-session tab memory, and static right meta
+  `v{__APP_VERSION__} · Local-first` (hidden at `≤900px`).
+
+### 2-column layout & in-place Walkthrough
+
+- Both tabs use `.help-grid-body` (`minmax(0, 1.35fr) minmax(0, 1fr)`,
+  re-stacking to `minmax(0, 1fr)` at `≤900px`), zero raw hex, `lucide-react`
+  icons only, and strictly **one** solid `--color-primary` CTA per tab
+  (`Launch product tour` on `OKR guide`; `GitHub repository` on `About`).
+- **OKR guide**: left column pairs `THE MYOKR LOOP` (3 stages aligned with
+  `CONTEXT.md` + inline quick-jump navigation buttons to Objectives, Day plan,
+  and Weekly review) with `EFFECTIVE OKR PRACTICES` + external blog link; right
+  rail pairs `INTERACTIVE PRODUCT TOUR` with `QUICK TIPS` (`⌘K`, local-first).
+- **About**: left column shows `<LogoMark />`, version, author, platform/storage
+  metadata, `GitHub repository` CTA, and an outlined `Configure cloud sync`
+  deep-link to `Settings → Cloud sync`; right rail shows `PRIVACY &
+  ARCHITECTURE`.
+- **Walkthrough overlay (`Walkthrough.tsx`)**: launched in-place via React
+  state from `App.tsx` (never `window.location.reload()`, so active timers keep
+  running). Rendered as a native `<dialog class="walkthrough-overlay">` opened
+  via `showModal()` (`overscroll-behavior: contain` on `:modal` and
+  `::backdrop`, `display: flex` scoped to `[open]`), `<LogoMark />` replacing
+  the legacy `🎯` emoji, solid `--color-primary` `.walkthrough-btn-start`,
+  `Back` / `Next` desktop controls, and `×` / `Esc` dismissal that preserves
+  persisted `'dismissed'` state when relaunched.
+- Guarded by `tests/help-revamp.spec.ts` + `help-{darwin,linux}.png` baselines
+  in `tests/visual-regression.spec.ts`.
