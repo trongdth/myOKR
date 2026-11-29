@@ -1,0 +1,407 @@
+/*
+  Help & tour shell & tab views (OKR guide · About)
+  Mirrors .focus-shell / .progress-shell / .settings-shell padding parity,
+  uses 100% semantic tokens + color-mix() (zero raw hex), and re-stacks cleanly
+  at <= 900px per docs/design-system.md section 2a.
+*/
+
+/* ===== HELP SHELL (1280px parity with Focus / Plan / Progress / Settings) ===== */
+.pomodoro-container.help-shell {
+  max-width: 1280px;
+}
+
+.help-shell-inner {
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+/* ===== 2-COLUMN ASYMMETRIC BODY (1.35fr / 1fr) ===== */
+.help-grid-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 1.25rem;
+  width: 100%;
+  align-items: start;
+}
+
+.help-col-main,
+.help-col-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  min-width: 0;
+}
+
+.help-panel-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  padding: 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.help-shell .panel-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.help-shell .panel-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.help-card-meta {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.help-pill-mono {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  color: var(--text-muted);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+}
+
+.help-row-title {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.help-row-desc {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+.help-row-desc strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* ===== OKR GUIDE: 3-STAGE WORKFLOW LOOP ===== */
+.help-loop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.help-loop-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.85rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border-color);
+}
+
+.help-loop-item:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.help-loop-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-color);
+}
+
+.help-loop-icon.objective {
+  color: var(--color-objective);
+  background: color-mix(in srgb, var(--color-objective) 12%, transparent);
+  border-color: color-mix(in srgb, var(--color-objective) 28%, transparent);
+}
+
+.help-loop-icon.focus {
+  color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 12%, transparent);
+  border-color: color-mix(in srgb, var(--color-primary) 28%, transparent);
+}
+
+.help-loop-icon.progress {
+  color: var(--okr-on-track);
+  background: color-mix(in srgb, var(--okr-on-track) 12%, transparent);
+  border-color: color-mix(in srgb, var(--okr-on-track) 28%, transparent);
+}
+
+.help-loop-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.help-loop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.help-jump-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.24rem 0.6rem;
+  border-radius: 7px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.help-jump-btn:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 8%, transparent);
+}
+
+/* ===== EFFECTIVE OKR PRACTICES ===== */
+.help-practices-list {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  font-size: 0.83rem;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+.help-practices-list strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.help-card-footer {
+  border-top: 1px solid var(--border-color);
+  padding-top: 0.9rem;
+}
+
+.help-inline-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--color-primary);
+  text-decoration: none;
+}
+
+.help-inline-link:hover {
+  text-decoration: underline;
+}
+
+/* ===== RIGHT RAIL: TOUR & QUICK TIPS ===== */
+.help-tour-actions {
+  display: flex;
+  align-items: center;
+}
+
+.help-launch-tour-btn.btn,
+.help-primary-link-btn.btn {
+  height: 38px;
+  padding: 0 1.05rem;
+  font-size: 0.84rem;
+  text-decoration: none;
+  justify-content: center;
+}
+
+.help-launch-tour-btn.btn:hover,
+.help-primary-link-btn.btn:hover {
+  transform: none;
+}
+
+.help-tips-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.help-tip-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.help-tip-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  color: var(--color-primary);
+}
+
+.help-tip-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.help-kbd,
+.help-code-chip {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  padding: 0.08rem 0.36rem;
+  border-radius: 5px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+}
+
+/* ===== ABOUT TAB ===== */
+.help-about-hero {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+}
+
+.help-about-logo {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+}
+
+.help-about-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.help-about-name {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.help-meta-list {
+  margin: 0;
+  border-top: 1px solid var(--border-color);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.help-meta-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.65rem 0;
+  border-top: 1px solid color-mix(in srgb, var(--border-color) 65%, transparent);
+}
+
+.help-meta-row:first-child {
+  border-top: none;
+}
+
+.help-meta-row dt {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.help-meta-row dd {
+  margin: 0;
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--text-primary);
+  text-align: right;
+}
+
+.help-mono-val {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+}
+
+.help-about-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.help-ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  height: 38px;
+  padding: 0 0.95rem;
+  border-radius: 8px;
+  background: transparent;
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.help-ghost-btn:hover {
+  border-color: var(--color-primary);
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--color-primary) 8%, transparent);
+}
+
+/* ===== RESPONSIVE TIERS (docs/design-system.md section 2a) ===== */
+@media (max-width: 900px) {
+  .help-grid-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .help-shell .plan-tab-strip .help-strip-meta {
+    display: none;
+  }
+
+  .help-launch-tour-btn.btn,
+  .help-primary-link-btn.btn,
+  .help-ghost-btn,
+  .help-jump-btn {
+    min-height: 40px;
+  }
+}

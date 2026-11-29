@@ -1,8 +1,14 @@
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
+import { ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { LogoMark } from './shared/LogoMark';
 import '../styles/walkthrough.css';
 
 interface WalkthroughProps {
   onComplete: (dismissed: boolean) => void;
+  /** Called when closing a relaunched tour without changing persisted onboarding state. */
+  onDismiss?: () => void;
+  /** True when opened from Help & tour (hides "Don't show again" and preserves dismissed state). */
+  relaunchMode?: boolean;
 }
 
 interface SlideData {
@@ -223,11 +229,38 @@ function ReviewIllustration() {
 
 const ILLUSTRATIONS = [<ObjectiveIllustration />, <TasksIllustration />, <ReviewIllustration />];
 
-export default function Walkthrough({ onComplete }: WalkthroughProps) {
+export default function Walkthrough({
+  onComplete,
+  onDismiss,
+  relaunchMode = false,
+}: WalkthroughProps) {
   const [current, setCurrent] = useState(0);
   const [dontShowAgain, setDontShowAgain] = useState(false);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const startBtnRef = useRef<HTMLButtonElement>(null);
   const startXRef = useRef(0);
   const draggingRef = useRef(false);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) {
+      dialog.showModal();
+      startBtnRef.current?.focus();
+    }
+    return () => {
+      if (dialog && dialog.open) {
+        dialog.close();
+      }
+    };
+  }, []);
+
+  const handleCloseAction = useCallback(() => {
+    if (relaunchMode && onDismiss) {
+      onDismiss();
+    } else {
+      onComplete(dontShowAgain);
+    }
+  }, [relaunchMode, onDismiss, onComplete, dontShowAgain]);
 
   const goTo = useCallback(
     (index: number) => {
@@ -256,12 +289,28 @@ export default function Walkthrough({ onComplete }: WalkthroughProps) {
   );
 
   return (
-    <div className="walkthrough-overlay">
+    <dialog
+      ref={dialogRef}
+      className="walkthrough-overlay"
+      aria-label="myOKR onboarding tour"
+      onCancel={(e) => {
+        e.preventDefault();
+        handleCloseAction();
+      }}
+    >
       <div className="walkthrough-header">
         <div className="walkthrough-logo">
-          <span>🎯</span>
+          <LogoMark size={24} />
           <strong>myOKR</strong>
         </div>
+        <button
+          type="button"
+          className="walkthrough-close-btn"
+          aria-label="Close tour"
+          onClick={handleCloseAction}
+        >
+          <X size={18} />
+        </button>
       </div>
 
       <div
@@ -276,7 +325,7 @@ export default function Walkthrough({ onComplete }: WalkthroughProps) {
           {SLIDES.map((slide, i) => (
             <div key={i} className="walkthrough-slide">
               <div className="walkthrough-illustration">{ILLUSTRATIONS[i]}</div>
-              <h2 className="walkthrough-title">{slide.title}</h2>
+              <h1 className="walkthrough-title">{slide.title}</h1>
               <p className="walkthrough-description">{slide.description}</p>
             </div>
           ))}
@@ -284,32 +333,62 @@ export default function Walkthrough({ onComplete }: WalkthroughProps) {
       </div>
 
       <div className="walkthrough-indicators">
+        <button
+          type="button"
+          className="walkthrough-step-btn"
+          onClick={() => goTo(current - 1)}
+          disabled={current === 0}
+          aria-label="Previous slide"
+        >
+          <ChevronLeft size={16} />
+          <span>Back</span>
+        </button>
+
         <div className="walkthrough-dots">
           {SLIDES.map((_, i) => (
             <button
               key={i}
+              type="button"
               className={`walkthrough-dot${i === current ? ' active' : ''}`}
               onClick={() => goTo(i)}
               aria-label={`Go to slide ${i + 1}`}
             />
           ))}
         </div>
+
+        <button
+          type="button"
+          className="walkthrough-step-btn"
+          onClick={() => goTo(current + 1)}
+          disabled={current === SLIDES.length - 1}
+          aria-label="Next slide"
+        >
+          <span>Next</span>
+          <ChevronRight size={16} />
+        </button>
       </div>
 
       <div className="walkthrough-footer">
-        <label className="walkthrough-dont-show">
-          <input
-            type="checkbox"
-            checked={dontShowAgain}
-            onChange={(e) => setDontShowAgain(e.target.checked)}
-          />
-          <span>Don't show again</span>
-        </label>
+        {!relaunchMode && (
+          <label className="walkthrough-dont-show">
+            <input
+              type="checkbox"
+              checked={dontShowAgain}
+              onChange={(e) => setDontShowAgain(e.target.checked)}
+            />
+            <span>Don&apos;t show again</span>
+          </label>
+        )}
 
-        <button className="walkthrough-btn-start" onClick={() => onComplete(dontShowAgain)}>
-          Get Started
+        <button
+          ref={startBtnRef}
+          type="button"
+          className="walkthrough-btn-start"
+          onClick={handleCloseAction}
+        >
+          {relaunchMode ? 'Done' : 'Get Started'}
         </button>
       </div>
-    </div>
+    </dialog>
   );
 }

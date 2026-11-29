@@ -35,3 +35,17 @@ export function requestSettingsTab(tab: SettingsTab): void {
   sessionSettingsTab = tab;
   window.dispatchEvent(new CustomEvent('myokr-settings-tab', { detail: tab }));
 }
+
+export type HelpTab = 'okr-guide' | 'about';
+
+/** Session-scoped active Help tab — persists across section switches within
+ *  one app session while starting every fresh launch on `okr-guide`. */
+let sessionHelpTab: HelpTab = 'okr-guide';
+
+export function getSessionHelpTab(): HelpTab {
+  return sessionHelpTab;
+}
+
+export function setSessionHelpTab(tab: HelpTab): void {
+  sessionHelpTab = tab;
+}

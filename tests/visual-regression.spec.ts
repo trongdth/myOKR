@@ -44,6 +44,7 @@ test.describe('Visual regression (1a redesign)', () => {
     ['habits', 'Habits'],
     ['review', 'Weekly review'],
     ['sync', 'Settings'],
+    ['help', 'Help & tour'],
   ];
 
   for (const [id, label] of screens) {

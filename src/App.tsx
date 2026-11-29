@@ -113,6 +113,7 @@ export default function App() {
   });
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showWalkthrough, setShowWalkthrough] = useState(false);
+  const [walkthroughMode, setWalkthroughMode] = useState<'onboarding' | 'relaunch'>('onboarding');
   const [requestedTaskId, setRequestedTaskId] = useState<string | null>(null);
   const [todayKey, setTodayKey] = useState(0);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
@@ -186,7 +187,10 @@ export default function App() {
 
   useEffect(() => {
     loadWalkthroughState().then((state: WalkthroughState) => {
-      setShowWalkthrough(shouldShowWalkthrough(state));
+      if (shouldShowWalkthrough(state)) {
+        setWalkthroughMode('onboarding');
+        setShowWalkthrough(true);
+      }
     });
   }, []);
 
@@ -244,6 +248,15 @@ export default function App() {
     setShowWalkthrough(false);
     const newState: WalkthroughState = dismissed ? 'dismissed' : 'seen';
     saveWalkthroughState(newState).catch(console.error);
+  };
+
+  const handleLaunchTour = () => {
+    setWalkthroughMode('relaunch');
+    setShowWalkthrough(true);
+  };
+
+  const handleWalkthroughDismiss = () => {
+    setShowWalkthrough(false);
   };
 
   const handleNavClick = (id: Section) => {
@@ -410,7 +423,7 @@ export default function App() {
             <ErrorBoundary mode="section"><SettingsApp key="settings" /></ErrorBoundary>
           )}
           {activeSection === 'help' && (
-            <ErrorBoundary mode="section"><HelpApp key="help" /></ErrorBoundary>
+            <ErrorBoundary mode="section"><HelpApp key="help" onLaunchTour={handleLaunchTour} /></ErrorBoundary>
           )}
         </Suspense>
       </main>
@@ -418,7 +431,11 @@ export default function App() {
     <SessionWidget activeSection={activeSection} onOpen={() => setActiveSection('session')} />
     {showWalkthrough && (
       <Suspense fallback={null}>
-        <Walkthrough onComplete={handleWalkthroughComplete} />
+        <Walkthrough
+          onComplete={handleWalkthroughComplete}
+          onDismiss={handleWalkthroughDismiss}
+          relaunchMode={walkthroughMode === 'relaunch'}
+        />
       </Suspense>
     )}
     </>

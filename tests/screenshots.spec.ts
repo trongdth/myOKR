@@ -151,4 +151,15 @@ async function navTo(page: Page, title: string) {
       fullPage: false,
     });
   });
+
+  test('capture help view', async ({ page }) => {
+    await navTo(page, 'Help & tour');
+    await page.locator('.help-tabs .plan-tab', { hasText: 'OKR guide' }).click();
+    await page.waitForTimeout(500);
+
+    await page.screenshot({
+      path: `${SCREENSHOTS_DIR}/help.png`,
+      fullPage: false,
+    });
+  });
 });
