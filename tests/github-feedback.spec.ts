@@ -1,4 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
+
+const { version: APP_VERSION } = JSON.parse(
+  readFileSync('package.json', 'utf-8'),
+) as { version: string };
 
 test.describe('GitHub PR Feedback Fixes', () => {
   test.beforeEach(async ({ page }) => {
@@ -9,7 +14,7 @@ test.describe('GitHub PR Feedback Fixes', () => {
   test('version tag dynamically displays app version from __APP_VERSION__', async ({ page }) => {
     const versionTag = page.locator('.sidebar-version-tag');
     await expect(versionTag).toBeVisible();
-    await expect(versionTag).toHaveText('v0.3.0');
+    await expect(versionTag).toHaveText(`v${APP_VERSION}`);
   });
 
   test('sync status dot has disconnected class when not connected', async ({ page }) => {
