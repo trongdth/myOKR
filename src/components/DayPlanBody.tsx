@@ -78,20 +78,24 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     setActiveTaskCount(tasks.filter(t => !t.isCompleted).length);
     setActiveCycle(cyc);
 
-    const activeObjIds = new Set(
-      objs.filter((o: Objective) => !cyc || o.cycleId === cyc.id).map((o: Objective) => o.id),
-    );
-    const activeKrs = krs.filter((kr: KeyResult) => activeObjIds.has(kr.objectiveId));
-
-    setKeyResults(activeKrs);
+    // Keep all KRs (not active-cycle-only) so rolled-over tasks linked to a
+    // prior cycle's KR retain their confidence and subtitle (ADR-0012).
+    // The Cycle Objectives panel below scopes via `cycleObjectives`.
+    setKeyResults(krs);
     setObjectives(objs);
     setSettings(sett);
     setHabits(loadedHabits);
     setHistory(loadedHistory);
 
+    const todayCompleted =
+      loadedHistory.find(r => r.date === getLocalDateString())?.completedPomodoros ?? 0;
+
     if (opts.reset) clearTodayPlan();
     const savedPlan = opts.reset ? null : loadTodayPlan();
-    const { picked, plan } = buildTodayList(tasks, activeKrs, cyc, sett, savedPlan, opts);
+    const { picked, plan } = buildTodayList(tasks, krs, cyc, sett, savedPlan, {
+      ...opts,
+      completedToday: todayCompleted,
+    });
     saveTodayPlan(plan);
     setDisplayed(picked);
   }, []);

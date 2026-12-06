@@ -348,9 +348,13 @@ Decided in the plan-day grilling session:
   before closing the modal) — same WKWebView constraint as sub-tasks. Row menu:
   *Pin to top* · *Move to overflow*. Overflow cards: title + KR/priority line +
   *Add anyway* only.
-- Footer note names the real algorithm: "Ranked by priority, then remaining
-  effort vs cycle time, then key-result confidence." (the algorithm itself is
-  unchanged — no due-date tie-break exists).
+- Footer note names the real algorithm: "Ranked by importance (priority, key
+  result, bucket) and deadline urgency." (OPT-A Eisenhower-gated scoring,
+  ADR-0021). Deadline labels (`Overdue`, `Due today`, `Due tomorrow`, `Due Dec 9`)
+  render inline in `.planday-card-sub` / `.planday-overflow-sub` (using
+  `--color-risk` for overdue / due today, `--text-secondary` for upcoming —
+  never amber, and never as a 3rd pill on `.planday-title-line` so titles stay
+  readable).
 
 ### Responsive
 

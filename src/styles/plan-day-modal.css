@@ -303,6 +303,15 @@
   white-space: nowrap;
 }
 
+.planday-sub-due {
+  color: var(--text-secondary);
+}
+
+.planday-sub-due.is-risk {
+  color: var(--color-risk);
+  font-weight: 600;
+}
+
 .planday-card-right {
   display: flex;
   align-items: center;

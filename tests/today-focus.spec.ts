@@ -16,18 +16,20 @@ test.describe('Today Focus', () => {
     await expect(page.locator('.focus-header-title')).toBeVisible({ timeout: 10000 });
   });
 
-  test('ranks strictly by Eisenhower category, then urgency, then KR confidence', async ({ page }) => {
-    // budget=13 (320/25), maxShare=6, daysLeft=7
-    // do: task-6 (rem 2, at_risk KR) > task-1 (rem 2, on_track KR) — confidence tie-break
-    // decide: task-3 (rem 2) > task-5 (rem 2) — urgency (more remaining effort)
-    // delegate: task-7 (rem 2) — all fit into 13 budget
+  test('ranks by OPT-A importance (Eisenhower, KR, bucket) and deadline urgency', async ({ page }) => {
+    // budget=13 (320/25), maxShare=6, completedToday=3 -> remainingBudget=10
+    // task-5 (decide, today, 1d overdue) = 70.2
+    // task-1 (do, today, on_track, 3/5)  = 57.0
+    // task-6 (do, backlog, at_risk, 4/6) = 50.2
+    // task-3 (decide, today, 2/4)        = 40.8
+    // task-7 (delegate, backlog, 0/2)    =  8.0 — all 5 fit (10 <= 10)
     const cards = page.locator('.focus-card');
     await expect(cards).toHaveCount(5);
 
-    await expect(cards.nth(0)).toContainText('Refactor auth module');
+    await expect(cards.nth(0)).toContainText('Plan sprint retrospective');
     await expect(cards.nth(1)).toContainText('Design new dashboard layout');
-    await expect(cards.nth(2)).toContainText('Write API documentation');
-    await expect(cards.nth(3)).toContainText('Plan sprint retrospective');
+    await expect(cards.nth(2)).toContainText('Refactor auth module');
+    await expect(cards.nth(3)).toContainText('Write API documentation');
     await expect(cards.nth(4)).toContainText('Update README screenshots');
   });
 
@@ -73,9 +75,9 @@ test.describe('Today Focus', () => {
     await expect(items).toHaveCount(4);
     const accentOf = (i: number) =>
       items.nth(i).evaluate(el => getComputedStyle(el).getPropertyValue('--today-accent').trim());
-    // task-1 (do) → red, task-3 (decide) → amber, task-5 (decide) → amber, task-7 (delegate) → orange.
+    // task-1 (do) → red, task-6 (do) → red, task-3 (decide) → amber, task-7 (delegate) → orange.
     expect(await accentOf(0)).toBe('#ef4444');
-    expect(await accentOf(1)).toBe('#eab308');
+    expect(await accentOf(1)).toBe('#ef4444');
     expect(await accentOf(2)).toBe('#eab308');
     expect(await accentOf(3)).toBe('#f97316');
   });
@@ -88,16 +90,16 @@ test.describe('Today Focus', () => {
   test('click-to-reorder: clicking 1st row then 2nd row swaps their positions', async ({ page }) => {
     const items = page.locator('.today-upnext-item');
     await expect(items).toHaveCount(4);
-    // UP NEXT initial order: task-1, task-3, task-5, task-7
+    // UP NEXT initial order: task-1, task-6, task-3, task-7
     await expect(items.nth(0)).toContainText('Design new dashboard layout');
-    await expect(items.nth(1)).toContainText('Write API documentation');
+    await expect(items.nth(1)).toContainText('Refactor auth module');
 
     // Click 1st row (select), then click 2nd row (swap 1st and 2nd).
     await items.nth(0).click();
     await items.nth(1).click();
 
     // 1st row item moves to 2nd row and 2nd row item moves to 1st row.
-    await expect(items.nth(0)).toContainText('Write API documentation');
+    await expect(items.nth(0)).toContainText('Refactor auth module');
     await expect(items.nth(1)).toContainText('Design new dashboard layout');
   });
 
@@ -158,7 +160,8 @@ test.describe('Today Focus', () => {
   });
 
   test('top card shows KR confidence dot and link', async ({ page }) => {
-    // task-6 linked to kr-2 (at_risk) under obj-1 "Ship myOKR v2.0"
+    // Promote task-6 (linked to kr-2 at_risk under obj-1 "Ship myOKR v2.0") to NOW.
+    await page.locator('.today-upnext-item', { hasText: 'Refactor auth module' }).locator('.today-upnext-promote').click();
     const topCard = page.locator('.focus-card').first();
     await expect(topCard).toContainText('Refactor auth module');
     await expect(topCard).toContainText('Achieve 90% test coverage');
@@ -170,17 +173,17 @@ test.describe('Today Focus', () => {
 
     await expect(page.locator('.timer-section')).toBeVisible();
     await expect(page.locator('.active-task-card')).toBeVisible();
-    await expect(page.locator('.active-task-card')).toContainText('Refactor auth module');
+    await expect(page.locator('.active-task-card')).toContainText('Plan sprint retrospective');
   });
 
   test('Skip removes card, refills, and persists across reload', async ({ page }) => {
     const cards = page.locator('.focus-card');
     await expect(cards).toHaveCount(5);
 
-    // Skip top card (task-6)
+    // Skip top card (task-5: Plan sprint retrospective)
     await cards.nth(0).locator('button:has-text("Skip")').click();
 
-    // After skip: task-1, task-3, task-5, task-7 fill the budget
+    // After skip: task-1, task-6, task-3, task-7 fill the budget
     await expect(cards).toHaveCount(4);
     await expect(cards.nth(0)).toContainText('Design new dashboard layout');
     await expect(cards.nth(3)).toContainText('Update README screenshots');
@@ -191,7 +194,7 @@ test.describe('Today Focus', () => {
     await expect(cards).toHaveCount(4);
     await expect(cards.nth(0)).toContainText('Design new dashboard layout');
     for (let i = 0; i < 4; i++) {
-      await expect(cards.nth(i)).not.toContainText('Refactor auth module');
+      await expect(cards.nth(i)).not.toContainText('Plan sprint retrospective');
     }
   });
 
@@ -204,13 +207,13 @@ test.describe('Today Focus', () => {
     await page.locator('.focus-plan-day-btn').click();
     const modal = page.locator('.planday-modal');
     await expect(modal).toBeVisible();
-    await expect(modal.locator('.planday-card').first()).toContainText('Refactor auth module');
+    await expect(modal.locator('.planday-card').first()).toContainText('Plan sprint retrospective');
 
     await page.locator('.planday-accept-btn').click();
     await expect(modal).toHaveCount(0);
 
-    // Skipped task-6 returns to the top
-    await expect(cards.nth(0)).toContainText('Refactor auth module');
+    // Skipped task-5 returns to the top
+    await expect(cards.nth(0)).toContainText('Plan sprint retrospective');
   });
 
   test('streak is focus-only — habit ticks on non-focus days do not inflate it', async ({ page }) => {
@@ -265,14 +268,14 @@ test.describe('Today Focus', () => {
   });
 
   test('NOW title wraps instead of clipping for long titles at wide widths', async ({ page }) => {
-    // Long title on the top task (task-6). At the default 1280px viewport the
+    // Long title on the top task (task-5). At the default 1280px viewport the
     // NOW column is wide enough — the title must wrap, not clip horizontally.
     await page.evaluate(async () => {
       const anyWin = window as unknown as { __updateAutomergeDoc: (msg: string, fn: (d: unknown) => void) => Promise<void> };
       await anyWin.__updateAutomergeDoc('long now title', (doc) => {
         const d = doc as { tasks: Array<{ id: string; title?: string }> };
-        const t = d.tasks.find(x => x.id === 'task-6');
-        if (t) t.title = 'Refactor the authentication module to support OAuth2, refresh tokens, and session management with proper error handling';
+        const t = d.tasks.find(x => x.id === 'task-5');
+        if (t) t.title = 'Plan the quarterly sprint retrospective to review OAuth2, refresh tokens, and session management outcomes with the full team';
       });
     });
     await page.goto('/');

@@ -32,10 +32,13 @@ test.describe('Plan day modal', () => {
   test('opens with a fresh deterministic capacity split and no overflow', async ({ page }) => {
     const modal = await openModal(page);
 
-    // Deterministic ranking: task-6 (do, at-risk KR) leads; all 5 fit the budget
+    // Deterministic OPT-A ranking: task-5 (decide, today, 1d overdue) leads,
+    // followed by task-1 (do, today), task-6 (do, backlog, at-risk), task-3, task-7.
+    // All 5 fit remaining budget (10 <= 13 - 3).
     const cards = modal.locator('.planday-card');
     await expect(cards).toHaveCount(5);
-    await expect(cards.nth(0)).toContainText('Refactor auth module');
+    await expect(cards.nth(0)).toContainText('Plan sprint retrospective');
+    await expect(cards.nth(0).locator('.planday-sub-due.is-risk')).toHaveText('Overdue');
     await expect(cards.nth(1)).toContainText('Design new dashboard layout');
 
     // Everything fits → no capacity-reached divider, no overflow cards
@@ -61,34 +64,35 @@ test.describe('Plan day modal', () => {
     const modal = await openModal(page);
     const cards = modal.locator('.planday-card');
 
-    // Row 1 (task-6, bucketless → backlog) carries both PINNED and FROM BACKLOG
+    // Row 1 (task-5, today bucket) carries both PINNED and TODAY
     await expect(cards.nth(0).locator('.planday-badge.is-pinned')).toHaveText('PINNED');
-    await expect(cards.nth(0).locator('.planday-badge.is-backlog')).toHaveText('FROM BACKLOG');
+    await expect(cards.nth(0).locator('.planday-badge.is-today')).toHaveText('TODAY');
     // Only row 1 is pinned
     await expect(modal.locator('.planday-badge.is-pinned')).toHaveCount(1);
-    // task-1 lives in the Today bucket
-    await expect(cards.nth(1).locator('.planday-badge.is-today')).toHaveText('TODAY');
-    await expect(cards.nth(1).locator('.planday-badge.is-pinned')).toHaveCount(0);
+    // Row 3 (task-6, bucketless → backlog) carries FROM BACKLOG
+    await expect(cards.nth(2).locator('.planday-badge.is-backlog')).toHaveText('FROM BACKLOG');
+    await expect(cards.nth(2).locator('.planday-badge.is-pinned')).toHaveCount(0);
   });
 
   test('card ratios use the canonical completed/estimated display', async ({ page }) => {
     const modal = await openModal(page);
-    // task-6: 4 of 6 done; task-1: 3 of 5 (no focus running → raw completed)
-    await expect(modal.locator('.planday-card').nth(0).locator('.planday-ratio')).toHaveText('4/6');
+    // task-5: 0 of 2 done; task-1: 3 of 5; task-6: 4 of 6 (no focus running → raw completed)
+    await expect(modal.locator('.planday-card').nth(0).locator('.planday-ratio')).toHaveText('0/2');
     await expect(modal.locator('.planday-card').nth(1).locator('.planday-ratio')).toHaveText('3/5');
+    await expect(modal.locator('.planday-card').nth(2).locator('.planday-ratio')).toHaveText('4/6');
   });
 
   test('click-select reorder: grip picks up, row click places above, Accept persists', async ({ page }) => {
     const modal = await openModal(page);
     const cards = modal.locator('.planday-card');
 
-    // Pick up task-1 (row 2), place it above task-5 (row 4)
+    // Pick up task-1 (row 2), place it above task-3 (row 4)
     await cards.nth(1).locator('.planday-grip').click();
     await expect(cards.nth(1)).toHaveClass(/is-picked/);
     await cards.nth(3).click();
 
-    // New order: task-6, task-3, task-1, task-5, task-7
-    await expect(cards.nth(1)).toContainText('Write API documentation');
+    // New order: task-5, task-6, task-1, task-3, task-7
+    await expect(cards.nth(1)).toContainText('Refactor auth module');
     await expect(cards.nth(2)).toContainText('Design new dashboard layout');
 
     await modal.locator('.planday-accept-btn').click();
@@ -96,8 +100,8 @@ test.describe('Plan day modal', () => {
 
     // Dashboard honors the accepted order — NOW then UP NEXT
     const dashboard = page.locator('.focus-card');
-    await expect(dashboard.nth(0)).toContainText('Refactor auth module');
-    await expect(dashboard.nth(1)).toContainText('Write API documentation');
+    await expect(dashboard.nth(0)).toContainText('Plan sprint retrospective');
+    await expect(dashboard.nth(1)).toContainText('Refactor auth module');
     await expect(dashboard.nth(2)).toContainText('Design new dashboard layout');
 
     // …and it survives a reload (the plan is persisted)
@@ -110,20 +114,20 @@ test.describe('Plan day modal', () => {
     const modal = await openModal(page);
     const cards = modal.locator('.planday-card');
 
-    // Reorder inside the modal (task-3 above task-6), then Esc out
+    // Reorder inside the modal (task-6 above task-5), then Esc out
     await cards.nth(2).locator('.planday-grip').click();
     await cards.nth(0).click();
-    await expect(cards.nth(0)).toContainText('Write API documentation');
+    await expect(cards.nth(0)).toContainText('Refactor auth module');
     await page.keyboard.press('Escape');
     await expect(modal).toHaveCount(0);
 
     // Dashboard keeps the pre-existing plan
-    await expect(page.locator('.focus-card').nth(0)).toContainText('Refactor auth module');
+    await expect(page.locator('.focus-card').nth(0)).toContainText('Plan sprint retrospective');
     await expect(page.locator('.focus-card').nth(1)).toContainText('Design new dashboard layout');
 
     await page.reload();
     await page.waitForLoadState('networkidle');
-    await expect(page.locator('.focus-card').nth(0)).toContainText('Refactor auth module');
+    await expect(page.locator('.focus-card').nth(0)).toContainText('Plan sprint retrospective');
   });
 
   test('Esc first cancels the pick, not the modal', async ({ page }) => {
@@ -154,7 +158,7 @@ test.describe('Plan day modal', () => {
     await modal.locator('.planday-close-btn').click();
     await expect(modal).toHaveCount(0);
 
-    await expect(page.locator('.focus-card').nth(0)).toContainText('Refactor auth module');
+    await expect(page.locator('.focus-card').nth(0)).toContainText('Plan sprint retrospective');
     await expect(page.locator('.focus-card').nth(1)).toContainText('Design new dashboard layout');
   });
 
@@ -192,12 +196,10 @@ test.describe('Plan day modal', () => {
 
     await modal.locator('.planday-rerank-btn').click();
 
-    // Untied prefix is deterministic: task-6 (do, at-risk) then task-1 (do,
-    // on-track). task-3/task-5 are genuinely tied, so their relative order is
-    // reshuffle-random — only assert task-1 left the manually-forced index 2.
-    await expect(cards.nth(0)).toContainText('Refactor auth module');
+    // OPT-A order is untied across all 5 seeds: task-5, task-1, task-6, task-3, task-7.
+    await expect(cards.nth(0)).toContainText('Plan sprint retrospective');
     await expect(cards.nth(1)).toContainText('Design new dashboard layout');
-    await expect(cards.nth(2)).not.toContainText('Design new dashboard layout');
+    await expect(cards.nth(2)).toContainText('Refactor auth module');
     await expect(modal.locator('.planday-card.is-picked')).toHaveCount(0);
   });
 
@@ -252,6 +254,7 @@ test.describe('Plan day modal', () => {
           ...(['A', 'B', 'C'] as const).map((s, i) => ({
             id: `big-${s}`, title: `Big do task ${s}`, estimatedPomodoros: 6,
             completedPomodoros: 0, isCompleted: false, category: 'do',
+            bucket: 'today', dueDate: '2026-05-24',
             createdAt: `2026-05-1${i + 1}T09:00:00.000Z`, todos: [], comments: [],
           })),
         );
@@ -297,7 +300,7 @@ test.describe('Plan day modal', () => {
   test('footer note names the real ranking algorithm', async ({ page }) => {
     const modal = await openModal(page);
     await expect(modal.locator('.planday-note')).toContainText(
-      'Ranked by priority, then remaining effort vs cycle time, then key-result confidence.',
+      'Ranked by importance (priority, key result, bucket) and deadline urgency.',
     );
   });
 

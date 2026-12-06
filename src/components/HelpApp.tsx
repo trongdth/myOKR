@@ -97,7 +97,7 @@ export default function HelpApp({ onLaunchTour }: HelpAppProps) {
                       </div>
                       <p className="help-row-desc">
                         Link tasks to Key Results in <strong>Plan → Tasks</strong>, then let{' '}
-                        <strong>Day plan</strong> rank today&apos;s queue by Eisenhower priority, effort vs. cycle time, and KR confidence. Run Pomodoro blocks in{' '}
+                        <strong>Day plan</strong> rank today&apos;s queue by importance (Eisenhower priority, KR confidence, bucket) and task deadline. Run Pomodoro blocks in{' '}
                         <strong>Session</strong> with procedural ambient soundscapes and log daily consistency in{' '}
                         <strong>Habits</strong>.
                       </p>

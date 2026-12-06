@@ -126,7 +126,8 @@ test.describe('Focus shell — Day plan tab (ticket 01)', () => {
   });
 
   test('NOW status pill mirrors the linked KR confidence — at_risk shows red "At Risk"', async ({ page }) => {
-    // Seed default: NOW is task-6 "Refactor auth module" → kr-2 (at_risk).
+    // Lock the day plan to task-6 "Refactor auth module" → kr-2 (at_risk).
+    await lockDayPlanTo(page, ['task-6']);
     await expect(page.locator('.today-now-title')).toHaveText('Refactor auth module');
     await expectNowPill(page, { text: 'At Risk', cls: 'at-risk', rgb: 'rgb(244, 63, 94)' }); // var(--color-risk)
   });

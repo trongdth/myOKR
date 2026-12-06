@@ -13,10 +13,8 @@ import {
 } from '../../lib/pomodoro-storage';
 import {
   loadKeyResults,
-  loadObjectives,
   getActiveCycle,
   type KeyResult,
-  type Objective,
   type OKRCycle,
 } from '../../lib/okr-storage';
 import {
@@ -25,6 +23,7 @@ import {
   getDailyPomodoroBudget,
   getMaxTaskBudgetShare,
   todaysSlice,
+  formatDueSummary,
   type ScoredTask,
   type TodayPlan,
 } from '../../lib/today-focus';
@@ -74,7 +73,7 @@ const eisenhowerMeta = (task: PomodoroTask) =>
   EISENHOWER_META[(task.category ?? 'decide') as EisenhowerCategory];
 
 const RANKED_BY_NOTE =
-  'Ranked by priority, then remaining effort vs cycle time, then key-result confidence. Override from the row menu.';
+  'Ranked by importance (priority, key result, bucket) and deadline urgency. Override from the row menu.';
 
 export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDayModalProps) {
   const { activeFocusTaskId } = useSession();
@@ -110,7 +109,7 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
     const ranked = rankTasks(d.tasks, d.krs, d.cycle, d.settings, [], opts);
     const budget = getDailyPomodoroBudget(d.settings);
     const maxShare = getMaxTaskBudgetShare(budget);
-    const split = splitByCapacity(ranked, budget, maxShare);
+    const split = splitByCapacity(ranked, budget, maxShare, d.completedToday);
     setCandidates(ranked);
     setInCapacity(split.inCapacity);
     setOverflow(split.overflow);
@@ -124,21 +123,19 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
     let cancelled = false;
     (async () => {
       try {
-        const [tasks, krs, objs, cyc, sett, history] = await Promise.all([
+        const [tasks, krs, cyc, sett, history] = await Promise.all([
           loadTasks(),
           loadKeyResults(),
-          loadObjectives(),
           getActiveCycle(),
           loadSettings(),
           loadHistory(),
         ]);
         if (cancelled) return;
-        const activeObjIds = new Set(
-          objs.filter((o: Objective) => !cyc || o.cycleId === cyc.id).map((o: Objective) => o.id),
-        );
+        // Keep all KRs (not active-cycle-only) so rolled-over tasks linked to a
+        // prior cycle's KR retain their confidence and title (ADR-0012).
         const snapshot: PlanDayData = {
           tasks,
-          krs: krs.filter((kr: KeyResult) => activeObjIds.has(kr.objectiveId)),
+          krs,
           cycle: cyc,
           settings: sett,
           completedToday:
@@ -267,9 +264,22 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
     });
   };
 
-  const subLine = (task: ScoredTask): string => {
+  const renderSubLine = (task: ScoredTask) => {
     const kr = task.keyResultId ? krMap.get(task.keyResultId) : undefined;
-    return `${kr ? kr.title : 'No key result'} · ${eisenhowerMeta(task).label}`;
+    const due = formatDueSummary(task._score.daysUntilDue, task.dueDate);
+    return (
+      <>
+        {kr ? kr.title : 'No key result'} · {eisenhowerMeta(task).label}
+        {due && (
+          <>
+            {' · '}
+            <span className={`planday-sub-due${due.isRisk ? ' is-risk' : ''}`}>
+              {due.text}
+            </span>
+          </>
+        )}
+      </>
+    );
   };
 
   if (!data) {
@@ -397,7 +407,7 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
                         {bucket === 'backlog' && <span className="planday-badge is-backlog">FROM BACKLOG</span>}
                       </span>
                     </div>
-                    <span className="planday-card-sub">{subLine(task)}</span>
+                    <span className="planday-card-sub">{renderSubLine(task)}</span>
                   </div>
                   <div className="planday-card-right">
                     <span className="planday-ratio">
@@ -452,7 +462,7 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
                       <span className="planday-overflow-title" title={task.title}>
                         {task.title}
                       </span>
-                      <span className="planday-overflow-sub">{subLine(task)}</span>
+                      <span className="planday-overflow-sub">{renderSubLine(task)}</span>
                     </div>
                     <button
                       type="button"

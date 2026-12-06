@@ -104,7 +104,8 @@ test.describe('Focus shell — Session tab (ticket 02)', () => {
 
     await expect(page.locator('.focus-shell .timer-section')).toBeVisible();
     await expect(page.locator('.active-task-card')).toBeVisible();
-    await expect(page.locator('.active-task-card')).toContainText('Refactor auth module');
+    // Seed #1 NOW under OPT-A (ADR-0021) is overdue task-5 ("Plan sprint retrospective").
+    await expect(page.locator('.active-task-card')).toContainText('Plan sprint retrospective');
   });
 });
 

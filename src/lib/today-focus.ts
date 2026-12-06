@@ -1,15 +1,14 @@
-// Today Focus — strict Eisenhower ranking with effort-vs-time-left urgency,
+// Today Focus — Eisenhower-gated importance + deadline urgency ranking (OPT-A, ADR-0021),
 // and a per-day plan locked in localStorage so picks stay stable all day.
-import type { PomodoroTask, EisenhowerCategory, PomodoroSettings } from './pomodoro-storage';
-import { getLocalDateString } from './pomodoro-storage';
+import type { PomodoroTask, EisenhowerCategory, PomodoroSettings, TaskBucket } from './pomodoro-storage';
+import { getLocalDateString, getDaysUntilDue, parseIsoDateParts } from './pomodoro-storage';
 import type { KeyResult, Confidence, OKRCycle } from './okr-storage';
 
 // ===== CONSTANTS =====
 
 export const DAILY_FOCUS_MINUTES = 320; // 320 minutes — 8 pomodoros @ 40 min/session ceiling
 
-// Lower rank sorts first. Category is the primary key — a Do task can never
-// be outranked by a Decide task, regardless of other factors.
+// Lower rank sorts first (tie-breaker & display).
 const CATEGORY_RANK: Record<EisenhowerCategory, number> = {
   do: 0,
   decide: 1,
@@ -17,7 +16,16 @@ const CATEGORY_RANK: Record<EisenhowerCategory, number> = {
   delete: 3,
 };
 
-// Higher rank wins ties. KR confidence is a tie-breaker only, never a weight.
+// OPT-A Eisenhower base weights. Deadline lift scales multiplicatively by this
+// weight (`1.15 * E * u`), preserving the non-inversion invariant:
+// max(delegate) = 8 + 8 + 10 + 9.2 + 4 = 39.2 < 42.0 = min(do).
+const EISENHOWER_WEIGHT: Record<EisenhowerCategory, number> = {
+  do: 42,
+  decide: 28,
+  delegate: 8,
+  delete: 0,
+};
+
 const CONFIDENCE_RANK: Record<Confidence | 'no_kr', number> = {
   off_track: 4,
   at_risk: 3,
@@ -26,18 +34,59 @@ const CONFIDENCE_RANK: Record<Confidence | 'no_kr', number> = {
   no_kr: 0,
 };
 
+const KR_IMPACT_WEIGHT: Record<Confidence | 'no_kr', number> = {
+  off_track: 8,
+  at_risk: 5,
+  on_track: 2,
+  not_set: 1,
+  no_kr: 0,
+};
+
+const BUCKET_BOOST: Record<TaskBucket, number> = {
+  today: 10,
+  this_week: 5,
+  backlog: 0,
+};
+
+const DEADLINE_LIFT_FACTOR = 1.15;
+const UPCOMING_BASE_URGENCY = 0.85;
+const UPCOMING_DECAY_RATE = 0.32;
+const FRESH_OVERDUE_PEAK_DAYS = 3;
+const OVERDUE_FLOOR = 0.12;
+const OVERDUE_DECAY_TAU_DAYS = 14;
+const STALE_BACKLOG_OVERDUE_DAYS = 14;
+const STALE_BACKLOG_DAMPING = 0.25;
+const MAX_LEAD_TIME_SHIFT_DAYS = 2;
+
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
 // ===== BUDGET DERIVATION =====
 
 export function getDailyPomodoroBudget(settings: PomodoroSettings): number {
-  return Math.round(DAILY_FOCUS_MINUTES / settings.focusDuration);
+  const focusDuration = Number.isFinite(settings.focusDuration)
+    ? Math.max(1, settings.focusDuration)
+    : 25;
+  return Math.max(1, Math.round(DAILY_FOCUS_MINUTES / focusDuration));
+}
+
+function remainingDailyBudget(budget: number, completedToday = 0): number {
+  return Math.max(0, budget - Math.max(0, completedToday));
 }
 
 export function getMaxTaskBudgetShare(budget: number): number {
-  return Math.max(5, Math.floor(budget / 2));
+  const safeBudget = Math.max(1, budget);
+  return Math.min(safeBudget, Math.max(1, Math.floor(safeBudget / 2)));
 }
 
+/**
+ * Remaining pomodoros to plan for a task. Completed tasks return `0`; open
+ * tasks that were reopened at/past their estimate (`completed >= estimated`)
+ * still need at least `1` pomodoro so they never vanish from Plan Day.
+ */
 export function remainingPomodoros(task: PomodoroTask): number {
-  return Math.max(0, (task.estimatedPomodoros || 1) - task.completedPomodoros);
+  if (task.isCompleted) return 0;
+  const estimate = task.estimatedPomodoros || 1;
+  return Math.max(1, estimate - task.completedPomodoros);
 }
 
 export function todaysSlice(task: PomodoroTask, maxShare: number): number {
@@ -46,24 +95,85 @@ export function todaysSlice(task: PomodoroTask, maxShare: number): number {
 
 // ===== DAYS LEFT IN CYCLE =====
 
-export function getDaysLeftInCycle(cycle: OKRCycle | null): number {
+export function getDaysLeftInCycle(cycle: OKRCycle | null, now: Date = new Date()): number {
   if (!cycle) return 999;
   const lastDay = new Date(cycle.year, cycle.month + 1, 0);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  lastDay.setHours(0, 0, 0, 0);
-  return Math.max(0, Math.round((lastDay.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)));
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const lastUtc = Date.UTC(lastDay.getFullYear(), lastDay.getMonth(), lastDay.getDate());
+  return Math.max(0, Math.round((lastUtc - todayUtc) / 86_400_000));
 }
 
-// ===== SCORING =====
+// ===== DEADLINE FORMATTING =====
+
+export interface DueSummary {
+  text: string;
+  isRisk: boolean;
+}
+
+/**
+ * Human-readable deadline label for Plan Day surfaces (`Overdue`, `Due today`,
+ * `Due tomorrow`, or `Due Dec 9`). Risk flag is true only for overdue / due
+ * today (mapped to `var(--color-risk)` — never amber).
+ */
+export function formatDueSummary(daysUntilDue: number | null, dueDate?: string): DueSummary | null {
+  if (daysUntilDue === null) return null;
+  if (daysUntilDue < 0) return { text: 'Overdue', isRisk: true };
+  if (daysUntilDue === 0) return { text: 'Due today', isRisk: true };
+  if (daysUntilDue === 1) return { text: 'Due tomorrow', isRisk: false };
+  const parts = parseIsoDateParts(dueDate);
+  if (parts) {
+    const monthName = SHORT_MONTHS[parts.month - 1];
+    if (monthName) return { text: `Due ${monthName} ${parts.day}`, isRisk: false };
+  }
+  return { text: `Due in ${daysUntilDue}d`, isRisk: false };
+}
+
+// ===== SCORING (OPT-A) =====
 
 export interface ScoreBreakdown {
-  categoryRank: number;   // 0 = Do; primary sort key
-  urgency: number;        // 0..1 — remaining effort vs days left in cycle
-  confidenceRank: number; // tie-breaker
-  momentum: number;       // tie-breaker: 1 if already in progress
-  daysNeeded: number;     // full-focus days to finish the remaining estimate
-  daysLeft: number;
+  total: number;                   // composite OPT-A score (rounded to 0.1)
+  eisenhower: number;              // 42 (do) / 28 (decide) / 8 (delegate) / 0 (delete)
+  krImpact: number;                // 0..8 from linked KR confidence
+  bucketBoost: number;             // 10 (today) / 5 (this_week) / 0 (backlog)
+  deadlineLift: number;            // 1.15 * eisenhower * urgency(daysUntilDue, bucket)
+  finishProximity: number;         // 0 or 1.5..4.0 when already in progress
+  categoryRank: number;            // 0 = Do .. 3 = Delete (tie-breaker)
+  confidenceRank: number;          // 0..4 (tie-breaker)
+  daysUntilDue: number | null;     // signed local calendar days (<0 overdue, 0 today)
+  effectiveDueDays: number | null; // after bounded max-2d lead-time shift (d >= 1)
+  daysNeeded: number;              // remainingPomodoros / budget
+  daysLeft: number;                // days left in active cycle
+}
+
+function computeEffectiveDueDays(
+  daysUntilDue: number | null,
+  remaining: number,
+  budget: number,
+): number | null {
+  if (daysUntilDue === null || daysUntilDue <= 0) return daysUntilDue;
+  const fullDaysNeeded = Math.floor(remaining / Math.max(1, budget));
+  const leadShift = Math.min(MAX_LEAD_TIME_SHIFT_DAYS, fullDaysNeeded);
+  return Math.max(1, daysUntilDue - leadShift);
+}
+
+function computeDeadlineUrgency(
+  daysUntilDue: number | null,
+  effectiveDueDays: number | null,
+  bucket: TaskBucket,
+): number {
+  if (daysUntilDue === null || effectiveDueDays === null) return 0;
+  if (daysUntilDue >= 0) {
+    return UPCOMING_BASE_URGENCY * Math.exp(-UPCOMING_DECAY_RATE * effectiveDueDays);
+  }
+  const daysOverdue = -daysUntilDue;
+  let urgency =
+    daysOverdue <= FRESH_OVERDUE_PEAK_DAYS
+      ? 1.0
+      : OVERDUE_FLOOR + (1 - OVERDUE_FLOOR) * Math.exp(-(daysOverdue - FRESH_OVERDUE_PEAK_DAYS) / OVERDUE_DECAY_TAU_DAYS);
+  if (bucket === 'backlog' && daysOverdue > STALE_BACKLOG_OVERDUE_DAYS) {
+    urgency *= STALE_BACKLOG_DAMPING;
+  }
+  return urgency;
 }
 
 export function scoreTask(
@@ -71,24 +181,66 @@ export function scoreTask(
   kr: KeyResult | undefined,
   daysLeft: number,
   budget: number,
+  now: Date = new Date(),
 ): ScoreBreakdown {
+  const safeBudget = Math.max(1, budget);
   const remaining = remainingPomodoros(task);
-  const daysNeeded = remaining / budget;
+  const daysNeeded = remaining / safeBudget;
+
+  const category: EisenhowerCategory = task.category ?? 'decide';
+  const bucket: TaskBucket = task.bucket ?? 'backlog';
+  const confKey: Confidence | 'no_kr' = kr ? kr.confidence : 'no_kr';
+
+  const eisenhower = EISENHOWER_WEIGHT[category];
+  const krImpact = KR_IMPACT_WEIGHT[confKey];
+  const bucketBoost = BUCKET_BOOST[bucket];
+
+  const daysUntilDue = getDaysUntilDue(task.dueDate, now);
+  const effectiveDueDays = computeEffectiveDueDays(daysUntilDue, remaining, safeBudget);
+  const urgency = computeDeadlineUrgency(daysUntilDue, effectiveDueDays, bucket);
+  const rawDeadlineLift = DEADLINE_LIFT_FACTOR * eisenhower * urgency;
+
+  const estimate = task.estimatedPomodoros || 1;
+  const progressRatio = Math.min(1, Math.max(0, task.completedPomodoros / estimate));
+  const rawFinishProximity =
+    task.completedPomodoros > 0 && !task.isCompleted ? 1.5 + 2.5 * progressRatio : 0;
+
+  const deadlineLift = Math.round(rawDeadlineLift * 10) / 10;
+  const finishProximity = Math.round(rawFinishProximity * 10) / 10;
+  const total = Math.round((eisenhower + krImpact + bucketBoost + rawDeadlineLift + rawFinishProximity) * 10) / 10;
+
   return {
-    categoryRank: CATEGORY_RANK[task.category ?? 'decide'],
-    urgency: remaining === 0 ? 0 : Math.min(1, daysNeeded / Math.max(daysLeft, 1)),
-    confidenceRank: kr ? CONFIDENCE_RANK[kr.confidence] : CONFIDENCE_RANK.no_kr,
-    momentum: task.completedPomodoros > 0 && !task.isCompleted ? 1 : 0,
+    total,
+    eisenhower,
+    krImpact,
+    bucketBoost,
+    deadlineLift,
+    finishProximity,
+    categoryRank: CATEGORY_RANK[category],
+    confidenceRank: CONFIDENCE_RANK[confKey],
+    daysUntilDue,
+    effectiveDueDays,
     daysNeeded,
     daysLeft,
   };
 }
 
-function compareScored(a: ScoredTask, b: ScoredTask): number {
+function compareCoreRank(a: ScoredTask, b: ScoredTask): number {
+  if (b._score.total !== a._score.total) return b._score.total - a._score.total;
+  const da = a._score.daysUntilDue ?? Infinity;
+  const db = b._score.daysUntilDue ?? Infinity;
+  if (da !== db) return da - db;
   if (a._score.categoryRank !== b._score.categoryRank) return a._score.categoryRank - b._score.categoryRank;
-  if (b._score.urgency !== a._score.urgency) return b._score.urgency - a._score.urgency;
   if (b._score.confidenceRank !== a._score.confidenceRank) return b._score.confidenceRank - a._score.confidenceRank;
-  if (b._score.momentum !== a._score.momentum) return b._score.momentum - a._score.momentum;
+  return 0;
+}
+
+function compareScored(a: ScoredTask, b: ScoredTask): number {
+  const core = compareCoreRank(a, b);
+  if (core !== 0) return core;
+  if (b._score.finishProximity !== a._score.finishProximity) {
+    return b._score.finishProximity - a._score.finishProximity;
+  }
   return a.createdAt.localeCompare(b.createdAt);
 }
 
@@ -101,13 +253,21 @@ export function getWhyReasons(b: ScoreBreakdown): string[] {
   else if (b.categoryRank === 1) reasons.push('Important Decide task');
   else if (b.categoryRank === 2) reasons.push('Delegate task');
 
-  if (b.urgency >= 1) {
-    reasons.push(`Needs every remaining day (${b.daysLeft}) to finish`);
-  } else if (b.urgency >= 0.5) {
-    reasons.push(`Needs ~${Math.ceil(b.daysNeeded)} of the ${b.daysLeft} days left in the cycle`);
+  if (b.daysUntilDue !== null) {
+    if (b.daysUntilDue < 0) {
+      const overdue = -b.daysUntilDue;
+      reasons.push(`Overdue by ${overdue} day${overdue === 1 ? '' : 's'}`);
+    } else if (b.daysUntilDue === 0) {
+      reasons.push('Due today');
+    } else if (b.daysUntilDue === 1) {
+      reasons.push('Due tomorrow');
+    } else if (b.daysUntilDue <= 7) {
+      reasons.push(`Due in ${b.daysUntilDue} days`);
+    }
   }
 
-  if (b.momentum >= 1) reasons.push('Already in progress');
+  if (b.bucketBoost >= BUCKET_BOOST.today) reasons.push('Staged for Today');
+  if (b.finishProximity > 0) reasons.push('Already in progress');
 
   if (b.confidenceRank === 4) reasons.push('KR is off-track');
   else if (b.confidenceRank === 3) reasons.push('KR is at risk');
@@ -121,22 +281,28 @@ const MAX_CARDS = 5;
 
 export type ScoredTask = PomodoroTask & { _score: ScoreBreakdown };
 
+export interface RankOptions {
+  shuffleTies?: boolean;
+  now?: Date;
+}
+
 export function rankTasks(
   tasks: PomodoroTask[],
   keyResults: KeyResult[],
   cycle: OKRCycle | null,
   settings: PomodoroSettings,
   excludeIds: string[] = [],
-  opts: { shuffleTies?: boolean } = {},
+  opts: RankOptions = {},
 ): ScoredTask[] {
+  const now = opts.now ?? new Date();
   const krMap = new Map(keyResults.map(kr => [kr.id, kr]));
-  const daysLeft = getDaysLeftInCycle(cycle);
+  const daysLeft = getDaysLeftInCycle(cycle, now);
   const budget = getDailyPomodoroBudget(settings);
   const excludeSet = new Set(excludeIds);
 
   // Pre-assign a random tie-break key per task so shuffling is a real shuffle
   // (a random sort comparator is inconsistent across engines). Only used when
-  // reshuffling tied tasks on Replan.
+  // reshuffling tied tasks on Re-rank.
   const tieKey = new Map<string, number>();
 
   return tasks
@@ -144,24 +310,22 @@ export function rankTasks(
     .map(t => {
       const kr = t.keyResultId ? krMap.get(t.keyResultId) : undefined;
       if (opts.shuffleTies) tieKey.set(t.id, Math.random());
-      return { ...t, _score: scoreTask(t, kr, daysLeft, budget) };
+      return { ...t, _score: scoreTask(t, kr, daysLeft, budget, now) };
     })
     .sort((a, b) => {
       if (!opts.shuffleTies) return compareScored(a, b);
-      // Reshuffle within (category, urgency, confidence) bands; ignore the
-      // deterministic momentum/createdAt tiebreaks so genuine ties move.
-      if (a._score.categoryRank !== b._score.categoryRank) return a._score.categoryRank - b._score.categoryRank;
-      if (b._score.urgency !== a._score.urgency) return b._score.urgency - a._score.urgency;
-      if (b._score.confidenceRank !== a._score.confidenceRank) return b._score.confidenceRank - a._score.confidenceRank;
+      const core = compareCoreRank(a, b);
+      if (core !== 0) return core;
       return (tieKey.get(a.id) ?? 0) - (tieKey.get(b.id) ?? 0);
     });
 }
 
-// Fill the day in rank order. The top-ranked task is always included (its
-// slice is capped at maxShare ≤ budget); lower ranks only if their slice fits.
+// Fill the day in rank order within `remainingBudget`. The top-ranked task is
+// always included (its slice is capped at maxShare ≤ budget); lower ranks only
+// if their slice fits the remaining capacity.
 function fillBudget(
   ranked: ScoredTask[],
-  budget: number,
+  remainingBudget: number,
   maxShare: number,
   alreadyPicked: ScoredTask[] = [],
 ): ScoredTask[] {
@@ -174,7 +338,7 @@ function fillBudget(
     if (pickedIds.has(c.id)) continue;
     const slice = todaysSlice(c, maxShare);
     if (slice === 0) continue;
-    if (picked.length === 0 || slice <= budget - used) {
+    if (picked.length === 0 || slice <= remainingBudget - used) {
       picked.push(c);
       pickedIds.add(c.id);
       used += slice;
@@ -193,26 +357,28 @@ export interface CapacitySplit {
 }
 
 /**
- * Split ranked candidates at the day's capacity for the Plan-day modal.
- * Unlike fillBudget (the dashboard's auto-fill) there is no MAX_CARDS cap —
- * the modal IS the capacity view, so membership is bounded by the pomodoro
- * budget alone. Greedy in rank order: a task joins when its whole slice fits
- * the remaining budget (the first task always joins — its slice is capped at
- * maxShare ≤ budget, mirroring fillBudget); everything else overflows in rank
- * order. Tasks with nothing remaining are skipped: there is nothing to plan.
+ * Split ranked candidates at the day's remaining capacity (`budget - completedToday`)
+ * for the Plan-day modal. Unlike fillBudget (the dashboard's auto-fill) there is
+ * no MAX_CARDS cap — the modal IS the capacity view, so membership is bounded by
+ * the remaining pomodoro budget alone. Greedy in rank order: a task joins when
+ * its whole slice fits the remaining budget (the first task always joins — its
+ * slice is capped at maxShare ≤ budget, mirroring fillBudget); everything else
+ * overflows in rank order.
  */
 export function splitByCapacity(
   ranked: ScoredTask[],
   budget: number,
   maxShare: number,
+  completedToday = 0,
 ): CapacitySplit {
+  const remainingBudget = remainingDailyBudget(budget, completedToday);
   const inCapacity: ScoredTask[] = [];
   const overflow: ScoredTask[] = [];
   let used = 0;
   for (const c of ranked) {
     const slice = todaysSlice(c, maxShare);
     if (slice === 0) continue;
-    if (inCapacity.length === 0 || slice <= budget - used) {
+    if (inCapacity.length === 0 || slice <= remainingBudget - used) {
       inCapacity.push(c);
       used += slice;
     } else {
@@ -265,6 +431,10 @@ export function clearTodayPlan(): void {
 
 // ===== BUILD TODAY'S LIST =====
 
+export interface BuildTodayOptions extends RankOptions {
+  completedToday?: number;
+}
+
 // Honor the saved plan's order (dropping tasks that were completed, skipped,
 // or re-categorized away), then top up freed budget from the ranked candidates.
 export function buildTodayList(
@@ -273,22 +443,23 @@ export function buildTodayList(
   cycle: OKRCycle | null,
   settings: PomodoroSettings,
   plan: TodayPlan | null,
-  opts: { shuffleTies?: boolean } = {},
+  opts: BuildTodayOptions = {},
 ): { picked: ScoredTask[]; plan: TodayPlan } {
   const skippedIds = plan?.skippedIds ?? [];
   const ranked = rankTasks(tasks, keyResults, cycle, settings, skippedIds, opts);
   const budget = getDailyPomodoroBudget(settings);
   const maxShare = getMaxTaskBudgetShare(budget);
+  const remainingBudget = remainingDailyBudget(budget, opts.completedToday);
 
   const byId = new Map(ranked.map(t => [t.id, t]));
   const kept = (plan?.taskIds ?? [])
     .map(id => byId.get(id))
     .filter((t): t is ScoredTask => !!t && remainingPomodoros(t) > 0);
 
-  const picked = fillBudget(ranked, budget, maxShare, kept);
+  const picked = fillBudget(ranked, remainingBudget, maxShare, kept);
 
   return {
     picked,
-    plan: { date: getLocalDateString(), taskIds: picked.map(t => t.id), skippedIds },
+    plan: { date: getLocalDateString(opts.now), taskIds: picked.map(t => t.id), skippedIds },
   };
 }
