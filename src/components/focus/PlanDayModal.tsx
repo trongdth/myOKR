@@ -13,17 +13,15 @@ import {
 } from '../../lib/pomodoro-storage';
 import {
   loadKeyResults,
-  getActiveCycle,
   type KeyResult,
-  type OKRCycle,
 } from '../../lib/okr-storage';
 import {
   rankTasks,
   splitByCapacity,
   getDailyPomodoroBudget,
-  getMaxTaskBudgetShare,
+  getEffectiveTaskShare,
+  getCompletedPomodorosToday,
   todaysSlice,
-  formatDueSummary,
   type ScoredTask,
   type TodayPlan,
 } from '../../lib/today-focus';
@@ -63,7 +61,6 @@ interface PlanDayModalProps {
 interface PlanDayData {
   tasks: PomodoroTask[];
   krs: KeyResult[];
-  cycle: OKRCycle | null;
   settings: PomodoroSettings;
   completedToday: number;
 }
@@ -106,10 +103,10 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
     // "Plan day" has always meant recompute from scratch. Opening is
     // deterministic (momentum/createdAt tie-breaks, like the dashboard's
     // initial fill); only the explicit Re-rank action reshuffles ties.
-    const ranked = rankTasks(d.tasks, d.krs, d.cycle, d.settings, [], opts);
+    const ranked = rankTasks(d.tasks, d.krs, d.settings, [], opts);
     const budget = getDailyPomodoroBudget(d.settings);
-    const maxShare = getMaxTaskBudgetShare(budget);
-    const split = splitByCapacity(ranked, budget, maxShare, d.completedToday);
+    const shareCap = getEffectiveTaskShare(budget, d.completedToday);
+    const split = splitByCapacity(ranked, budget, shareCap, d.completedToday);
     setCandidates(ranked);
     setInCapacity(split.inCapacity);
     setOverflow(split.overflow);
@@ -123,10 +120,9 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
     let cancelled = false;
     (async () => {
       try {
-        const [tasks, krs, cyc, sett, history] = await Promise.all([
+        const [tasks, krs, sett, history] = await Promise.all([
           loadTasks(),
           loadKeyResults(),
-          getActiveCycle(),
           loadSettings(),
           loadHistory(),
         ]);
@@ -136,10 +132,8 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
         const snapshot: PlanDayData = {
           tasks,
           krs,
-          cycle: cyc,
           settings: sett,
-          completedToday:
-            history.find(r => r.date === getLocalDateString())?.completedPomodoros ?? 0,
+          completedToday: getCompletedPomodorosToday(history),
         };
         setData(snapshot);
         applyFreshRanking(snapshot);
@@ -181,8 +175,8 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
   const krMap = useMemo(() => new Map((data?.krs ?? []).map(kr => [kr.id, kr])), [data]);
 
   const budget = data ? getDailyPomodoroBudget(data.settings) : 0;
-  const maxShare = getMaxTaskBudgetShare(budget);
-  const plannedPomos = inCapacity.reduce((sum, t) => sum + todaysSlice(t, maxShare), 0);
+  const shareCap = data ? getEffectiveTaskShare(budget, data.completedToday) : 0;
+  const plannedPomos = inCapacity.reduce((sum, t) => sum + todaysSlice(t, shareCap), 0);
   const committed = (data?.completedToday ?? 0) + plannedPomos;
   const over = committed > budget;
   const fillPct = Math.min(100, Math.round((committed / Math.max(1, budget)) * 100));
@@ -266,13 +260,15 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
 
   const renderSubLine = (task: ScoredTask) => {
     const kr = task.keyResultId ? krMap.get(task.keyResultId) : undefined;
-    const due = formatDueSummary(task._score.daysUntilDue, task.dueDate);
+    const krLabel = kr ? kr.title : 'No key result';
+    const due = task._score.dueSummary;
     return (
       <>
-        {kr ? kr.title : 'No key result'} · {eisenhowerMeta(task).label}
+        <span className="planday-sub-kr" title={krLabel}>{krLabel}</span>
+        <span className="planday-sub-meta">· {eisenhowerMeta(task).label}</span>
         {due && (
           <>
-            {' · '}
+            <span className="planday-sub-meta">·</span>
             <span className={`planday-sub-due${due.isRisk ? ' is-risk' : ''}`}>
               {due.text}
             </span>

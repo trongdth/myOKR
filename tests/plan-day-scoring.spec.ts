@@ -51,6 +51,40 @@ test.describe('Plan Day OPT-A scoring & deadline math', () => {
     });
   });
 
+  test('computeTaskImportance honors local dueDate tiers and defaults omitted category to decide', async ({ page }) => {
+    const res = await page.evaluate(async () => {
+      const storage = await import('/src/lib/pomodoro-storage.ts');
+      const nowDate = new Date(2026, 11, 6, 23, 30, 0); // 2026-12-06 local
+      const mk = (overrides: Record<string, unknown>) => ({
+        id: 't',
+        title: 'Task',
+        estimatedPomodoros: 4,
+        completedPomodoros: 0,
+        isCompleted: false,
+        bucket: 'this_week' as const,
+        createdAt: '2026-12-01T00:00:00Z',
+        ...overrides,
+      });
+
+      return {
+        omittedCat: storage.computeTaskImportance(mk({}), { nowDate }),
+        explicitDecide: storage.computeTaskImportance(mk({ category: 'decide' }), { nowDate }),
+        explicitDelegate: storage.computeTaskImportance(mk({ category: 'delegate' }), { nowDate }),
+        dueToday: storage.computeTaskImportance(mk({ category: 'decide', dueDate: '2026-12-06' }), { nowDate }),
+        due3d: storage.computeTaskImportance(mk({ category: 'decide', dueDate: '2026-12-09' }), { nowDate }),
+        due7d: storage.computeTaskImportance(mk({ category: 'decide', dueDate: '2026-12-13' }), { nowDate }),
+        dueFar: storage.computeTaskImportance(mk({ category: 'decide', dueDate: '2026-12-25' }), { nowDate }),
+      };
+    });
+
+    expect(res.omittedCat).toBe(res.explicitDecide);
+    expect(res.omittedCat).toBeGreaterThan(res.explicitDelegate);
+    expect(res.dueToday).toBeCloseTo(4.5, 5); // 3 * 1.5
+    expect(res.due3d).toBeCloseTo(3.9, 5);    // 3 * 1.3
+    expect(res.due7d).toBeCloseTo(3.3, 5);    // 3 * 1.1
+    expect(res.dueFar).toBeCloseTo(3.0, 5);   // 3 * 1.0
+  });
+
   test('OPT-A ranks real-world importance + deadline scenarios and passes all adversarial invariants', async ({ page }) => {
     const res = await page.evaluate(async () => {
       const tf = await import('/src/lib/today-focus.ts');
@@ -104,13 +138,14 @@ test.describe('Plan Day OPT-A scoring & deadline math', () => {
         // 8. 12-pomo decide due in 3d vs 1-pomo decide due in 3d — larger starts earlier via bounded lead shift
         mk('dec-big-3d', { category: 'decide', bucket: 'this_week', dueDate: '2026-12-09', estimatedPomodoros: 12 }),
         mk('dec-small-3d', { category: 'decide', bucket: 'this_week', dueDate: '2026-12-09', estimatedPomodoros: 1 }),
-        // 9. worst-case delegate (today, off_track, 1d overdue, 90% done) — MUST stay below undated do/today
+        // 9. worst-case delegate (today, off_track, 1d overdue, 90% done) — MUST stay below bare do/backlog/no_kr (42.0)
         mk('delegate-max', { category: 'delegate', bucket: 'today', dueDate: '2026-12-05', estimatedPomodoros: 10, completedPomodoros: 9, keyResultId: 'kr-off' }),
+        mk('do-bare-min', { category: 'do', bucket: 'backlog', keyResultId: undefined, estimatedPomodoros: 4, completedPomodoros: 0 }),
         // 10. malformed dueDate — must not produce NaN
         mk('bad-due', { category: 'decide', bucket: 'this_week', dueDate: '2026-99-99', estimatedPomodoros: 2 }),
       ];
 
-      const ranked = tf.rankTasks(tasks, krs, null, settings, [], { now });
+      const ranked = tf.rankTasks(tasks, krs, settings, [], { now });
       const byId = Object.fromEntries(ranked.map((t, idx) => [t.id, { rank: idx, score: t._score }]));
       return { byId, allFinite: ranked.every(t => Number.isFinite(t._score.total)) };
     });
@@ -128,8 +163,10 @@ test.describe('Plan Day OPT-A scoring & deadline math', () => {
     expect(res.byId['do-small-1d'].score.total).toBeGreaterThan(res.byId['do-epic-14d'].score.total);
     // 12-pomo decide due 3d starts earlier than 1-pomo decide due 3d
     expect(res.byId['dec-big-3d'].score.total).toBeGreaterThan(res.byId['dec-small-3d'].score.total);
-    // Worst-case delegate NEVER beats undated do/today
-    expect(res.byId['delegate-max'].score.total).toBeLessThan(res.byId['do-today-new'].score.total);
+    // Worst-case delegate (39.2) NEVER beats even bare do/backlog/no_kr (42.0)
+    expect(res.byId['delegate-max'].score.total).toBeLessThan(res.byId['do-bare-min'].score.total);
+    expect(res.byId['delegate-max'].score.total).toBeLessThan(42);
+    expect(res.byId['do-bare-min'].score.total).toBe(42);
     // Stale 97d backlog zombie stays below all active do tasks AND below fresh 2d overdue backlog
     expect(res.byId['cca-zombie'].score.total).toBeLessThan(res.byId['do-today-new'].score.total);
     expect(res.byId['decide-bl-od2'].score.total).toBeGreaterThan(res.byId['cca-zombie'].score.total);
@@ -157,7 +194,7 @@ test.describe('Plan Day OPT-A scoring & deadline math', () => {
         { id: 'oft', title: 'OFT', estimatedPomodoros: 10, completedPomodoros: 0, isCompleted: false, category: 'do' as const, bucket: 'today' as const, createdAt: '2026-12-02' },
         { id: 'rcrm', title: 'RCRM', estimatedPomodoros: 6, completedPomodoros: 4, isCompleted: false, category: 'do' as const, bucket: 'this_week' as const, createdAt: '2026-11-23' },
       ];
-      const ranked = tf.rankTasks(tasks, [], null, { ...base, focusDuration: 40 }, [], { now: new Date(2026, 11, 6) });
+      const ranked = tf.rankTasks(tasks, [], { ...base, focusDuration: 40 }, [], { now: new Date(2026, 11, 6) });
       const split = tf.splitByCapacity(ranked, b40, tf.getMaxTaskBudgetShare(b40), 0);
 
       return {
@@ -196,14 +233,14 @@ test.describe('Plan Day OPT-A scoring & deadline math', () => {
         // Reopened task: !isCompleted but completed === estimated
         { id: 'reopened', title: 'Reopened', estimatedPomodoros: 2, completedPomodoros: 2, isCompleted: false, category: 'decide' as const, bucket: 'today' as const, createdAt: '2026-12-03' },
       ];
-      const ranked = tf.rankTasks(tasks, [], null, settings, [], { now });
+      const ranked = tf.rankTasks(tasks, [], settings, [], { now });
       // 4 pomos already done today → remainingBudget = 4 → only T1 (4) fits, T2 & Reopened overflow
       const splitMidDay = tf.splitByCapacity(ranked, 8, 4, 4);
       // Reopened task alone must still be plannable (slice >= 1), never dropped to 0
-      const onlyReopened = tf.rankTasks([tasks[2]], [], null, settings, [], { now });
+      const onlyReopened = tf.rankTasks([tasks[2]], [], settings, [], { now });
       const splitReopened = tf.splitByCapacity(onlyReopened, 8, 4, 0);
       // buildTodayList respects completedToday = 4
-      const built = tf.buildTodayList(tasks, [], null, settings, null, { completedToday: 4, now });
+      const built = tf.buildTodayList(tasks, [], settings, null, { completedToday: 4, now });
 
       return {
         midDayIn: splitMidDay.inCapacity.map(t => t.id),
@@ -291,5 +328,70 @@ test.describe('Plan Day OPT-A scoring & deadline math', () => {
     await expect(modal.locator('.planday-card .planday-card-sub')).toContainText('Carryover KR');
     await expect(modal.locator('.planday-overflow-card').nth(0).locator('.planday-sub-due')).toHaveText('Due tomorrow');
     await expect(modal.locator('.planday-overflow-card').nth(1).locator('.planday-sub-due')).toHaveText('Due Dec 9');
+  });
+
+  test('PlanDayModal keeps inline deadline unclipped with long KR titles and does not open red when remainingBudget < maxShare', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-12-06T09:00:00.000Z'));
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10000 });
+
+    const longKr = 'Ship the completely redesigned quarterly enterprise authentication and billing migration milestone before year end';
+    await page.evaluate(async (krTitle) => {
+      const anyWin = window as unknown as { __updateAutomergeDoc: (msg: string, fn: (d: unknown) => void) => Promise<void> };
+      await anyWin.__updateAutomergeDoc('long KR + partial remaining budget fixture', (doc) => {
+        const d = doc as Record<string, unknown>;
+        d.settings = {
+          focusDuration: 40, // budget = 8, maxShare = 4
+          shortBreakDuration: 5,
+          longBreakDuration: 15,
+          pomosBeforeLongBreak: 4,
+          autoStartBreaks: false,
+          autoStartFocus: false,
+          ambientPreset: 'none',
+        };
+        d.cycles = [
+          { id: 'c-dec', name: 'December 2026', month: 11, year: 2026, isActive: true, createdAt: '2026-12-01T00:00:00Z' },
+        ];
+        d.objectives = [
+          { id: 'o-dec', cycleId: 'c-dec', title: 'Enterprise Goal', order: 0, createdAt: '2026-12-01T00:00:00Z' },
+        ];
+        d.keyResults = [
+          { id: 'kr-long', objectiveId: 'o-dec', title: krTitle, targetValue: 10, currentValue: 2, unit: 'p', confidence: 'at_risk', completionMode: 'manual', order: 0, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' },
+        ];
+        d.tasks = [
+          // 10 pomos remaining (normal maxShare=4 > remainingBudget=3)
+          { id: 't-big', title: 'OFT Dev / Test Product', estimatedPomodoros: 10, completedPomodoros: 0, isCompleted: false, category: 'do', bucket: 'today', dueDate: '2026-12-06', keyResultId: 'kr-long', createdAt: '2026-12-05T08:00:00Z', todos: [], comments: [] },
+          { id: 't-ovf', title: 'Audit Report', estimatedPomodoros: 4, completedPomodoros: 0, isCompleted: false, category: 'do', bucket: 'today', dueDate: '2026-12-09', keyResultId: 'kr-long', createdAt: '2026-12-05T09:00:00Z', todos: [], comments: [] },
+        ];
+        // 5 of 8 already done -> remainingBudget = 3 (< maxShare 4)
+        d.history = [
+          { date: '2026-12-06', completedPomodoros: 5, totalFocusMinutes: 200, tasksCompleted: 1, sessions: [] },
+        ];
+      });
+    }, longKr);
+
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10000 });
+
+    await page.locator('.focus-plan-day-btn').click();
+    const modal = page.locator('.planday-modal');
+    await expect(modal).toBeVisible();
+
+    // 5 done + 3 remaining effective share = 8/8 cyan (NOT 9/8 red!)
+    await expect(modal.locator('.planday-capacity-count')).toHaveText('8/8');
+    await expect(modal.locator('.planday-capacity-fill')).not.toHaveClass(/is-over/);
+
+    // Deadline labels remain completely inside their subline containers (not clipped by long KR)
+    const inSubBox = (await modal.locator('.planday-card .planday-card-sub').boundingBox())!;
+    const inDueBox = (await modal.locator('.planday-card .planday-sub-due.is-risk').boundingBox())!;
+    expect(inDueBox.width).toBeGreaterThan(20);
+    expect(inDueBox.x + inDueBox.width).toBeLessThanOrEqual(inSubBox.x + inSubBox.width + 1);
+
+    const ovfSubBox = (await modal.locator('.planday-overflow-card .planday-overflow-sub').boundingBox())!;
+    const ovfDueBox = (await modal.locator('.planday-overflow-card .planday-sub-due').boundingBox())!;
+    expect(ovfDueBox.width).toBeGreaterThan(20);
+    expect(ovfDueBox.x + ovfDueBox.width).toBeLessThanOrEqual(ovfSubBox.x + ovfSubBox.width + 1);
   });
 });

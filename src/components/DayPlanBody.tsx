@@ -28,6 +28,7 @@ import {
   clearTodayPlan,
   getDailyPomodoroBudget,
   getMaxTaskBudgetShare,
+  getCompletedPomodorosToday,
   type ScoredTask,
 } from '../lib/today-focus';
 import NowCard from './today/NowCard';
@@ -87,12 +88,11 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     setHabits(loadedHabits);
     setHistory(loadedHistory);
 
-    const todayCompleted =
-      loadedHistory.find(r => r.date === getLocalDateString())?.completedPomodoros ?? 0;
+    const todayCompleted = getCompletedPomodorosToday(loadedHistory);
 
     if (opts.reset) clearTodayPlan();
     const savedPlan = opts.reset ? null : loadTodayPlan();
-    const { picked, plan } = buildTodayList(tasks, krs, cyc, sett, savedPlan, {
+    const { picked, plan } = buildTodayList(tasks, krs, sett, savedPlan, {
       ...opts,
       completedToday: todayCompleted,
     });

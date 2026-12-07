@@ -295,15 +295,31 @@
   background: color-mix(in srgb, var(--text-muted) 12%, transparent);
 }
 
-.planday-card-sub {
+.planday-card-sub,
+.planday-overflow-sub {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
   font-size: 0.75rem;
   color: var(--text-muted);
+}
+
+.planday-sub-kr {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.planday-sub-meta {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .planday-sub-due {
+  flex-shrink: 0;
+  white-space: nowrap;
   color: var(--text-secondary);
 }
 
@@ -459,14 +475,6 @@
   font-size: 0.875rem;
   font-weight: 600;
   color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.planday-overflow-sub {
-  font-size: 0.75rem;
-  color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
