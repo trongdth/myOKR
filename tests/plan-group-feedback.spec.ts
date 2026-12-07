@@ -12,20 +12,16 @@ test.describe('Plan Group Feedback — TDD Tests', () => {
     await page.waitForLoadState('networkidle');
   });
 
-  test('Feedback 1: PLAN eyebrow font size is smaller than cycle title font size', async ({ page }) => {
+  test('Feedback 1: Plan header drops legacy PLAN eyebrow and leads with 26px cycle title', async ({ page }) => {
     await page.locator('button[title="Plan"]').click();
     const eyebrow = page.locator('.plan-header-eyebrow');
     const title = page.locator('.plan-header-title');
 
-    await expect(eyebrow).toBeVisible();
+    await expect(eyebrow).toHaveCount(0);
     await expect(title).toBeVisible();
 
-    const eyebrowPx = parseFloat(await eyebrow.evaluate(el => getComputedStyle(el).fontSize));
     const titlePx = parseFloat(await title.evaluate(el => getComputedStyle(el).fontSize));
-
-    // Eyebrow PLAN font size MUST be strictly smaller than cycle title font size
-    expect(eyebrowPx).toBeLessThan(titlePx);
-    expect(eyebrowPx).toBeLessThanOrEqual(13); // <= 13px
+    expect(titlePx).toBe(26);
   });
 
   test('Feedback 2: Quick add row Add button is visible, and dropdown labels/widths are compact', async ({ page }) => {
@@ -35,7 +31,7 @@ test.describe('Plan Group Feedback — TDD Tests', () => {
 
     const fieldLabel = page.locator('.quick-add-field-label').first();
     const labelPx = parseFloat(await fieldLabel.evaluate(el => getComputedStyle(el).fontSize));
-    expect(labelPx).toBeLessThanOrEqual(11); // <= 11px label
+    expect(labelPx).toBeLessThanOrEqual(13); // --text-sm (13px) compact metadata label
 
     const trigger = page.locator('.quick-add-field .sel-trigger').first();
     const triggerPx = parseFloat(await trigger.evaluate(el => getComputedStyle(el).fontSize));

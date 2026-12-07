@@ -120,12 +120,12 @@ test.describe('Notes markdown rendering', () => {
     await expect(h1).toHaveCount(1);
     await expect(h3).toHaveCount(1);
     await expect(h4).toHaveCount(1);
-    await expect(h1).toHaveCSS('font-size', '18.4px');
-    await expect(h3).toHaveCSS('font-size', '15.2px');
-    await expect(h4).toHaveCSS('font-size', '14.4px');
+    await expect(h1).toHaveCSS('font-size', '17px');
+    await expect(h3).toHaveCSS('font-size', '14px');
+    await expect(h4).toHaveCSS('font-size', '14px');
     await expect(h1).toHaveCSS('font-weight', '600');
-    await expect(h1).toHaveCSS('color', 'rgb(228, 228, 231)'); // --text-primary
-    await expect(view.locator('.md-body p').first()).toHaveCSS('color', 'rgb(161, 161, 170)'); // --text-secondary
+    await expect(h1).toHaveCSS('color', 'rgb(237, 241, 247)'); // --text-primary
+    await expect(view.locator('.md-body p').first()).toHaveCSS('color', 'rgb(156, 166, 184)'); // --text-secondary
 
     // Headings that follow content get breathing room above; the first
     // heading of the notes sits flush at the top.
@@ -137,13 +137,13 @@ test.describe('Notes markdown rendering', () => {
     const quote = view.locator('.md-body blockquote');
     await expect(quote).toHaveCount(1);
     await expect(quote).toHaveCSS('border-left-width', '2px');
-    await expect(quote.locator('p')).toHaveCSS('color', 'rgb(113, 113, 122)'); // --text-muted
+    await expect(quote.locator('p')).toHaveCSS('color', 'rgb(124, 135, 155)'); // --text-muted
 
     // Table: ruled cells, bold bright header row.
     const th = view.locator('.md-body th');
     await expect(th).toHaveCount(2);
     await expect(th.first()).toHaveCSS('font-weight', '600');
-    await expect(th.first()).toHaveCSS('color', 'rgb(228, 228, 231)');
+    await expect(th.first()).toHaveCSS('color', 'rgb(237, 241, 247)');
     await expect(view.locator('.md-body td').first()).toHaveCSS('border-top-width', '1px');
 
     // Inline code: mono chip, not browser default serif.
@@ -203,7 +203,7 @@ test.describe('Notes markdown rendering', () => {
     // receives hover — the input itself is pointer-events: none and could
     // never show a tooltip.
     const taskItem = page.locator('.notes-content-view .md-body li', { hasText: 'penetration testing booked' });
-    await expect(taskItem).toHaveAttribute('title', 'Read-only — edit notes to toggle');
+    await expect(taskItem).toHaveAttribute('title', 'Read-only. Edit notes to toggle.');
 
     // No dead zones: a disabled input swallows clicks, so the box must pass
     // them through — clicking a checkbox still enters the notes editor.

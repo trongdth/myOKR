@@ -125,8 +125,8 @@ test.describe('Modal & filter Select migration', () => {
     // Sub-tasks (hyphenated) chip scopes the results to inside rows only
     await page.locator('.command-k-scope-chip', { hasText: 'Sub-tasks' }).click();
     await expect(page.locator('.command-k-scope-chip.active')).toHaveText('Sub-tasks');
-    await expect(page.locator('.command-k-group-header', { hasText: 'OPEN' })).toHaveCount(0);
-    await expect(page.locator('.command-k-group-header', { hasText: 'COMPLETED' })).toHaveCount(0);
+    await expect(page.locator('.command-k-group-header', { hasText: 'Open' })).toHaveCount(0);
+    await expect(page.locator('.command-k-group-header', { hasText: 'Completed' })).toHaveCount(0);
 
     // Scope persists for the session: close and reopen keeps the chip.
     await page.keyboard.press('Escape');

@@ -84,7 +84,7 @@ export default function PrioritizeModal({ tasks, activeTaskId, onTasksChange, on
           <div>
             <h3 className="prioritize-title"><Zap size={18} className="icon-inline" /> Prioritize Tasks</h3>
             <p className="prioritize-subtitle">
-              Using the <strong>Eisenhower Matrix</strong> — categorize tasks by urgency and importance to focus on what matters most.
+              Using the <strong>Eisenhower Matrix</strong>, categorize tasks by urgency and importance to focus on what matters most.
             </p>
           </div>
           <button className="prioritize-close" onClick={onClose}><X size={16} /></button>

@@ -51,7 +51,7 @@ test.describe('Habit KR Linking & Progress Workflow', () => {
 
     // 1. Go to Habits tab and create a habit
     await navTo(page, 'Habits');
-    await expect(page.locator('.habits-title')).toHaveText('Habits');
+    await expect(page.locator('.habits-container')).toBeVisible();
 
     await page.locator('.habits-new-btn').click();
     const habitInput = page.locator('.add-habit-input');
@@ -61,7 +61,7 @@ test.describe('Habit KR Linking & Progress Workflow', () => {
 
     // 2. Go to OKRs tab and create objective + KR
     await navTo(page, 'Objectives');
-    await expect(page.locator('.okr-container h2.tasks-title', { hasText: 'PLAN' })).toBeVisible();
+    await expect(page.locator('.okr-container h1.plan-header-title', { hasText: 'Objectives' })).toBeVisible();
 
     // P7 revamp: the inline form creates the objective and its first KR together
     await page.locator('.okr-new-objective-btn').click();
@@ -84,7 +84,7 @@ test.describe('Habit KR Linking & Progress Workflow', () => {
 
     // 3. Go to Habits tab, check off the habit today
     await navTo(page, 'Habits');
-    await expect(page.locator('.habits-title')).toHaveText('Habits');
+    await expect(page.locator('.habits-container')).toBeVisible();
 
     // Toggle today's cell in the habit's matrix row
     const habitRow = page.locator('.habit-row:has-text("Forming E2E Habit")');
@@ -156,7 +156,7 @@ test.describe('Habit KR Linking & Progress Workflow', () => {
 
     // Go to OKRs tab and create objective + KR
     await navTo(page, 'Objectives');
-    await expect(page.locator('.okr-container h2.tasks-title', { hasText: 'PLAN' })).toBeVisible();
+    await expect(page.locator('.okr-container h1.plan-header-title', { hasText: 'Objectives' })).toBeVisible();
 
     await page.locator('.okr-new-objective-btn').click();
     const form = page.locator('.okr-new-obj-form');
@@ -175,8 +175,8 @@ test.describe('Habit KR Linking & Progress Workflow', () => {
     await linkSelect.click();
     await page.locator('.sel-panel .sel-row.sel-action', { hasText: 'Create new habit' }).click();
 
-    // Verify it redirects to Habits tab and shows title
-    await expect(page.locator('.habits-title')).toBeVisible();
-    await expect(page.locator('.habits-title')).toHaveText('Habits');
+    // Verify it redirects to Habits tab inside Focus shell
+    await expect(page.locator('.habits-container')).toBeVisible();
+    await expect(page.locator('.focus-tabs .plan-tab.active')).toHaveText(/Habits/);
   });
 });

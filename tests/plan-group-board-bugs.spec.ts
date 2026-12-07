@@ -24,13 +24,13 @@ test.describe('Plan Group Board — bug fixes', () => {
     const bar = page.locator('.quick-add-bar');
     await expect(bar).toBeVisible();
 
-    // Priority + Key Result selectors stay in the row.
-    await expect(bar.locator('.quick-add-field-label', { hasText: 'PRIORITY' })).toBeVisible();
-    await expect(bar.locator('.quick-add-field-label', { hasText: 'KEY RESULT' })).toBeVisible();
+    // Priority + Key Result selectors stay in the row (sentence-case labels).
+    await expect(bar.locator('.quick-add-field-label', { hasText: 'Priority' })).toBeVisible();
+    await expect(bar.locator('.quick-add-field-label', { hasText: 'Key result' })).toBeVisible();
 
     // Bucket + Due selectors are removed from the row.
-    await expect(bar.locator('.quick-add-field-label', { hasText: 'BUCKET' })).toHaveCount(0);
-    await expect(bar.locator('.quick-add-field-label', { hasText: 'DUE' })).toHaveCount(0);
+    await expect(bar.locator('.quick-add-field-label', { hasText: /Bucket/i })).toHaveCount(0);
+    await expect(bar.locator('.quick-add-field-label', { hasText: /Due/i })).toHaveCount(0);
 
     // Submitting the trimmed form creates a task that lands in Backlog, not Today.
     const input = page.locator('input[placeholder*="What are you working on?"]');
@@ -78,11 +78,10 @@ test.describe('Plan Group Board — bug fixes', () => {
     expect(spread).toBeLessThanOrEqual(2);
   });
 
-  // Bug 3: the board card didn't match the mockup. The mockup renders the meta
-  // row as pills — a filled category pill with a colored dot, a "Link a key
-  // result" pill when no KR is linked, and a calendar-icon "No due date" pill
-  // when no due is set — instead of hiding KR/due when absent.
-  test('a bare card shows category dot-pill, Link-a-key-result, and No-due-date pills', async ({ page }) => {
+  // Obsidian Studio v2 declutters bare cards: category dot-pill and "Link a
+  // key result" stay visible, while empty due dates omit the noisy "No due date"
+  // placeholder pill so only real deadlines draw attention.
+  test('a bare card shows category dot-pill and Link-a-key-result, omitting empty due pill', async ({ page }) => {
     await page.evaluate(async () => {
       const okr = await import('/src/lib/okr-storage.ts');
       const pomo = await import('/src/lib/pomodoro-storage.ts');
@@ -101,20 +100,17 @@ test.describe('Plan Group Board — bug fixes', () => {
 
     const card = page.locator('.board-task-card').first();
 
-    // Category renders as a filled pill with a colored dot (was plain mono text).
+    // Category renders as a filled pill with a colored dot.
     const catPill = card.locator('.card-category');
     await expect(catPill).toBeVisible();
     await expect(catPill.locator('text=Do')).toBeVisible();
     await expect(catPill.locator('.card-category-dot')).toBeVisible();
 
-    // No KR → "Link a key result" pill (was previously hidden entirely).
+    // No KR → "Link a key result" pill stays actionable.
     await expect(card.locator('.card-kr')).toBeVisible();
     await expect(card.locator('text=Link a key result')).toBeVisible();
 
-    // No due → "No due date" pill with a calendar icon (was previously hidden).
-    const duePill = card.locator('.card-due');
-    await expect(duePill).toBeVisible();
-    await expect(duePill.locator('text=No due date')).toBeVisible();
-    await expect(duePill.locator('svg')).toBeVisible();
+    // No due → omitted on board cards to avoid placeholder pill clutter.
+    await expect(card.locator('.card-due')).toHaveCount(0);
   });
 });

@@ -1,83 +1,26 @@
 /*
-  myOKR — Today Dashboard (1b) Redesign Styles
-  Compliant with docs/design-system.md:
-    - semantic tokens (--color-*, --okr-*) and neutrals (--text-*, --bg-*),
-      zero raw hex (rgba allowed only for shadows + semantic-color tints);
-    - responsive 2a/2b tiers via a single .today-body grid-template-areas.
+  myOKR — Today / Day plan Dashboard Styles (Obsidian Studio v2)
+  Tokens only, zero transition: all, sentence-case hierarchy, hairline-divided rows
+  (zero nested card-in-card cages), responsive 2a/2b grid-template-areas preserved.
 */
 
-/* The Day plan dashboard body. Padding/max-width now live on the Focus shell
-   (.focus-shell / .focus-shell-inner) for parity with the Plan group — this just
-   lays out its children. */
 .today-dashboard {
   display: flex;
   flex-direction: column;
-  gap: 1.5rem;
+  gap: 1.25rem;
   color: var(--text-primary);
 }
 
-/* Header section */
-.today-header {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 1rem;
-}
-
-.today-title-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
-
-.today-title {
-  font-size: 1.65rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  color: var(--text-primary);
-  margin: 0;
-}
-
-.today-date-subtitle {
-  font-size: 0.85rem;
-  color: var(--text-muted);
-  font-weight: 400;
-}
-
-.today-replan-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.45rem 0.85rem;
-  background: transparent;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  font-size: 0.82rem;
-  font-weight: 500;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-}
-
-.today-replan-btn:hover {
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
-}
-
-/* Empty-state wrapper */
 .today-empty-wrap {
   background: var(--bg-card);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
   border-radius: 14px;
 }
 
-/* Body — one grid that re-stacks per 2a/2b tiers.
-   Wide (≥1100): hero row [NOW·Plan·Streak] above grid [UP NEXT·HABITS·CYCLE].
-   900–1100 (2b): NOW full-width / UP NEXT+HABITS 2-col / bottom strip [Plan·Streak·Cycle].
-   <900: single column. */
+/* Body — single grid re-stacking across 2a/2b tiers */
 .today-body {
   display: grid;
-  gap: 1rem;
+  gap: 16px;
   align-items: stretch;
   grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr) minmax(0, 1fr);
   grid-template-areas:
@@ -95,21 +38,20 @@
 /* NOW Card (#1) */
 .today-now-card {
   grid-area: now;
-  background: linear-gradient(180deg, var(--bg-secondary) 0%, var(--bg-card) 100%);
-  border: 1px solid rgba(34, 211, 238, 0.28);
+  background: var(--bg-card);
+  border: 1px solid color-mix(in srgb, var(--color-primary) 26%, var(--border-subtle));
   border-radius: 14px;
-  padding: 1.25rem 1.25rem;
+  padding: 20px 22px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 0.85rem;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+  gap: 16px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  transition: border-color var(--transition-fast);
 }
 
 .today-now-card:hover {
-  border-color: rgba(34, 211, 238, 0.45);
-  box-shadow: 0 6px 24px rgba(34, 211, 238, 0.12);
+  border-color: color-mix(in srgb, var(--color-primary) 42%, var(--border-subtle));
 }
 
 .today-now-main {
@@ -117,61 +59,63 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 12px;
 }
 
 .today-now-badge-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.65rem;
+  gap: 10px;
 }
 
 .today-now-rank-pill {
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.14em;
+  font-size: var(--text-sm);
+  font-weight: 600;
   color: var(--color-primary);
-  text-transform: uppercase;
 }
 
 .today-now-status-pill {
-  font-size: 0.72rem;
-  font-weight: 600;
-  padding: 0.2rem 0.5rem;
-  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-sm);
+  font-weight: 500;
   line-height: 1.2;
+}
+
+.today-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
 }
 
 .today-now-status-pill.at-risk {
   color: var(--color-risk);
-  background: rgba(248, 113, 113, 0.12);
 }
 
 .today-now-status-pill.on-track {
   color: var(--okr-on-track);
-  background: rgba(52, 211, 153, 0.12);
 }
 
-/* Unknown confidence is not "healthy" — neutral gray, never green. */
 .today-now-status-pill.not-set {
   color: var(--text-muted);
-  background: color-mix(in srgb, var(--text-muted) 12%, transparent);
 }
 
 .today-now-title-block {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: 6px;
 }
 
 .today-now-title {
-  font-size: 1.25rem;
+  font-size: var(--text-heading);
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
   color: var(--text-primary);
-  line-height: 1.25;
+  line-height: 1.3;
   margin: 0;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -183,8 +127,8 @@
 .today-now-kr-row {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
-  font-size: 0.78rem;
+  gap: 6px;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
   min-width: 0;
 }
@@ -192,7 +136,7 @@
 .today-now-kr-text {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 7px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -202,7 +146,7 @@
 .today-kr-dot {
   width: 6px;
   height: 6px;
-  border-radius: 99px;
+  border-radius: 50%;
   background: var(--color-objective);
   flex-shrink: 0;
 }
@@ -215,16 +159,16 @@
 .today-now-pomo-bar {
   display: flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 6px;
   flex-shrink: 0;
 }
 
 .today-pomo-segment {
-  width: 20px;
-  height: 6px;
+  width: 22px;
+  height: 5px;
   border-radius: 99px;
-  background: rgba(255, 255, 255, 0.10);
-  transition: background var(--transition-fast);
+  background: rgba(255, 255, 255, 0.09);
+  transition: background-color var(--transition-fast);
 }
 
 .today-pomo-segment.filled {
@@ -232,96 +176,95 @@
 }
 
 .today-now-pomo-count {
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
-  margin-left: 0.4rem;
+  margin-left: 6px;
+  font-variant-numeric: tabular-nums;
 }
 
 .today-now-actions {
   display: flex;
   align-items: center;
-  gap: 0.65rem;
+  gap: 10px;
   margin-top: auto;
 }
 
 .today-btn-start {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  height: 44px;
-  padding: 0 1.65rem;
-  border-radius: 10px;
-  background: var(--color-primary);
-  color: var(--bg-primary);
-  font-size: 0.94rem;
-  font-weight: 600;
-  border: none;
-  cursor: pointer;
-  transition: transform var(--transition-fast), box-shadow var(--transition-fast);
-}
-
-.today-btn-start:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 14px rgba(34, 211, 238, 0.4);
+  height: 40px;
+  padding: 0 20px;
+  border-radius: 9px;
+  font-size: var(--text-body);
 }
 
 .today-btn-skip {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 44px;
-  padding: 0 1.15rem;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.10);
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 0.88rem;
+  font-family: inherit;
+  font-size: var(--text-body);
   font-weight: 500;
   cursor: pointer;
-  transition: all var(--transition-fast);
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
 }
 
 .today-btn-skip:hover {
   background: var(--bg-tertiary);
+  border-color: var(--border-strong);
   color: var(--text-primary);
 }
 
-/* Stat Cards (Plan Progress & Streak) */
+/* Stat Cards (Today Progress & Focus Streak) */
 .today-hero-stat-card {
   background: var(--bg-card);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
   border-radius: 14px;
-  padding: 1.15rem 1.25rem;
+  padding: 20px 22px;
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .today-hero-stat-card.area-plan {
   align-items: center;
-  justify-content: center;
-  gap: 0.75rem;
+  text-align: center;
+}
+
+.today-stat-label {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text-secondary);
+  align-self: flex-start;
 }
 
 .today-pomo-ring-container {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.75rem;
+  gap: 10px;
   width: 100%;
+  margin: auto 0;
 }
 
 .today-pomo-ring-wrap {
   position: relative;
-  width: 124px;
-  height: 124px;
+  width: 112px;
+  height: 112px;
 }
 
 .today-pomo-ring-svg {
-  width: 124px;
-  height: 124px;
+  width: 112px;
+  height: 112px;
+  display: block;
 }
 
 .today-pomo-ring-content {
@@ -335,145 +278,169 @@
 
 .today-pomo-ring-content .today-stat-value {
   font-family: var(--font-mono);
-  font-size: 1.85rem;
-  font-weight: 500;
-  letter-spacing: -0.02em;
+  font-size: 1.5rem;
+  font-weight: 600;
+  letter-spacing: -0.025em;
   color: var(--text-primary);
   line-height: 1;
 }
 
 .today-pomo-budget {
   color: var(--text-muted);
+  font-weight: 400;
 }
 
 .today-pomo-ring-content .today-stat-subtext {
-  font-size: 0.7rem;
+  font-size: var(--text-xs);
   color: var(--text-muted);
-  margin-top: 0.1rem;
+  margin-top: 3px;
 }
 
-.today-streak-value {
-  font-family: var(--font-mono);
-  font-size: 2.35rem;
-  font-weight: 500;
-  color: var(--color-streak);
-  letter-spacing: -0.02em;
-  line-height: 1;
+.today-stat-foot {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
 }
 
-.today-streak-history {
+/* Streak Card */
+.today-streak-top {
   display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: auto;
-}
-
-.today-streak-day-square {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  transition: opacity var(--transition-fast);
-}
-
-.today-streak-day-square.filled {
-  background: rgba(245, 165, 36, 0.85);
-}
-
-.today-streak-day-square.today-pending {
-  border: 1px dashed rgba(245, 165, 36, 0.5);
-  background: transparent;
-}
-
-.today-streak-day-square.empty {
-  background: rgba(255, 255, 255, 0.07);
-}
-
-.today-stat-label {
-  font-family: var(--font-mono);
-  font-size: 0.68rem;
-  letter-spacing: 0.14em;
-  color: var(--text-muted);
-  text-transform: uppercase;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .today-stat-val-row {
   display: flex;
   align-items: baseline;
-  gap: 0.5rem;
+  gap: 8px;
 }
 
 .today-stat-val-row .today-stat-subtext {
-  font-size: 0.88rem;
+  font-size: var(--text-body);
   color: var(--text-secondary);
-}
-
-.today-stat-value {
-  font-size: 1.5rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  color: var(--text-primary);
-}
-
-.today-stat-subtext {
-  font-size: 0.8rem;
-  color: var(--text-secondary);
-}
-
-.today-stat-foot {
-  font-size: 0.78rem;
-  color: var(--text-muted);
 }
 
 .today-streak-badge {
   display: inline-flex;
+  align-items: baseline;
+  color: var(--color-streak);
+}
+
+.today-streak-value {
+  font-family: var(--font-mono);
+  font-size: 2.25rem;
+  font-weight: 600;
+  color: var(--color-streak);
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+
+.today-streak-best {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.today-streak-history {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: auto;
+}
+
+.today-streak-day-col {
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 0.4rem;
+  gap: 5px;
+}
+
+.today-streak-day-square {
+  width: 100%;
+  aspect-ratio: 1;
+  max-width: 28px;
+  border-radius: 6px;
+  transition: opacity var(--transition-fast);
+}
+
+.today-streak-day-square.filled {
+  background: color-mix(in srgb, var(--color-streak) 88%, transparent);
+}
+
+.today-streak-day-square.today-pending {
+  border: 1px dashed color-mix(in srgb, var(--color-streak) 55%, transparent);
+  background: transparent;
+}
+
+.today-streak-day-square.empty {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.today-streak-day-letter {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  line-height: 1;
+}
+
+.today-streak-day-letter.is-today {
   color: var(--color-streak);
   font-weight: 600;
 }
 
-/* Panels (UP NEXT / HABITS / CYCLE) */
+/* Panels (Up next / Habits / Cycle) — flat hairline-divided rows inside one card */
 .today-card-panel {
   background: var(--bg-card);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
   border-radius: 14px;
-  padding: 1.1rem 1.25rem;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 12px;
 }
 
 .today-panel-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 
 .today-panel-title {
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  letter-spacing: 0.14em;
-  color: var(--text-muted);
-  text-transform: uppercase;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: var(--text-body);
   font-weight: 600;
+  color: var(--text-primary);
+}
+
+.today-panel-count {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.today-panel-pct {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 
 .today-panel-subtitle {
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
 }
 
 .today-panel-empty {
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
-  font-style: italic;
-  padding: 0.5rem 0;
+  padding: 6px 0;
 }
 
 .today-habits-empty {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 8px;
 }
 
 .today-icon-btn {
@@ -481,24 +448,31 @@
   border: none;
   color: var(--text-muted);
   cursor: pointer;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  transition: color var(--transition-fast);
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  transition: color var(--transition-fast), background-color var(--transition-fast);
 }
 
 .today-icon-btn:hover {
   color: var(--text-primary);
+  background: var(--bg-tertiary);
 }
 
 .today-add-habit-link {
   display: inline-flex;
   align-items: center;
-  gap: 0.3rem;
+  gap: 5px;
   color: var(--color-primary);
   background: none;
   border: none;
   cursor: pointer;
-  font-size: 0.8rem;
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
   padding: 0;
   transition: color var(--transition-fast);
 }
@@ -507,69 +481,74 @@
   color: color-mix(in srgb, var(--color-primary), white 18%);
 }
 
-/* Up Next Items */
+/* Up Next rows — hairline-divided inside panel (no nested boxes) */
 .today-upnext-list {
   display: flex;
   flex-direction: column;
-  gap: 0.55rem;
+  margin-inline: -8px;
 }
 
 .today-upnext-item {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  padding: 0.65rem 0.75rem;
-  background: var(--bg-tertiary);
-  border: 1px solid transparent;
-  border-radius: 10px;
+  gap: 10px;
+  padding: 10px 10px 10px 12px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 8px;
   cursor: pointer;
-  transition: background var(--transition-fast), transform var(--transition-fast);
+  transition: background-color var(--transition-fast), box-shadow var(--transition-fast);
   position: relative;
   user-select: none;
-  /* left accent stripe — set via the --today-accent custom property
-     (KR confidence only; see docs/design-system.md). */
   box-shadow: inset 2px 0 0 var(--today-accent, var(--border-color));
 }
 
+.today-upnext-item:last-child {
+  border-bottom-color: transparent;
+}
+
 .today-upnext-item:hover {
-  background: color-mix(in srgb, var(--bg-tertiary), white 6%);
-  transform: translateX(2px);
+  background: var(--bg-tertiary);
 }
 
 .today-upnext-item.is-selected {
-  border-color: var(--color-primary);
-  background: color-mix(in srgb, var(--bg-tertiary), var(--color-primary) 10%);
+  background: color-mix(in srgb, var(--color-primary) 10%, var(--bg-tertiary));
+  box-shadow: inset 2px 0 0 var(--color-primary);
 }
 
 .today-upnext-promote {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   flex-shrink: 0;
-  margin-left: 0.25rem;
   background: transparent;
-  border: 1px solid var(--border-color);
+  border: 1px solid transparent;
   border-radius: 6px;
   color: var(--text-muted);
   cursor: pointer;
-  transition: all var(--transition-fast);
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
 }
 
 .today-upnext-promote:hover {
-  background: var(--bg-tertiary);
+  background: var(--bg-hover);
   color: var(--color-primary);
-  border-color: var(--color-primary);
+  border-color: color-mix(in srgb, var(--color-primary) 40%, transparent);
 }
 
 .today-upnext-rank {
   font-family: var(--font-mono);
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
-  font-weight: 600;
+  font-weight: 500;
   width: 16px;
   text-align: center;
+  flex-shrink: 0;
 }
 
 .today-upnext-body {
@@ -577,11 +556,11 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
+  gap: 2px;
 }
 
 .today-upnext-title {
-  font-size: 0.88rem;
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--text-primary);
   white-space: nowrap;
@@ -590,7 +569,7 @@
 }
 
 .today-upnext-kr {
-  font-size: 0.72rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -599,55 +578,60 @@
 
 .today-upnext-count {
   font-family: var(--font-mono);
-  font-size: 0.78rem;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
   flex-shrink: 0;
 }
 
 .today-upnext-backlog-count {
   margin-top: auto;
-  font-size: 0.78rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
-  padding-top: 0.25rem;
+  padding-top: 6px;
 }
 
-/* Habit Items */
+/* Habit rows — hairline-divided inside panel */
 .today-habit-list {
   display: flex;
   flex-direction: column;
-  gap: 0.55rem;
+  margin-inline: -8px;
 }
 
 .today-habit-item {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  height: 46px;
-  padding: 0 0.75rem;
-  background: var(--bg-tertiary);
-  border: 1px solid transparent;
-  border-radius: 10px;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 10px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 8px;
   cursor: pointer;
-  transition: background var(--transition-fast);
+  font-family: inherit;
+  transition: background-color var(--transition-fast);
+}
+
+.today-habit-item:last-child {
+  border-bottom-color: transparent;
 }
 
 .today-habit-item:hover {
-  background: color-mix(in srgb, var(--bg-tertiary), white 6%);
-}
-
-.today-habit-item.active-pending {
-  border-color: rgba(34, 211, 238, 0.3);
+  background: var(--bg-tertiary);
 }
 
 .today-habit-check-box {
-  width: 22px;
-  height: 22px;
-  border-radius: 7px;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  transition: all var(--transition-fast);
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
 }
 
 .today-habit-check-box.checked {
@@ -656,13 +640,13 @@
 }
 
 .today-habit-check-box.unchecked {
-  border: 1.5px solid rgba(255, 255, 255, 0.25);
+  border: 1.5px solid var(--border-strong);
   background: transparent;
 }
 
 .today-habit-name {
   flex: 1;
-  font-size: 0.85rem;
+  font-size: var(--text-body);
   color: var(--text-primary);
   text-align: left;
   white-space: nowrap;
@@ -671,36 +655,37 @@
 }
 
 .today-habit-name.completed {
-  color: var(--text-secondary);
+  color: var(--text-muted);
   text-decoration: line-through;
 }
 
 .today-habit-streak-pill {
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--color-streak);
   flex-shrink: 0;
 }
 
-/* OKRs Cycle Column */
+/* Cycle column */
 .today-okr-list {
   display: flex;
   flex-direction: column;
-  gap: 0.85rem;
+  gap: 14px;
 }
 
 .today-okr-item {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: 6px;
 }
 
 .today-okr-header-line {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 0.82rem;
+  gap: 8px;
+  font-size: var(--text-body);
 }
 
 .today-okr-title {
@@ -709,14 +694,15 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 75%;
+  min-width: 0;
 }
 
 .today-okr-pct {
   font-family: var(--font-mono);
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
-  font-weight: 600;
+  font-weight: 500;
+  flex-shrink: 0;
 }
 
 .today-okr-pct.at-risk {
@@ -726,7 +712,7 @@
 .today-okr-progress-track {
   height: 5px;
   border-radius: 99px;
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.07);
   overflow: hidden;
 }
 
@@ -743,23 +729,22 @@
 
 .today-review-callout {
   margin-top: auto;
-  font-size: 0.8rem;
+  padding-top: 8px;
+  font-size: var(--text-sm);
+  font-weight: 500;
   color: var(--color-primary);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 4px;
   transition: color var(--transition-fast);
 }
 
 .today-review-callout:hover {
   color: color-mix(in srgb, var(--color-primary), white 18%);
-  text-decoration: underline;
 }
 
 /* Responsive — 2a/2b tiers */
-/* 2b: 900–1100px — NOW full-width / UP NEXT+HABITS two equal columns /
-   bottom strip [Plan · Streak · Cycle]. */
 @media (max-width: 1100px) {
   .today-body {
     grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -770,9 +755,6 @@
   }
 }
 
-/* <900px — single column. minmax(0, 1fr) (not bare 1fr) so a long task title
-   or KR/objective breadcrumb can't set the track's min-width and blow the pane
-   past the viewport — long content wraps/truncates inside the bounded track. */
 @media (max-width: 900px) {
   .today-body {
     grid-template-columns: minmax(0, 1fr);

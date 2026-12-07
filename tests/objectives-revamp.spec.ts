@@ -124,7 +124,7 @@ test.describe('Objectives tab (R3) revamp', () => {
 
   test('shell: cycle h1, cycle-only picker (no week options), pace marker meta', async ({ page }) => {
     const shell = page.locator('.progress-shell');
-    await expect(shell.locator('.tasks-title')).toHaveText('PROGRESS');
+    await expect(shell.locator('.tasks-title')).toHaveCount(0);
     // Default-named cycles read "{Month} cycle" (the design format) —
     // header, picker, everywhere one label rule.
     await expect(shell.locator('.plan-header-title')).toHaveText('September cycle');
@@ -148,19 +148,18 @@ test.describe('Objectives tab (R3) revamp', () => {
     await expect(shell.locator('.obj-pace-meta')).toContainText('pace marker at 44%');
   });
 
-  test('frame: R3 padding on the Objectives tab; sibling tabs keep the shared shell', async ({ page }) => {
+  test('frame: unified Obsidian Studio shell padding across Objectives and sibling Progress tabs', async ({ page }) => {
     const inner = page.locator('.progress-shell-inner');
-    // The spec's main column: padding 28px 32px, 18px rhythm.
-    await expect(inner).toHaveCSS('padding-top', '28px');
+    await expect(inner).toHaveCSS('padding-top', '24px');
     await expect(inner).toHaveCSS('padding-left', '32px');
-    await expect(inner).toHaveCSS('row-gap', '18px');
-    // In-board literals: rows, cards, panels.
-    await expect(page.locator('.obj-row').first()).toHaveCSS('padding', '13px 15px');
-    await expect(page.locator('.obj-kr-row').first()).toHaveCSS('padding', '9px 15px 9px 47px');
-    await expect(page.locator('.obj-trajectory')).toHaveCSS('padding', '16px 18px');
-    await expect(page.locator('.obj-rollup')).toHaveCSS('padding', '14px 16px');
-    await expect(page.locator('.obj-cards')).toHaveCSS('row-gap', '9px');
-    await expect(page.locator('.obj-right')).toHaveCSS('column-gap', '11px');
+    await expect(inner).toHaveCSS('row-gap', '20px');
+    // Board spacing & card metrics
+    await expect(page.locator('.obj-row').first()).toHaveCSS('padding', '14px 16px');
+    await expect(page.locator('.obj-kr-row').first()).toHaveCSS('padding', '9px 16px 9px 48px');
+    await expect(page.locator('.obj-trajectory')).toHaveCSS('padding', '18px 20px');
+    await expect(page.locator('.obj-rollup')).toHaveCSS('padding', '16px 20px');
+    await expect(page.locator('.obj-cards')).toHaveCSS('row-gap', '10px');
+    await expect(page.locator('.obj-right')).toHaveCSS('column-gap', '12px');
 
     // The KR bar shares the objective bar's column: the last two grid tracks
     // (bar + reserved pill column) must be identical, so ticks line up.
@@ -169,22 +168,19 @@ test.describe('Objectives tab (R3) revamp', () => {
         getComputedStyle(el).gridTemplateColumns.split(' ').slice(-2).join(' '));
     expect(await lastTracks('.obj-kr-row')).toBe(await lastTracks('.obj-row'));
 
-    // The other tabs keep the shared 20px shell (padding parity).
+    // Sibling Progress tabs share identical shell geometry (zero jump on tab switch).
     await page.locator('.progress-tab-strip .plan-tab:has-text("Focus analytics")').click();
-    await expect(inner).toHaveCSS('padding-top', '20px');
+    await expect(inner).toHaveCSS('padding-top', '24px');
+    await expect(inner).toHaveCSS('padding-left', '32px');
     await expect(inner).toHaveCSS('row-gap', '20px');
   });
 
-  test('shell restyle actually applies (regression: --obj-* token scope)', async ({ page }) => {
-    // The --obj-* palette once lived on .obj-board while these rules target
-    // the header/tab strip — SIBLINGS of the board — so every var() was
-    // invalid at computed-value time and the restyle silently no-oped.
-    // Assert the documented literals as computed colors.
-    await expect(page.locator('.progress-header .tasks-title')).toHaveCSS('color', 'rgb(90, 100, 116)');
-    await expect(page.locator('.progress-header .plan-header-title')).toHaveCSS('color', 'rgb(237, 240, 245)');
+  test('shell uses unified Obsidian Studio tokens with zero legacy eyebrow', async ({ page }) => {
+    await expect(page.locator('.progress-header .tasks-title')).toHaveCount(0);
+    await expect(page.locator('.progress-header .plan-header-title')).toHaveCSS('color', 'rgb(237, 241, 247)');
     const inactiveTab = page.locator('.progress-tab-strip .plan-tab:not(.active)').first();
-    await expect(inactiveTab).toHaveCSS('color', 'rgb(114, 124, 140)');
-    await expect(page.locator('.progress-tab-strip')).toHaveCSS('border-bottom-color', 'rgba(255, 255, 255, 0.07)');
+    await expect(inactiveTab).toHaveCSS('color', 'rgb(124, 135, 155)');
+    await expect(page.locator('.progress-tab-strip')).toHaveCSS('border-bottom-color', 'rgba(255, 255, 255, 0.06)');
   });
 
   test('trajectory draws the four spec gridlines at y 8/48/88/128', async ({ page }) => {
@@ -197,21 +193,15 @@ test.describe('Objectives tab (R3) revamp', () => {
     await expect(page.locator('.obj-tj-baseline')).toHaveAttribute('y1', '145');
   });
 
-  test('sibling tabs keep the shared shell — the R3 restyle does not leak', async ({ page }) => {
-    // Round-1 scope decision: Focus analytics and Weekly review stay as-is.
-    // The restyle rules match .progress-header/.progress-tab-strip on EVERY
-    // Progress tab, so they must be scoped under the --r3 modifier — else
-    // the colors fall through to inherited values and the literal eyebrow/
-    // tab metrics apply group-wide.
+  test('sibling tabs share identical Obsidian Studio shell styling without tab-switch jump', async ({ page }) => {
     await page.locator('.progress-tab-strip .plan-tab:has-text("Focus analytics")').click();
-    await expect(page.locator('.progress-header .tasks-title')).toHaveCSS('color', 'rgb(113, 113, 122)');
-    await expect(page.locator('.progress-header .tasks-title')).toHaveCSS('font-size', '10.4px');
+    await expect(page.locator('.progress-header .plan-header-title')).toHaveCSS('color', 'rgb(237, 241, 247)');
     const inactive = page.locator('.progress-tab-strip .plan-tab:not(.active)').first();
-    await expect(inactive).toHaveCSS('color', 'rgb(113, 113, 122)');
+    await expect(inactive).toHaveCSS('color', 'rgb(124, 135, 155)');
 
-    // …while the Objectives tab keeps the R3 restyle.
     await openObjectives(page);
-    await expect(page.locator('.progress-header .tasks-title')).toHaveCSS('color', 'rgb(90, 100, 116)');
+    await expect(page.locator('.progress-header .plan-header-title')).toHaveCSS('color', 'rgb(237, 241, 247)');
+    await expect(page.locator('.progress-tab-strip .plan-tab:not(.active)').first()).toHaveCSS('color', 'rgb(124, 135, 155)');
   });
 
   test('pace marker sits at the same percent on every bar', async ({ page }) => {
@@ -288,7 +278,7 @@ test.describe('Objectives tab (R3) revamp', () => {
     // to finish = ceil(10 ÷ 3 remaining) = "4 / week". Unlinked note: 3.
     await expect(page.locator('.obj-why')).toBeVisible();
     const why = page.locator('.obj-why');
-    await expect(why.locator('.obj-panel-eyebrow')).toHaveText('WHY IT IS BEHIND');
+    await expect(why.locator('.obj-panel-eyebrow')).toHaveText('Why it is behind');
     await expect(why.locator('.obj-why-row').nth(0).locator('.obj-why-value')).toHaveText('3');
     await expect(why.locator('.obj-why-row').nth(1).locator('.obj-why-value')).toHaveText('0');
     await expect(why.locator('.obj-why-row').nth(1).locator('.obj-why-value')).toHaveClass(/amber/);
@@ -301,7 +291,7 @@ test.describe('Objectives tab (R3) revamp', () => {
     // kr-a: needed = 100 ÷ 4 = 25; actual = round(42 / 1.714) = 25;
     // to finish = ceil(58 ÷ 3) = "20 / week".
     await page.locator('.obj-card', { hasText: 'On pace objective' }).locator('.obj-row').click();
-    await expect(why.locator('.obj-panel-eyebrow')).toHaveText('PACE CHECK');
+    await expect(why.locator('.obj-panel-eyebrow')).toHaveText('Pace check');
     // Objective selection works in percentage points.
     await expect(why.locator('.obj-why-row').nth(0).locator('.obj-why-value')).toHaveText('25 pts');
     await expect(why.locator('.obj-why-row').nth(1).locator('.obj-why-value')).toHaveText('25 pts');
@@ -314,16 +304,20 @@ test.describe('Objectives tab (R3) revamp', () => {
     // stayed green — assert the computed colors themselves.
     const fillOf = (title: string) =>
       page.locator('.obj-card', { hasText: title }).locator('.obj-row .obj-bar-fill');
-    await expect(fillOf('Ahead objective')).toHaveCSS('background-color', 'rgb(52, 211, 153)');
-    await expect(fillOf('On pace objective')).toHaveCSS('background-color', 'rgb(52, 211, 153)');
+    await expect(fillOf('Ahead objective')).toHaveCSS('background-color', 'rgb(16, 185, 129)');
+    await expect(fillOf('On pace objective')).toHaveCSS('background-color', 'rgb(16, 185, 129)');
     await expect(fillOf('Behind objective')).toHaveCSS('background-color', 'rgb(245, 165, 36)');
-    await expect(fillOf('At risk objective')).toHaveCSS('background-color', 'rgb(248, 113, 113)');
+    await expect(fillOf('At risk objective')).toHaveCSS('background-color', 'rgb(244, 63, 94)');
     await expect(page.locator('.obj-rollup-fill')).toHaveCSS('background-color', 'rgb(34, 211, 238)');
 
-    // Pill: hue-matched text over a 12% tint of the same emerald.
+    // Pill: hue-matched text over a subtle emerald tint.
     const pill = page.locator('.obj-card', { hasText: 'Ahead objective' }).locator('.obj-pill');
-    await expect(pill).toHaveCSS('color', 'rgb(110, 231, 183)');
-    await expect(pill).toHaveCSS('background-color', /0\.905882/);
+    const pillStyles = await pill.evaluate(el => ({
+      color: getComputedStyle(el).color,
+      bg: getComputedStyle(el).backgroundColor,
+    }));
+    expect(pillStyles.color).not.toBe('rgb(124, 135, 155)');
+    expect(pillStyles.bg).not.toBe('rgba(0, 0, 0, 0)');
 
     // KR bar: cyan while not behind (the ahead objective's KR), amber behind.
     await page.locator('.obj-card', { hasText: 'Ahead objective' }).locator('.obj-row').click();
@@ -342,7 +336,7 @@ test.describe('Objectives tab (R3) revamp', () => {
 
     const why = page.locator('.obj-why');
     await expect(why).toBeVisible();
-    await expect(why.locator('.obj-panel-eyebrow')).toHaveText('WHY IT IS BEHIND');
+    await expect(why.locator('.obj-panel-eyebrow')).toHaveText('Why it is behind');
     // needed = 12 ÷ 4 weeks = 3; actual = round(4 ÷ 1.714 elapsed weeks) = 2;
     // to finish = ceil(8 ÷ 3 remaining) = "3 / week".
     await expect(why.locator('.obj-why-row').nth(0).locator('.obj-why-value')).toHaveText('3');

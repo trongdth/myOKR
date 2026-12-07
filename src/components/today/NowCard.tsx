@@ -38,11 +38,12 @@ export default function NowCard({ task, kr, objective, maxShare, onStart, onSkip
   return (
     <div className="focus-card today-now-card">
       <div className="today-now-main">
-        {/* Row 1: NOW · #1 + Status Pill */}
+        {/* Row 1: Now indicator + Status */}
         <div className="today-now-badge-row">
-          <span className="today-now-rank-pill">NOW · #1</span>
+          <span className="today-now-rank-pill">Now</span>
           {kr && (
             <span className={`today-now-status-pill ${PILL_CLASS[kr.confidence]}`}>
+              <span className="today-status-dot" aria-hidden="true" />
               {CONFIDENCE_META[kr.confidence].label}
             </span>
           )}
@@ -55,7 +56,7 @@ export default function NowCard({ task, kr, objective, maxShare, onStart, onSkip
           </h2>
           <div className="today-now-kr-row">
             <div className="today-now-kr-text" title={krText}>
-              <span className="today-kr-dot" />
+              {kr && <span className="today-kr-dot" />}
               <span>{krText}</span>
             </div>
           </div>

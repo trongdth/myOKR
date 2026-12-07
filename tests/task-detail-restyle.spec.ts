@@ -66,10 +66,10 @@ test.describe('Task detail restyle', () => {
     await expect(page.locator('.notes-content-view')).toBeVisible();
   });
 
-  test('header: split eyebrow without separator, text-only ghost Complete, equal-height Start primary', async ({ page }) => {
+  test('header: subtle edit hint without legacy TASK eyebrow, text-only ghost Complete, equal-height Start primary', async ({ page }) => {
     const eyebrow = page.locator('.detail-eyebrow');
-    await expect(eyebrow.locator('.eyebrow-label')).toHaveText('TASK');
-    await expect(eyebrow.locator('.eyebrow-hint')).toHaveText('click any field to edit');
+    await expect(eyebrow.locator('.eyebrow-label')).toHaveCount(0);
+    await expect(eyebrow.locator('.eyebrow-hint')).toHaveText('Click any field to edit');
     await expect(eyebrow).not.toContainText('·');
 
     // Complete: no icon, ghost styling — transparent fill, muted 1px border.
@@ -123,7 +123,7 @@ test.describe('Task detail restyle', () => {
       const s = getComputedStyle(el);
       return { bg: s.backgroundColor, shadow: s.boxShadow };
     });
-    expect(panelSurface.bg).toBe('rgb(21, 21, 31)'); // var(--bg-card)
+    expect(panelSurface.bg).toBe('rgb(20, 25, 35)'); // var(--bg-card) #141923
     expect(panelSurface.shadow).not.toBe('none');
 
     // Priority: text wears the category color, chevron present, cushioned pill padding prevents
@@ -163,19 +163,19 @@ test.describe('Task detail restyle', () => {
     const krColor = await kr.locator('.sel-text').evaluate(el => getComputedStyle(el).color);
     expect(krColor).toBe('rgb(168, 85, 247)'); // --color-objective
 
-    // Uniform 0.8rem (12.8px) typography across all four property triggers
+    // Uniform --text-sm (13px) typography across all four property triggers
     const fontSizes = await Promise.all(
       [priority.locator('.sel-text'), bucket.locator('.sel-text'), due, kr.locator('.sel-text')].map(
         loc => loc.evaluate(el => getComputedStyle(el).fontSize),
       ),
     );
     expect(new Set(fontSizes).size).toBe(1);
-    expect(fontSizes[0]).toBe('12.8px');
+    expect(fontSizes[0]).toBe('13px');
   });
 
-  test('pomodoros band: POMODOROS label, bar before interactive readout pill with icon and chevron, elevated surface', async ({ page }) => {
+  test('pomodoros band: Pomodoros label, bar before interactive readout pill with icon and chevron, elevated surface', async ({ page }) => {
     const block = page.locator('.weekly-plan-block');
-    await expect(block.locator('.prop-label')).toHaveText('POMODOROS');
+    await expect(block.locator('.prop-label')).toHaveText('Pomodoros');
     await expect(block.locator('.task-pomo-count')).toHaveText('20 / 20 planned');
     await expect(block.locator('.task-pomo-icon')).toHaveCount(1);
     await expect(block.locator('.pomo-chevron')).toHaveCount(1);

@@ -60,7 +60,7 @@ export default function TrajectoryCard({ title, subtitle, series, span, marker, 
 
   return (
     <section className="obj-card-panel obj-trajectory" aria-label="Trajectory">
-      <h3 className="obj-panel-eyebrow">TRAJECTORY</h3>
+      <h3 className="obj-panel-eyebrow">Trajectory</h3>
       <h4 className="obj-trajectory-title" title={title}>{title}</h4>
       <p className="obj-trajectory-sub">{subtitle}</p>
       {series.points.length === 0 ? (

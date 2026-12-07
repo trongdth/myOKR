@@ -1,96 +1,89 @@
 /*
-  OKR Components Styles
-  Dark Techy Theme — matching global.css design tokens
+  OKR Components Styles — Obsidian Studio v2
+  Unified workspace shell, flattened single-border objective cards (zero nested
+  card-in-card boxes), semantic tokens only, calibrated motion.
 */
 
-/* ===== OKR CONTAINER =====
-   Matches .tasks-view-container / .done-view-container so the three Plan-group
-   screens (Tasks, Objectives, Done) share the same content width and left/right/
-   top/bottom padding — bug #4. The shared PlanHeader + PlanTabStrip then sit at
-   identical insets on every screen. */
 .okr-container {
-  max-width: 1280px;
+  width: 100%;
+  max-width: var(--shell-max-width);
   margin: 0 auto;
-  padding: 1.25rem;
+  padding: var(--shell-pad-top) var(--shell-pad-x) var(--shell-pad-bottom);
+  display: flex;
+  flex-direction: column;
+  gap: var(--shell-gap);
 }
 
-/* Plan-group parity: Tasks/Done space their tab strip from the content via the
-   container's flex gap (1.25rem); okr-container isn't flex, so the gap lives here */
-.okr-container .plan-tab-strip {
-  margin-bottom: 1.25rem;
-}
-
-/* ===== CYCLE COUNTDOWN (P7 revamp — the selector moved inline with the title) ===== */
+/* Cycle countdown sits tucked closely under the header title */
 .okr-cycle-countdown {
   display: block;
-  font-size: 0.78rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
-  margin: 0.35rem 0 0.9rem;
+  margin: -12px 0 -4px;
 }
 
-/* ===== CYCLE PROGRESS (P7 revamp — inline text + violet bar, no box) ===== */
+/* Inline cycle progress — bar + percentage, no box */
 .okr-cycle-progress {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 0.3rem;
-  min-width: 150px;
+  gap: 5px;
+  min-width: 148px;
 }
 
 .okr-cycle-progress-label {
-  font-size: 0.78rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   white-space: nowrap;
 }
 
 .okr-overall-bar {
-  width: 150px;
-  height: 6px;
-  background: var(--bg-tertiary);
-  border-radius: 3px;
+  width: 148px;
+  height: 5px;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 99px;
   overflow: hidden;
 }
 
 .okr-overall-fill {
   height: 100%;
   background: var(--color-objective);
-  border-radius: 3px;
-  transition: width 500ms ease;
+  border-radius: 99px;
+  transition: width var(--transition-normal);
 }
 
 .okr-overall-text {
   font-family: var(--font-mono);
-  font-size: 0.78rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--text-primary);
 }
 
-/* ===== CYCLE SELECTOR ===== */
+/* Cycle selector */
 .cycle-selector {
   position: relative;
 }
 
 .cycle-selector .sel-trigger {
-  max-width: 180px;
+  max-width: 196px;
 }
 
-/* ===== NEW OBJECTIVE INLINE FORM (P7 revamp) ===== */
+/* ===== NEW OBJECTIVE INLINE FORM ===== */
 .okr-new-obj-form {
   background: var(--bg-card);
-  border: 1px solid color-mix(in srgb, var(--color-primary) 80%, transparent);
-  border-radius: 16px;
-  padding: 1.5rem;
-  margin-bottom: 1.25em;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 50%, var(--border-color));
+  border-radius: 14px;
+  padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 0.9rem;
-  animation: slideDown 200ms ease;
+  gap: 14px;
+  animation: slideDown 180ms var(--ease-out);
 }
 
 .okr-new-obj-row {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 12px;
 }
 
 .okr-new-obj-field-row {
@@ -98,18 +91,15 @@
 }
 
 .okr-form-label {
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-  min-width: 8rem;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text-secondary);
+  min-width: 120px;
   flex-shrink: 0;
 }
 
 .okr-form-optional-tag {
-  font-size: 0.7rem;
-  font-style: italic;
+  font-size: var(--text-xs);
   color: var(--text-muted);
   margin-left: auto;
 }
@@ -117,20 +107,20 @@
 .okr-new-obj-title-input {
   flex: 1;
   min-width: 0;
-  padding: 0.6em 0.9em;
+  padding: 9px 12px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 10px;
+  border-radius: 8px;
   color: var(--text-primary);
-  font-size: 0.95rem;
-  font-weight: 700;
+  font-size: var(--text-body);
+  font-weight: 600;
   font-family: inherit;
 }
 
 .okr-new-obj-title-input:focus {
   outline: none;
   border-color: var(--color-primary);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--color-primary) 20%, transparent);
+  box-shadow: 0 0 0 3px var(--border-glow);
 }
 
 .okr-new-obj-title-input::placeholder,
@@ -145,11 +135,11 @@
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.55em 0.9em;
+  gap: 8px;
+  padding: 8px 12px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 10px;
+  border-radius: 8px;
   color: var(--text-muted);
 }
 
@@ -163,20 +153,22 @@
   background: transparent;
   border: none;
   outline: none;
+  padding: 0;
   color: var(--text-primary);
-  font-size: 0.9rem;
+  font-size: var(--text-body);
   font-family: inherit;
+  box-shadow: none;
 }
 
 .okr-new-obj-kr-input {
   flex: 1;
-  min-width: 10rem;
-  padding: 0.55em 0.9em;
+  min-width: 160px;
+  padding: 8px 12px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 10px;
+  border-radius: 8px;
   color: var(--text-primary);
-  font-size: 0.9rem;
+  font-size: var(--text-body);
   font-family: inherit;
 }
 
@@ -186,77 +178,76 @@
 }
 
 .okr-new-obj-actions {
-  gap: 0.75rem;
+  gap: 10px;
 }
 
 .okr-new-obj-create-btn {
   height: 34px;
-  padding: 0 1.1rem;
+  padding: 0 16px;
   border: none;
   border-radius: 8px;
   background: var(--color-primary);
   color: var(--color-on-primary);
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   font-family: inherit;
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color var(--transition-fast), opacity var(--transition-fast);
 }
 
-.okr-new-obj-create-btn:not(:disabled):hover { filter: brightness(1.08); }
+.okr-new-obj-create-btn:not(:disabled):hover {
+  background: color-mix(in srgb, var(--color-primary) 90%, white);
+}
 
 .okr-new-obj-create-btn:disabled {
-  background: color-mix(in srgb, var(--color-primary) 25%, var(--bg-tertiary));
+  background: color-mix(in srgb, var(--color-primary) 22%, var(--bg-tertiary));
   color: var(--text-muted);
   cursor: not-allowed;
 }
 
 .okr-new-obj-cancel-btn {
   height: 34px;
-  padding: 0 1rem;
+  padding: 0 14px;
   background: transparent;
   border: 1px solid var(--border-color);
   border-radius: 8px;
-  color: var(--text-primary);
-  font-size: 0.8rem;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
   font-weight: 500;
   font-family: inherit;
   cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background-color var(--transition-fast);
 }
 
 .okr-new-obj-cancel-btn:hover {
-  border-color: var(--text-muted);
+  background: var(--bg-tertiary);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 .okr-new-obj-hint {
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
 }
 
-/* ===== OBJECTIVE CARD ===== */
+/* ===== OBJECTIVE CARD (single flat obsidian surface, hairline-divided KRs) ===== */
 .objective-card {
   background: var(--bg-card);
-  border: 1px solid var(--border-color);
-  border-radius: 16px;
-  margin-bottom: 1.25em;
-  transition:
-    color 200ms ease,
-    background-color 200ms ease,
-    border-color 200ms ease,
-    box-shadow 200ms ease,
-    opacity 200ms ease,
-    transform 200ms ease;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  transition: border-color var(--transition-fast);
 }
 
 .objective-card:hover {
-  border-color: var(--border-glow);
+  border-color: var(--border-color);
 }
 
 .objective-header {
   display: flex;
   align-items: center;
-  gap: 0.75em;
-  padding: 1.25em 1.25em 1em;
+  gap: 12px;
+  padding: 16px 20px;
   cursor: pointer;
   user-select: none;
 }
@@ -268,19 +259,18 @@
   width: 20px;
   height: 20px;
   color: var(--text-muted);
-  transition: transform 200ms ease;
+  transition: transform var(--transition-fast), color var(--transition-fast);
   flex-shrink: 0;
-  font-size: 0.7rem;
 }
 
 .objective-expand-icon.expanded {
   transform: rotate(90deg);
+  color: var(--text-secondary);
 }
 
-/* Static violet dot — the objective semantic color (no category field, P7 revamp) */
 .objective-dot {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
   background: var(--color-objective);
   flex-shrink: 0;
@@ -288,8 +278,9 @@
 
 .objective-title {
   flex: 1;
-  font-size: 1.05rem;
-  font-weight: 700;
+  font-size: var(--text-heading);
+  font-weight: 600;
+  letter-spacing: -0.015em;
   color: var(--text-primary);
   min-width: 0;
   overflow: hidden;
@@ -299,55 +290,57 @@
 
 .objective-title-input {
   flex: 1;
-  font-size: 1.05rem;
+  font-size: var(--text-heading);
   font-weight: 600;
   color: var(--text-primary);
   background: var(--bg-secondary);
-  border: 1px solid var(--accent-cyan);
+  border: 1px solid var(--color-primary);
   border-radius: 6px;
-  padding: 0.2em 0.5em;
+  padding: 3px 8px;
   min-width: 0;
-  box-shadow: 0 0 8px rgba(6, 182, 212, 0.2);
+  box-shadow: 0 0 0 3px var(--border-glow);
   outline: none;
   font-family: inherit;
 }
 
+/* Borderless inline progress readout */
 .objective-progress-badge {
   display: flex;
   align-items: center;
-  gap: 0.5em;
-  padding: 0.3em 0.85em;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
+  gap: 10px;
+  padding: 0;
+  background: transparent;
+  border: none;
   flex-shrink: 0;
 }
 
 .objective-progress-bar {
-  width: 60px;
-  height: 4px;
-  background: var(--bg-tertiary);
-  border-radius: 2px;
+  width: 72px;
+  height: 5px;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 99px;
   overflow: hidden;
 }
 
 .objective-progress-fill {
   height: 100%;
   background: var(--color-objective);
-  border-radius: 2px;
-  transition: width 500ms ease;
+  border-radius: 99px;
+  transition: width var(--transition-normal);
 }
 
 .objective-progress-text {
   font-family: var(--font-mono);
-  font-size: 0.78rem;
+  font-size: var(--text-sm);
   font-weight: 600;
-  color: var(--text-secondary);
+  color: var(--text-primary);
+  min-width: 36px;
+  text-align: right;
 }
 
 .objective-actions {
   display: flex;
-  gap: 0.25em;
+  gap: 4px;
   flex-shrink: 0;
 }
 
@@ -362,81 +355,43 @@
   border-radius: 6px;
   color: var(--text-muted);
   cursor: pointer;
-  transition:
-    color 200ms ease,
-    background-color 200ms ease,
-    border-color 200ms ease,
-    box-shadow 200ms ease,
-    opacity 200ms ease,
-    transform 200ms ease;
-  font-size: 1.2rem;
+  transition: color var(--transition-fast), background-color var(--transition-fast);
 }
 
 .objective-action-btn:hover {
-  background: var(--bg-tertiary);
-  color: #ef4444;
+  background: color-mix(in srgb, var(--okr-off-track) 12%, transparent);
+  color: var(--okr-off-track);
 }
 
-/* Objective description */
-.objective-description {
-  padding: 0 1.25em 0.75em;
-  margin-left: 2em;
-}
-
-.objective-desc-text {
-  font-size: 0.88rem;
-  color: var(--text-muted);
-  line-height: 1.5;
-  cursor: pointer;
-  padding: 0.5em 0.75em;
-  border-radius: 6px;
-  transition: background 200ms ease;
-}
-
-.objective-desc-text:hover {
-  background: var(--bg-secondary);
-}
-
-.objective-desc-text.empty {
-  font-style: italic;
-  color: var(--text-muted);
-  opacity: 0.6;
-}
-
-/* Objective body (Key Results) */
+/* Objective body — hairline-divided KRs directly inside card (zero nested box) */
 .objective-body {
-  padding: 0 1.25em 1.25em;
-  animation: slideDown 200ms ease;
+  border-top: 1px solid var(--border-subtle);
+  padding: 0 0 10px;
+  animation: slideDown 180ms var(--ease-out);
 }
 
-/* ===== KEY RESULT ROW (P7 revamp — 4-column grid:
-   info | value badge | /target + bar | status pill | delete) ===== */
 .kr-list {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
+  border: none;
+  border-radius: 0;
 }
 
 .kr-row {
   display: grid;
-  /* Third track caps at max-content — a fixed 220px max let the grid's
-     free-space distribution pump the track wide and blow a hole between the
-     target text and the right-flushed bar */
-  grid-template-columns: minmax(0, 1fr) auto minmax(140px, max-content) auto 24px;
+  grid-template-columns: minmax(0, 1fr) auto minmax(140px, max-content) auto 26px;
   align-items: center;
-  gap: 0.9em;
-  padding: 0.75em 1em;
-  background: var(--bg-secondary);
-  border-bottom: 1px solid var(--border-color);
-  transition: background 200ms ease;
+  gap: 14px;
+  padding: 13px 20px;
+  background: transparent;
+  border-bottom: 1px solid var(--border-subtle);
+  transition: background-color var(--transition-fast);
 }
 
 .kr-empty-state {
-  padding: 0.75em 1em;
-  font-size: 0.85rem;
+  padding: 14px 20px;
+  font-size: var(--text-sm);
   color: var(--text-muted);
-  font-style: italic;
 }
 
 .kr-row:last-child {
@@ -444,32 +399,35 @@
 }
 
 .kr-row:hover {
-  background: rgba(255, 255, 255, 0.02);
+  background: rgba(255, 255, 255, 0.025);
 }
 
 /* Column 1: title + subtitle */
 .kr-info {
   display: flex;
   flex-direction: column;
-  gap: 0.2em;
+  gap: 3px;
   min-width: 0;
 }
 
 .kr-subtitle-row {
   display: inline-flex;
   align-items: center;
-  gap: 0.35em;
+  gap: 6px;
   align-self: flex-start;
   min-height: 0;
 }
 
 .kr-subtitle-row .sel-trigger.bare {
-  font-size: 0.72rem;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  padding: 2px 6px;
+  margin-left: -6px;
 }
 
 .kr-subtitle-unserved,
 .kr-subtitle-served {
-  font-size: 0.72rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -481,36 +439,39 @@
   color: var(--color-risk);
 }
 
-/* Column 2: current value badge — compact mono scale, same as "/ target" */
+/* Column 2: current value control */
 .kr-value-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 2.2em;
-  padding: 0.15em 0.45em;
+  min-width: 34px;
+  height: 28px;
+  padding: 0 8px;
   background: var(--bg-tertiary);
   border: 1px solid var(--border-color);
-  border-radius: 6px;
+  border-radius: 7px;
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   cursor: pointer;
-  transition: border-color 150ms ease;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
 }
 
 .kr-value-badge:hover {
   border-color: var(--color-primary);
+  background: var(--bg-hover);
 }
 
-/* Column 3: / target + bar + percent */
+/* Column 3: / target + bar */
 .kr-target-group {
   min-width: 0;
 }
 
 .kr-title {
   flex: 1;
-  font-size: 0.92rem;
+  font-size: var(--text-body);
+  font-weight: 500;
   color: var(--text-primary);
   min-width: 0;
   word-break: break-word;
@@ -518,14 +479,14 @@
 
 .kr-title-input {
   flex: 1;
-  font-size: 0.92rem;
+  font-size: var(--text-body);
   color: var(--text-primary);
   background: var(--bg-tertiary);
-  border: 1px solid var(--accent-cyan);
-  border-radius: 4px;
-  padding: 0.2em 0.5em;
+  border: 1px solid var(--color-primary);
+  border-radius: 6px;
+  padding: 3px 8px;
   min-width: 0;
-  box-shadow: 0 0 8px rgba(6, 182, 212, 0.2);
+  box-shadow: 0 0 0 3px var(--border-glow);
   outline: none;
   font-family: inherit;
 }
@@ -533,65 +494,48 @@
 .kr-progress-line {
   display: flex;
   align-items: center;
-  /* Matches the row's 0.9em grid gap, so badge → "/ target" → bar → pill
-     read as one evenly-padded display group */
-  gap: 0.9em;
+  gap: 14px;
   min-width: 0;
 }
 
 .kr-target-text {
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   white-space: nowrap;
-  /* Mono floor for "/ 999" keeps the text side tidy without affecting the
-     bar alignment — the bar itself is right-flushed below */
   min-width: 5ch;
 }
 
 .kr-progress-bar {
-  /* Fixed width so every row's bar aligns — the fill carries the ratio,
-     the percent readout lives in the badge/target, not after the bar */
   flex: none;
   width: 140px;
-  /* Right-flush: the bar hugs the pill column, so the bar→pill gap is the
-     grid gap on every row regardless of the target text's width */
   margin-left: auto;
   height: 5px;
-  background: var(--bg-tertiary);
-  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 99px;
   overflow: hidden;
 }
 
 .kr-progress-fill {
   height: 100%;
-  border-radius: 3px;
-  transition: width 500ms ease;
+  border-radius: 99px;
+  transition: width var(--transition-normal);
 }
 
-.kr-progress-fill.on-track {
-  background: var(--okr-on-track);
-}
-.kr-progress-fill.at-risk {
-  background: var(--okr-at-risk);
-}
-.kr-progress-fill.off-track {
-  background: var(--okr-off-track);
-}
-.kr-progress-fill.not-set {
-  background: var(--okr-not-set);
-}
+.kr-progress-fill.on-track { background: var(--okr-on-track); }
+.kr-progress-fill.at-risk { background: var(--okr-at-risk); }
+.kr-progress-fill.off-track { background: var(--okr-off-track); }
+.kr-progress-fill.not-set { background: var(--okr-not-set); }
 
 .kr-value {
   font-family: var(--font-mono);
-  font-size: 0.78rem;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
   white-space: nowrap;
   min-width: 60px;
   text-align: right;
 }
 
-/* Status pill cell (far right) */
 .kr-status-cell {
   flex-shrink: 0;
 }
@@ -602,40 +546,40 @@
   top: calc(100% + 6px);
   left: 0;
   z-index: 100;
-  min-width: 200px;
+  min-width: 210px;
   background: var(--bg-card);
   border: 1px solid var(--border-color);
   border-radius: 10px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
-  animation: slideDown 150ms ease;
+  box-shadow: var(--shadow-lg);
+  animation: slideDown 150ms var(--ease-out);
   overflow: hidden;
 }
 
 .kr-popover-title {
-  padding: 0.75em 1em 0.5em;
-  font-size: 0.82rem;
+  padding: 12px 14px 6px;
+  font-size: var(--text-sm);
   font-weight: 600;
-  color: var(--text-secondary);
+  color: var(--text-primary);
   text-align: center;
 }
 
 .kr-popover-field {
-  padding: 0.35em 1em;
+  padding: 6px 14px;
 }
 
 .kr-popover-field label {
-  font-size: 0.72rem;
+  font-size: var(--text-xs);
   color: var(--text-muted);
   display: block;
   text-align: center;
-  margin-bottom: 0.2em;
+  margin-bottom: 4px;
 }
 
 .kr-popover-counter {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.75em;
+  gap: 12px;
 }
 
 .kr-counter-btn {
@@ -644,32 +588,27 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--bg-secondary);
+  background: var(--bg-tertiary);
   border: 1px solid var(--border-color);
-  border-radius: 6px;
+  border-radius: 7px;
   color: var(--text-secondary);
-  font-size: 1.1rem;
+  font-size: 1.05rem;
   cursor: pointer;
-  transition:
-    color 150ms ease,
-    background-color 150ms ease,
-    border-color 150ms ease,
-    box-shadow 150ms ease,
-    opacity 150ms ease,
-    transform 150ms ease;
+  transition: color var(--transition-fast), border-color var(--transition-fast), background-color var(--transition-fast);
   user-select: none;
   touch-action: manipulation;
 }
 
 .kr-counter-btn:hover {
-  border-color: var(--accent-cyan);
-  color: var(--accent-cyan);
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+  background: var(--bg-hover);
 }
 
 .kr-counter-value {
   font-family: var(--font-mono);
-  font-size: 1.1rem;
-  font-weight: 700;
+  font-size: var(--text-heading);
+  font-weight: 600;
   color: var(--text-primary);
   min-width: 2em;
   text-align: center;
@@ -677,63 +616,54 @@
 
 .kr-popover-actions {
   display: flex;
-  border-top: 1px solid var(--border-color);
-  margin-top: 0.5em;
+  border-top: 1px solid var(--border-subtle);
+  margin-top: 8px;
 }
 
 .kr-popover-cancel,
 .kr-popover-confirm {
   flex: 1;
-  padding: 0.6em 1em;
+  padding: 9px 14px;
   background: transparent;
   border: none;
   font-family: inherit;
-  font-size: 0.82rem;
+  font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
-  transition:
-    color 150ms ease,
-    background-color 150ms ease,
-    border-color 150ms ease,
-    box-shadow 150ms ease,
-    opacity 150ms ease,
-    transform 150ms ease;
+  transition: color var(--transition-fast), background-color var(--transition-fast);
 }
 
 .kr-popover-cancel {
   color: var(--text-muted);
-  border-right: 1px solid var(--border-color);
+  border-right: 1px solid var(--border-subtle);
 }
 
 .kr-popover-cancel:hover {
   background: var(--bg-tertiary);
-  color: var(--text-secondary);
+  color: var(--text-primary);
 }
 
 .kr-popover-confirm {
-  color: var(--accent-cyan);
+  color: var(--color-primary);
+  font-weight: 600;
 }
 
 .kr-popover-confirm:hover {
-  background: rgba(6, 182, 212, 0.08);
+  background: color-mix(in srgb, var(--color-primary) 10%, transparent);
 }
 
 .kr-delete-btn {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   background: transparent;
   border: none;
-  border-radius: 4px;
+  border-radius: 6px;
   color: var(--text-muted);
   cursor: pointer;
-  transition:
-    color 200ms ease,
-    background-color 200ms ease,
-    opacity 200ms ease;
-  font-size: 1.2rem;
+  transition: color var(--transition-fast), background-color var(--transition-fast), opacity var(--transition-fast);
   flex-shrink: 0;
   opacity: 0;
 }
@@ -744,20 +674,20 @@
 }
 
 .kr-delete-btn:hover {
-  color: #ef4444;
-  background: rgba(239, 68, 68, 0.1);
+  color: var(--okr-off-track);
+  background: color-mix(in srgb, var(--okr-off-track) 12%, transparent);
 }
 
-/* Habit link row — spans the full grid width under the columns */
+/* Habit link row */
 .kr-habit-link-row {
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 8px;
 }
 
 .kr-habit-link-label {
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
 }
 
@@ -765,74 +695,71 @@
   max-width: 220px;
 }
 
-/* Add Key Result — collapsed toggle + expanded row (P7 revamp) */
+/* Add Key Result */
 .kr-add-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 0.35em;
-  margin-top: 0.6em;
-  padding: 0.3em 0.5em;
+  gap: 6px;
+  margin: 8px 0 0 14px;
+  padding: 6px 10px;
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: 7px;
   color: var(--text-muted);
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
+  font-weight: 500;
   font-family: inherit;
   cursor: pointer;
-  transition: color 150ms ease, background-color 150ms ease;
+  transition: color var(--transition-fast), background-color var(--transition-fast);
 }
 
 .kr-add-toggle:hover {
   color: var(--text-primary);
-  background: var(--bg-secondary);
+  background: var(--bg-tertiary);
 }
 
 .kr-add-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5em;
-  margin-top: 0.6em;
+  gap: 8px;
+  margin: 10px 20px 6px;
 }
 
 .kr-add-row input[type='text'] {
   flex: 1;
-  min-width: 12rem;
-  padding: 0.6em 0.85em;
-  background: var(--bg-tertiary);
+  min-width: 180px;
+  padding: 8px 12px;
+  background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   border-radius: 8px;
   color: var(--text-primary);
-  font-size: 0.88rem;
+  font-size: var(--text-body);
   font-family: inherit;
 }
 
 .kr-add-row input[type='text']:focus {
   outline: none;
   border-color: var(--color-primary);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--color-primary) 18%, transparent);
+  box-shadow: 0 0 0 3px var(--border-glow);
 }
 
 .kr-add-row input[type='text']::placeholder {
   color: var(--text-muted);
 }
 
-/* Numeric current/target boxes (add-KR row + creation form) — the same
-   .kr-value-badge + StepperPopover interaction as the KR row itself */
 .kr-num-group {
   display: inline-flex;
   align-items: center;
-  gap: 0.5em;
+  gap: 6px;
   flex-shrink: 0;
 }
 
-/* Anchor for the shared adjust popover */
 .kr-draft-value-wrap {
   position: relative;
   display: inline-flex;
 }
 
-/* Derived modes can't hand-set the current — dimmed, click-proof */
 .kr-value-badge.locked {
   opacity: 0.45;
   cursor: default;
@@ -842,90 +769,193 @@
 .kr-num-sep {
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
 }
 
 .kr-add-btn.primary {
   height: 34px;
-  padding: 0 1.1rem;
+  padding: 0 14px;
   background: var(--color-primary);
   border: none;
   border-radius: 8px;
   color: var(--color-on-primary);
   font-family: inherit;
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color var(--transition-fast);
 }
 
-.kr-add-btn.primary:not(:disabled):hover { filter: brightness(1.08); }
+.kr-add-btn.primary:not(:disabled):hover {
+  background: color-mix(in srgb, var(--color-primary) 90%, white);
+}
 
 .kr-add-btn.primary:disabled {
-  background: color-mix(in srgb, var(--color-primary) 25%, var(--bg-tertiary));
+  background: color-mix(in srgb, var(--color-primary) 22%, var(--bg-tertiary));
   color: var(--text-muted);
   cursor: not-allowed;
 }
 
 .kr-add-cancel-btn {
   height: 34px;
-  padding: 0 0.9rem;
+  padding: 0 12px;
   background: transparent;
   border: 1px solid var(--border-color);
   border-radius: 8px;
-  color: var(--text-primary);
+  color: var(--text-secondary);
   font-family: inherit;
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background-color var(--transition-fast);
 }
 
 .kr-add-cancel-btn:hover {
-  border-color: var(--text-muted);
+  background: var(--bg-tertiary);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 .kr-add-helper {
   flex-basis: 100%;
-  margin-top: 0.15em;
-  font-size: 0.72rem;
+  margin-top: 2px;
+  font-size: var(--text-xs);
   color: var(--text-muted);
 }
 
-/* ===== CONFIDENCE POPUP ===== */
-/* Mode select in Add KR form */
 .kr-mode-select {
   display: inline-flex;
 }
 
 .kr-mode-select .sel-trigger {
-  max-width: 150px;
+  max-width: 156px;
 }
 
-/* ===== RESPONSIVE (P7 revamp) — breakpoints in strict descending order ===== */
+/* ===== OBJECTIVE REWARD AFFORDANCE (quiet inline text at rest, tinted when unlocked) ===== */
+.objective-reward-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 4px 10px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-family: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color var(--transition-fast), border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.objective-reward-pill:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.objective-reward-pill.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
+.objective-reward-pill.ghost:hover {
+  background: var(--bg-tertiary);
+  border-color: var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.objective-reward-pill.unlocked {
+  color: var(--color-objective);
+  border-color: color-mix(in srgb, var(--color-objective) 40%, transparent);
+  background: color-mix(in srgb, var(--color-objective) 10%, transparent);
+}
+
+.objective-reward-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.objective-reward-edit-input {
+  max-width: 240px;
+  min-width: 160px;
+  padding: 4px 10px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--color-primary);
+  border-radius: 7px;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-family: inherit;
+  outline: none;
+  flex-shrink: 1;
+}
+
+.objective-reward-edit-input::placeholder {
+  color: var(--text-muted);
+}
+
+/* New objective CTA */
+.okr-new-objective-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 8px;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--transition-fast), transform var(--transition-fast);
+}
+
+.okr-new-objective-btn:hover {
+  background: color-mix(in srgb, var(--color-primary) 90%, white);
+  transform: translateY(-1px);
+}
+
+/* Equal-width confidence picker column */
+.kr-status-cell .sel-trigger {
+  width: 112px;
+  justify-content: flex-start;
+}
+
+/* ===== RESPONSIVE (2a tiers) ===== */
 @media (max-width: 1100px) {
+  .okr-container {
+    padding: 20px 24px 28px;
+  }
+
   .objective-reward-pill {
     max-width: 160px;
   }
 
   .kr-row {
-    grid-template-columns: minmax(0, 1fr) auto minmax(100px, max-content) auto 24px;
+    grid-template-columns: minmax(0, 1fr) auto minmax(100px, max-content) auto 26px;
   }
 
   .kr-progress-bar {
-    width: 90px;
-  }
-}
-
-@media (max-width: 932px) {
-  .okr-container {
-    padding: 1.25rem;
+    width: 96px;
   }
 }
 
 @media (max-width: 900px) {
+  .okr-container {
+    padding: 16px 16px 24px;
+  }
+
   .kr-row {
     grid-template-columns: auto minmax(0, 1fr) auto auto;
+    padding: 12px 16px;
   }
 
   .kr-info {
@@ -942,8 +972,12 @@
     min-width: 60px;
   }
 
+  .kr-add-row {
+    margin-inline: 16px;
+  }
+
   .kr-add-row input[type='text'] {
-    min-width: 8rem;
+    min-width: 140px;
   }
 }
 
@@ -964,6 +998,7 @@
 @media (max-width: 640px) {
   .objective-header {
     flex-wrap: wrap;
+    padding: 14px 16px;
   }
 
   .objective-title {
@@ -972,101 +1007,10 @@
   }
 
   .okr-new-obj-form {
-    padding: 1rem;
+    padding: 16px;
   }
 
   .okr-form-label {
     min-width: 100%;
   }
-}
-
-/* ===== OBJECTIVE REWARD PILL (P7 revamp — lives in the card header, no body box) ===== */
-.objective-reward-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4em;
-  max-width: 260px;
-  padding: 0.25em 0.7em;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 999px;
-  color: var(--text-secondary);
-  font-size: 0.75rem;
-  font-family: inherit;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition:
-    color 150ms ease,
-    border-color 150ms ease,
-    background-color 150ms ease;
-}
-
-.objective-reward-pill:hover {
-  border-color: var(--border-glow);
-  color: var(--text-primary);
-}
-
-.objective-reward-pill.ghost {
-  color: var(--text-muted);
-  border-style: dashed;
-}
-
-.objective-reward-pill.unlocked {
-  color: var(--color-objective);
-  border-color: color-mix(in srgb, var(--color-objective) 45%, transparent);
-  background: color-mix(in srgb, var(--color-objective) 10%, transparent);
-}
-
-.objective-reward-pill-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.objective-reward-pill.ghost .objective-reward-pill-text {
-  font-style: italic;
-}
-
-/* Inline edit state — the pill swaps to this input in the header row */
-.objective-reward-edit-input {
-  max-width: 260px;
-  min-width: 10rem;
-  padding: 0.25em 0.7em;
-  background: var(--bg-secondary);
-  border: 1px solid var(--color-primary);
-  border-radius: 999px;
-  color: var(--text-primary);
-  font-size: 0.75rem;
-  font-family: inherit;
-  outline: none;
-  flex-shrink: 1;
-}
-
-.objective-reward-edit-input::placeholder {
-  color: var(--text-muted);
-}
-
-/* --- P7: New objective button --- */
-.okr-new-objective-btn {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  height: 34px;
-  padding: 0 0.9rem;
-  border: none;
-  border-radius: 8px;
-  background: var(--color-primary);
-  color: var(--color-on-primary);
-  font-size: 0.8rem;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.okr-new-objective-btn:hover { filter: brightness(1.08); }
-
-/* Confidence picker (bare Select) — fixed width keeps the old pill's
-   equal-width design pin (P7 UI polish) intact */
-.kr-status-cell .sel-trigger {
-  width: 104px;
-  justify-content: flex-start;
 }

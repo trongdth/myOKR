@@ -73,14 +73,14 @@ test.describe('Completed-today strip rework', () => {
     const label = toggle.locator('.toggle-label');
     await expect(label).toHaveText(/Show/);
     const muted = await label.evaluate(el => getComputedStyle(el).color);
-    expect(muted).not.toBe('rgb(110, 231, 183)');
+    expect(muted).not.toBe('rgb(16, 185, 129)');
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
 
     // Open: "Hide", chevron rotated 180°, label + chevron in the strip green.
     await toggle.click();
     await expect(label).toHaveText(/Hide/);
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    await expect(label).toHaveCSS('color', 'rgb(110, 231, 183)');
+    await expect(label).toHaveCSS('color', 'rgb(16, 185, 129)');
     // The chevron rotates via a CSS transition — poll until it settles at
     // 180° instead of sampling the matrix mid-animation.
     await expect
@@ -108,14 +108,14 @@ test.describe('Completed-today strip rework', () => {
       const s = getComputedStyle(el);
       return { bg: s.backgroundColor, shadow: s.boxShadow };
     });
-    expect(styles.bg).toBe('rgb(14, 18, 24)'); // #0E1218
+    expect(styles.bg).toBe('rgb(11, 14, 20)'); // var(--bg-primary)
     // Left accent = the strip green at 45%, regardless of the task's priority.
     expect(styles.shadow).toContain('0.45');
 
     const title = card.locator('.completed-card-title');
-    await expect(title).toHaveCSS('color', 'rgb(114, 124, 140)'); // #727C8C
+    await expect(title).toHaveCSS('color', 'rgb(124, 135, 155)'); // var(--text-muted)
     await expect(title).toHaveCSS('text-decoration-line', 'line-through');
-    await expect(card.locator('.completed-card-meta')).toHaveCSS('color', 'rgb(90, 100, 116)'); // #5A6474
+    await expect(card.locator('.completed-card-meta')).toHaveCSS('color', 'rgb(102, 113, 133)'); // var(--text-tertiary)
   });
 
   test('each card shows its completion time in mono on the right', async ({ page }) => {
@@ -131,7 +131,7 @@ test.describe('Completed-today strip rework', () => {
       return { family: s.fontFamily, size: s.fontSize };
     });
     expect(timeStyles.family).toContain('JetBrains Mono');
-    expect(parseFloat(timeStyles.size)).toBeCloseTo(10.5, 1);
+    expect(parseFloat(timeStyles.size)).toBeCloseTo(12, 1);
   });
 
   test('order is completion-time ascending; a fresh check-off slides in last', async ({ page }) => {
@@ -210,7 +210,7 @@ test.describe('Completed-today strip rework', () => {
     });
     expect(styles.property).toContain('grid-template-rows');
     expect(styles.duration).toContain('0.16s');
-    expect(styles.timing).toContain('ease-out');
+    expect(styles.timing).toMatch(/cubic-bezier|ease-out/);
     await expect(list).toHaveCSS('opacity', '1');
   });
 

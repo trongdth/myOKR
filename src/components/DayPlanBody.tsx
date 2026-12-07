@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Check, ClipboardList, Plus, ChevronRight } from 'lucide-react';
 
-const RING_RADIUS = 52;
+const RING_RADIUS = 46;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+const WEEKDAY_INITIALS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 import {
   loadTasks,
   loadSettings,
@@ -239,7 +240,12 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
         const dateStr = getLocalDateString(d);
         const rec = history.find(r => r.date === dateStr);
         const count = rec?.completedPomodoros ?? 0;
-        return { dateStr, count, isToday: i === 6 };
+        return {
+          dateStr,
+          count,
+          isToday: i === 6,
+          dayInitial: WEEKDAY_INITIALS[d.getDay()],
+        };
       }),
     [history]
   );
@@ -332,29 +338,29 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
 
             {/* Daily progress: pomodoros completed today vs the daily budget */}
             <div className="today-hero-stat-card area-plan">
-              <div className="today-stat-label">TODAY</div>
+              <div className="today-stat-label">Today</div>
               <div className="today-pomo-ring-container">
                 <div className="today-pomo-ring-wrap">
-                  <svg className="today-pomo-ring-svg" width="124" height="124" viewBox="0 0 124 124">
-                    <circle cx="62" cy="62" r={RING_RADIUS} fill="none" stroke="rgba(255,255,255,.08)" strokeWidth="10" />
+                  <svg className="today-pomo-ring-svg" width="112" height="112" viewBox="0 0 112 112">
+                    <circle cx="56" cy="56" r={RING_RADIUS} fill="none" stroke="rgba(255,255,255,.07)" strokeWidth="8" />
                     <circle
-                      cx="62"
-                      cy="62"
+                      cx="56"
+                      cy="56"
                       r={RING_RADIUS}
                       fill="none"
                       stroke="var(--color-primary)"
-                      strokeWidth="10"
+                      strokeWidth="8"
                       strokeLinecap="round"
                       strokeDasharray={RING_CIRCUMFERENCE}
                       strokeDashoffset={RING_CIRCUMFERENCE * (1 - Math.min(1, completedToday / Math.max(1, budget)))}
-                      transform="rotate(-90 62 62)"
+                      transform="rotate(-90 56 56)"
                     />
                   </svg>
                   <div className="today-pomo-ring-content">
                     <div className="today-stat-value">
                       {completedToday}<span className="today-pomo-budget">/{budget}</span>
                     </div>
-                    <div className="today-stat-subtext">pomodoros</div>
+                    <div className="today-stat-subtext">pomos</div>
                   </div>
                 </div>
                 <div className="today-stat-foot">
@@ -367,28 +373,37 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
 
             {/* Streak Stat Card */}
             <div className="today-hero-stat-card area-streak">
-              <div className="today-stat-label">STREAK</div>
-              <div className="today-stat-val-row">
-                <span className="today-streak-badge">
-                  <span className="today-streak-value today-stat-value">{streakInfo.current}</span>
-                </span>
-                <span className="today-stat-subtext">days</span>
+              <div className="today-stat-label">Focus streak</div>
+              <div className="today-streak-top">
+                <div className="today-stat-val-row">
+                  <span className="today-streak-badge">
+                    <span className="today-streak-value today-stat-value">{streakInfo.current}</span>
+                  </span>
+                  <span className="today-stat-subtext">{streakInfo.current === 1 ? 'day' : 'days'}</span>
+                </div>
+                <div className="today-streak-best">
+                  {streakInfo.best > 0 ? `Best ${streakInfo.best} ${streakInfo.best === 1 ? 'day' : 'days'}` : 'Complete a session to start'}
+                </div>
               </div>
               <div className="today-streak-history">
                 {last7Days.map((day) => (
-                  <div
-                    key={day.dateStr}
-                    className={`today-streak-day-square ${day.count > 0 ? 'filled' : (day.isToday ? 'today-pending' : 'empty')}`}
-                    title={`${day.dateStr}: ${day.count} pomodoros`}
-                  />
+                  <div key={day.dateStr} className="today-streak-day-col">
+                    <div
+                      className={`today-streak-day-square ${day.count > 0 ? 'filled' : (day.isToday ? 'today-pending' : 'empty')}`}
+                      title={`${day.dateStr}: ${day.count} pomodoros`}
+                    />
+                    <span className={`today-streak-day-letter${day.isToday ? ' is-today' : ''}`}>
+                      {day.dayInitial}
+                    </span>
+                  </div>
                 ))}
               </div>
             </div>
-            {/* Column 1: UP NEXT */}
+            {/* Column 1: Up next */}
             <div className="today-card-panel area-upnext">
               <div className="today-panel-header">
-                <div className="today-panel-title">UP NEXT</div>
-                <div className="today-panel-subtitle">click to reorder</div>
+                <div className="today-panel-title">Up next</div>
+                <div className="today-panel-subtitle">Click to reorder</div>
               </div>
 
               {upNextTasks.length === 0 ? (
@@ -426,11 +441,11 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
               )}
             </div>
 
-            {/* Column 2: HABITS */}
+            {/* Column 2: Habits */}
             <div className="today-card-panel area-habits">
               <div className="today-panel-header">
                 <div className="today-panel-title">
-                  HABITS · {habitsTickedTodayCount} OF {habits.length}
+                  Habits <span className="today-panel-count">{habitsTickedTodayCount}/{habits.length}</span>
                 </div>
                 <button
                   onClick={handleNavigateToHabits}
@@ -448,7 +463,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
                     onClick={handleNavigateToHabits}
                     className="today-add-habit-link"
                   >
-                    <Plus size={12} /> Add Habit
+                    <Plus size={13} /> Add habit
                   </button>
                 </div>
               ) : (
@@ -489,12 +504,13 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
               )}
             </div>
 
-            {/* Column 3: CURRENT CYCLE / OKRs */}
+            {/* Column 3: Current cycle */}
             <div className="today-card-panel cycle-panel area-cycle">
               <div className="today-panel-header">
                 <div className="today-panel-title">
-                  {activeCycle ? activeCycle.name : 'CYCLE'} · {overallCycleProgress}%
+                  {activeCycle ? activeCycle.name : 'Current cycle'}
                 </div>
+                <span className="today-panel-pct">{overallCycleProgress}%</span>
               </div>
 
               {objectiveProgresses.length === 0 ? (

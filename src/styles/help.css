@@ -1,30 +1,31 @@
 /*
-  Help & tour shell & tab views (OKR guide · About)
-  Mirrors .focus-shell / .progress-shell / .settings-shell padding parity,
-  uses 100% semantic tokens + color-mix() (zero raw hex), and re-stacks cleanly
-  at <= 900px per docs/design-system.md section 2a.
+  Help & tour shell & tab views (OKR guide · About) — Obsidian Studio
+  Unified shell metrics matching Focus, Plan, Progress, and Settings.
+  Zero raw hex, zero uppercase eyebrows, zero decorative badge spam.
 */
 
-/* ===== HELP SHELL (1280px parity with Focus / Plan / Progress / Settings) ===== */
+/* ===== HELP SHELL ===== */
 .pomodoro-container.help-shell {
-  max-width: 1280px;
+  max-width: none;
+  padding: 0;
 }
 
 .help-shell-inner {
   width: 100%;
-  max-width: 1280px;
+  max-width: var(--shell-max-width);
   margin: 0 auto;
-  padding: 1.25rem;
+  padding: var(--shell-pad-top) var(--shell-pad-x) var(--shell-pad-bottom);
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: var(--shell-gap);
+  box-sizing: border-box;
 }
 
 /* ===== 2-COLUMN ASYMMETRIC BODY (1.35fr / 1fr) ===== */
 .help-grid-body {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  gap: 1.25rem;
+  gap: 18px;
   width: 100%;
   align-items: start;
 }
@@ -33,55 +34,39 @@
 .help-col-rail {
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 18px;
   min-width: 0;
 }
 
 .help-panel-card {
   background: var(--bg-card);
-  border: 1px solid var(--border-color);
-  border-radius: 14px;
-  padding: 1.5rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 1.15rem;
+  gap: 16px;
 }
 
 .help-shell .panel-header-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 0.75rem;
+  gap: 12px;
 }
 
 .help-shell .panel-eyebrow {
-  font-family: var(--font-mono);
-  font-size: 0.7rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-transform: none;
+  color: var(--text-primary);
   margin: 0;
 }
 
-.help-card-meta {
-  font-size: 0.75rem;
-  color: var(--text-muted);
-}
-
-.help-pill-mono {
-  font-family: var(--font-mono);
-  font-size: 0.68rem;
-  font-weight: 600;
-  padding: 0.14rem 0.5rem;
-  border-radius: 999px;
-  color: var(--text-muted);
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-color);
-}
-
 .help-row-title {
-  font-size: 0.9rem;
+  font-size: var(--text-body);
   font-weight: 600;
   color: var(--text-primary);
   line-height: 1.35;
@@ -89,7 +74,7 @@
 
 .help-row-desc {
   margin: 0;
-  font-size: 0.82rem;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
   line-height: 1.55;
 }
@@ -103,15 +88,15 @@
 .help-loop-list {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 16px;
 }
 
 .help-loop-item {
   display: flex;
   align-items: flex-start;
-  gap: 0.85rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--border-color);
+  gap: 14px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .help-loop-item:first-child {
@@ -122,30 +107,30 @@
 .help-loop-icon {
   width: 34px;
   height: 34px;
-  border-radius: 9px;
+  border-radius: var(--radius-sm);
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
 }
 
 .help-loop-icon.objective {
   color: var(--color-objective);
   background: color-mix(in srgb, var(--color-objective) 12%, transparent);
-  border-color: color-mix(in srgb, var(--color-objective) 28%, transparent);
+  border-color: color-mix(in srgb, var(--color-objective) 26%, transparent);
 }
 
 .help-loop-icon.focus {
-  color: var(--color-primary);
-  background: color-mix(in srgb, var(--color-primary) 12%, transparent);
-  border-color: color-mix(in srgb, var(--color-primary) 28%, transparent);
+  color: var(--color-focus);
+  background: var(--color-focus-soft);
+  border-color: color-mix(in srgb, var(--color-focus) 26%, transparent);
 }
 
 .help-loop-icon.progress {
   color: var(--okr-on-track);
   background: color-mix(in srgb, var(--okr-on-track) 12%, transparent);
-  border-color: color-mix(in srgb, var(--okr-on-track) 28%, transparent);
+  border-color: color-mix(in srgb, var(--okr-on-track) 26%, transparent);
 }
 
 .help-loop-body {
@@ -153,48 +138,48 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: 6px;
 }
 
 .help-loop-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
 .help-jump-btn {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  padding: 0.24rem 0.6rem;
-  border-radius: 7px;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: 0.76rem;
+  font-size: var(--text-xs);
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: border-color var(--transition-fast), color var(--transition-fast), background-color var(--transition-fast);
+  transition: border-color 150ms var(--ease-out), color 150ms var(--ease-out), background-color 150ms var(--ease-out);
 }
 
 .help-jump-btn:hover {
-  border-color: var(--color-primary);
-  color: var(--color-primary);
-  background: color-mix(in srgb, var(--color-primary) 8%, transparent);
+  border-color: var(--color-focus);
+  color: var(--color-focus);
+  background: var(--color-focus-soft);
 }
 
 /* ===== EFFECTIVE OKR PRACTICES ===== */
 .help-practices-list {
   margin: 0;
-  padding-left: 1.25rem;
+  padding-left: 18px;
   display: flex;
   flex-direction: column;
-  gap: 0.65rem;
-  font-size: 0.83rem;
+  gap: 10px;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
   line-height: 1.55;
 }
@@ -205,17 +190,17 @@
 }
 
 .help-card-footer {
-  border-top: 1px solid var(--border-color);
-  padding-top: 0.9rem;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 14px;
 }
 
 .help-inline-link {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
-  font-size: 0.82rem;
+  gap: 6px;
+  font-size: var(--text-sm);
   font-weight: 500;
-  color: var(--color-primary);
+  color: var(--color-focus);
   text-decoration: none;
 }
 
@@ -231,9 +216,9 @@
 
 .help-launch-tour-btn.btn,
 .help-primary-link-btn.btn {
-  height: 38px;
-  padding: 0 1.05rem;
-  font-size: 0.84rem;
+  height: 36px;
+  padding: 0 16px;
+  font-size: var(--text-sm);
   text-decoration: none;
   justify-content: center;
 }
@@ -246,43 +231,43 @@
 .help-tips-list {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 16px;
 }
 
 .help-tip-item {
   display: flex;
   align-items: flex-start;
-  gap: 0.75rem;
+  gap: 12px;
 }
 
 .help-tip-icon {
   width: 32px;
   height: 32px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   background: var(--bg-tertiary);
-  border: 1px solid var(--border-color);
-  color: var(--color-primary);
+  border: 1px solid var(--border-subtle);
+  color: var(--color-focus);
 }
 
 .help-tip-copy {
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
+  gap: 3px;
   min-width: 0;
 }
 
 .help-kbd,
 .help-code-chip {
   font-family: var(--font-mono);
-  font-size: 0.74rem;
-  padding: 0.08rem 0.36rem;
-  border-radius: 5px;
+  font-size: var(--text-xs);
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
   background: var(--bg-tertiary);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
   color: var(--text-primary);
 }
 
@@ -290,31 +275,31 @@
 .help-about-hero {
   display: flex;
   align-items: center;
-  gap: 0.9rem;
+  gap: 14px;
 }
 
 .help-about-logo {
   width: 48px;
   height: 48px;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
 }
 
 .help-about-copy {
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
+  gap: 3px;
   min-width: 0;
 }
 
 .help-about-name {
   margin: 0;
-  font-size: 1.05rem;
+  font-size: var(--text-heading);
   font-weight: 700;
   color: var(--text-primary);
   letter-spacing: -0.01em;
@@ -322,17 +307,17 @@
 
 .help-meta-list {
   margin: 0;
-  border-top: 1px solid var(--border-color);
-  border-bottom: 1px solid var(--border-color);
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .help-meta-row {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 1rem;
-  padding: 0.65rem 0;
-  border-top: 1px solid color-mix(in srgb, var(--border-color) 65%, transparent);
+  gap: 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .help-meta-row:first-child {
@@ -340,13 +325,13 @@
 }
 
 .help-meta-row dt {
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
 }
 
 .help-meta-row dd {
   margin: 0;
-  font-size: 0.84rem;
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--text-primary);
   text-align: right;
@@ -354,13 +339,13 @@
 
 .help-mono-val {
   font-family: var(--font-mono);
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
 }
 
 .help-about-actions {
   display: flex;
   align-items: center;
-  gap: 0.65rem;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
@@ -368,27 +353,27 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.45rem;
-  height: 38px;
-  padding: 0 0.95rem;
-  border-radius: 8px;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
   background: transparent;
   border: 1px solid var(--border-color);
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: 0.82rem;
+  font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
-  transition: border-color var(--transition-fast), color var(--transition-fast), background-color var(--transition-fast);
+  transition: border-color 150ms var(--ease-out), color 150ms var(--ease-out), background-color 150ms var(--ease-out);
 }
 
 .help-ghost-btn:hover {
-  border-color: var(--color-primary);
+  border-color: var(--border-strong);
   color: var(--text-primary);
-  background: color-mix(in srgb, var(--color-primary) 8%, transparent);
+  background: var(--bg-hover);
 }
 
-/* ===== RESPONSIVE TIERS (docs/design-system.md section 2a) ===== */
+/* ===== RESPONSIVE ===== */
 @media (max-width: 900px) {
   .help-grid-body {
     grid-template-columns: minmax(0, 1fr);

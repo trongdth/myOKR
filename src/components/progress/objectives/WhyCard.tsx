@@ -7,7 +7,7 @@ import type { WhyRows } from '../../../lib/pace';
  * risk, PACE CHECK when on pace or ahead — same arithmetic either way.
  */
 interface WhyCardProps {
-  label: 'WHY IT IS BEHIND' | 'PACE CHECK';
+  label: 'Why it is behind' | 'Pace check';
   rows: WhyRows;
   note: string | null;
 }
@@ -15,7 +15,7 @@ interface WhyCardProps {
 export default function WhyCard({ label, rows, note }: WhyCardProps) {
   const unitSuffix = rows.unit ? ` ${rows.unit}` : '';
   return (
-    <section className="obj-card-panel obj-why" aria-label={label === 'PACE CHECK' ? 'Pace check' : 'Why it is behind'}>
+    <section className="obj-card-panel obj-why" aria-label={label}>
       <h3 className="obj-panel-eyebrow">{label}</h3>
       <div className="obj-why-row">
         <span className="obj-why-label">Needed per week</span>

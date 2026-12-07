@@ -25,7 +25,7 @@ test.describe('Habits Tracker UI', () => {
   test('creates, ticks, changes status, and deletes a habit via the tracker', async ({ page }) => {
     // Mid-week fixed time (Wednesday 2026-05-20) so both past and future cells exist
     await page.clock.setFixedTime(new Date('2026-05-20T12:00:00.000Z'));
-    await expect(page.locator('.habits-title')).toHaveText('Habits');
+    await expect(page.locator('.habits-container')).toBeVisible();
 
     // The inline input is hidden behind the "+ New habit" CTA
     await expect(page.locator('.add-habit-input')).toHaveCount(0);
@@ -71,7 +71,7 @@ test.describe('Habits Tracker UI', () => {
   });
 
   test('suggestion chips add a habit in one click and dedupe by name', async ({ page }) => {
-    await expect(page.locator('.suggested-title')).toHaveText('SUGGESTED — ONE CLICK TO ADD');
+    await expect(page.locator('.suggested-title')).toHaveText('Suggested habits');
     await expect(page.locator('.suggested-chip')).toHaveCount(4);
 
     await page.locator('.suggested-chip:has-text("Inbox to zero")').click();
@@ -191,20 +191,18 @@ test.describe('Habits Tracker UI', () => {
     const bgTertiary = await page.evaluate(() => window.getComputedStyle(document.documentElement).getPropertyValue('--bg-tertiary').trim());
     expect(pendingStyle.bg).toBe(hexToRgb(bgTertiary));
 
-    // Completed fill matches the habit's accent; check glyph is light and bold
+    // Completed fill matches the habit's accent; check glyph uses high-contrast dark ink (--bg-primary)
     await todayCell.click();
-    const completedStyle = await todayCell.evaluate((el) => {
-      const s = window.getComputedStyle(el);
+    const expectedAccent = await todayCell.evaluate((el) => {
       const rowEl = el.closest('.habit-row') as HTMLElement;
-      return {
-        bg: s.backgroundColor,
-        color: s.color,
-        accent: window.getComputedStyle(rowEl).getPropertyValue('--habit-accent').trim(),
-      };
+      return window.getComputedStyle(rowEl).getPropertyValue('--habit-accent').trim();
     });
-    expect(completedStyle.bg).toBe(hexToRgb(completedStyle.accent));
-    const textPrimary = await page.evaluate(() => window.getComputedStyle(document.documentElement).getPropertyValue('--text-primary').trim());
-    expect(completedStyle.color).toBe(hexToRgb(textPrimary));
+    // Wait for the 150ms background-color transition to finish before reading computed RGB
+    await expect.poll(() =>
+      todayCell.evaluate((el) => window.getComputedStyle(el).backgroundColor)
+    ).toBe(hexToRgb(expectedAccent));
+    const bgPrimary = await page.evaluate(() => window.getComputedStyle(document.documentElement).getPropertyValue('--bg-primary').trim());
+    await expect(todayCell).toHaveCSS('color', hexToRgb(bgPrimary));
   });
 
   test('analytics bar label, track, and rate align on one row across the card width', async ({ page }) => {
@@ -277,7 +275,7 @@ test.describe('Habits Tracker UI', () => {
     await expect(barRow.locator('.analytics-bar-fill')).toHaveAttribute('style', /width: 87%/);
 
     await expect(page.locator('.analytics-insight')).toContainText(
-      'Wednesdays are your weak day — 0% completion across all habits.'
+      'Wednesdays are your weakest day (0% completion across all habits).'
     );
   });
 });

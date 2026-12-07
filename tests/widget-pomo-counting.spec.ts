@@ -112,7 +112,7 @@ test.describe('Session widget pomo counting', () => {
     await expect(widget.locator('.sw-play')).toHaveAttribute('title', 'Pause');
 
     // Focus (1 min) completes → transitions to Short Break.
-    await expect(widget).toHaveAttribute('aria-label', 'Session timer — Short Break', { timeout: 30000 });
+    await expect(widget).toHaveAttribute('aria-label', 'Session timer: Short Break', { timeout: 30000 });
 
     // The completed pomo is counted — the task card on the board reflects it.
     const card = page.locator('.board-task-card:has-text("Design new dashboard layout")');
@@ -150,7 +150,7 @@ test.describe('Session widget pomo counting', () => {
     await widget.locator('.sw-play').click();
     await expect(widget.locator('.sw-play')).toHaveAttribute('title', 'Pause');
 
-    await expect(widget).toHaveAttribute('aria-label', 'Session timer — Short Break', { timeout: 30000 });
+    await expect(widget).toHaveAttribute('aria-label', 'Session timer: Short Break', { timeout: 30000 });
 
     const card = page.locator('.board-task-card:has-text("Design new dashboard layout")');
     await expect(card.locator('.card-pomos')).toContainText('4/5');

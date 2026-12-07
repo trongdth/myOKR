@@ -72,7 +72,7 @@ test.describe('Tasks screen Select migration', () => {
     const groupBy = page.locator('.list-toolbar-item [aria-label="Group by"]');
     await groupBy.click();
     await page.locator('.sel-panel .sel-row', { hasText: 'Key result' }).click();
-    await expect(page.locator('.list-group-header').first()).toHaveText(/NO KEY RESULT/);
+    await expect(page.locator('.list-group-header').first()).toHaveText(/No key result/);
 
     const sortBy = page.locator('.list-toolbar-item [aria-label="Sort"]');
     await sortBy.click();

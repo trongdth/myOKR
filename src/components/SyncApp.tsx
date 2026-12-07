@@ -199,19 +199,22 @@ export default function SyncApp() {
           <section className="settings-panel-card" aria-labelledby="settings-sync-setup-heading">
             <div className="panel-header-row">
               <h3 id="settings-sync-setup-heading" className="panel-eyebrow">
-                DROPBOX CLOUD SYNC
+                Dropbox cloud sync
               </h3>
-              <span className="settings-status-pill muted">Not connected</span>
+              <span className="settings-status-indicator muted">
+                <span className="settings-status-dot" aria-hidden="true" />
+                Not connected
+              </span>
             </div>
 
             <p className="settings-card-intro">
               Connect your own Dropbox app to back up and merge your OKRs, tasks, habits, and weekly reviews across devices.
             </p>
 
-            {/* Step 1 — App Key */}
+            {/* Step 1: App key */}
             <div className="settings-sync-step">
               <div className="settings-step-header">
-                <span className="settings-step-label">STEP 1 · APP KEY</span>
+                <span className="settings-step-label">Step 1: App key</span>
                 {authUrl && (
                   <button
                     type="button"
@@ -256,7 +259,7 @@ export default function SyncApp() {
             {authUrl && (
               <div className="settings-sync-step settings-sync-step-box">
                 <div className="settings-step-header">
-                  <span className="settings-step-label">STEP 2 · AUTHORIZE &amp; VERIFY</span>
+                  <span className="settings-step-label">Step 2: Authorize &amp; verify</span>
                 </div>
                 <p className="settings-step-desc">
                   Open the authorization page in your browser, approve access, then paste the full redirect URL below.
@@ -344,9 +347,8 @@ export default function SyncApp() {
           <section className="settings-panel-card" aria-labelledby="settings-sync-connected-heading">
             <div className="panel-header-row">
               <h3 id="settings-sync-connected-heading" className="panel-eyebrow">
-                SYNC CONNECTION
+                Sync connection
               </h3>
-              <span className="settings-status-pill connected">Active</span>
             </div>
 
             <div className="settings-connected-hero">
@@ -407,7 +409,7 @@ export default function SyncApp() {
         <section className="settings-panel-card" aria-labelledby="settings-local-arch-heading">
           <div className="panel-header-row">
             <h3 id="settings-local-arch-heading" className="panel-eyebrow">
-              LOCAL-FIRST ARCHITECTURE
+              Local-first architecture
             </h3>
           </div>
 

@@ -12,25 +12,25 @@
   padding: 0 11px;
   border-radius: 8px;
   font-family: inherit;
-  font-size: 0.72rem;
+  font-size: var(--text-sm);
   line-height: 1;
   color: var(--text-primary);
   cursor: pointer;
   max-width: 252px; /* 220px text cap + paddings/icon/chevron */
   transition:
-    background-color 120ms ease,
-    border-color 120ms ease,
-    box-shadow 120ms ease;
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .sel-trigger.boxed {
   background: var(--menu-bg-rest);
-  border: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
+  border: 1px solid var(--border-color);
 }
 
 .sel-trigger.boxed:hover:not(:disabled):not(.sel-open) {
   background: var(--menu-bg-hover);
-  border-color: color-mix(in srgb, var(--text-primary) 16%, transparent);
+  border-color: var(--border-strong);
 }
 
 .sel-trigger:disabled {
@@ -127,8 +127,8 @@
   border: 1px solid var(--border-color);
   border-radius: 10px;
   padding: 5px;
-  box-shadow: var(--shadow-card);
-  animation: sel-slide-down 150ms ease;
+  box-shadow: var(--shadow-lg);
+  animation: sel-slide-down 150ms var(--ease-out);
 }
 
 /* Flipped above the trigger — the entrance slides up to match. */
@@ -181,11 +181,12 @@
   min-height: var(--menu-row-height);
   padding: 0 8px;
   border-radius: 7px;
-  font-size: 0.72rem;
+  font-size: var(--text-sm);
   line-height: 1;
   color: var(--text-secondary);
   cursor: pointer;
   user-select: none;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .sel-row:hover,
@@ -226,7 +227,7 @@
   margin-left: auto;
   color: var(--menu-hint);
   font-family: var(--font-mono);
-  font-size: 0.68rem;
+  font-size: var(--text-xs);
 }
 
 .sel-remove {

@@ -16,7 +16,7 @@ import {
   type OKRCycle,
 } from '../../lib/okr-storage';
 import { getDailyPomodoroBudget, DAILY_FOCUS_MINUTES } from '../../lib/today-focus';
-import { computeBestFocusWindow } from '../../lib/best-focus-window';
+import { computeBestFocusWindow, computeFocusWindowBuckets } from '../../lib/best-focus-window';
 import { getExclusiveCycleMondays } from '../../lib/cycle-windows';
 import { getMondayOf } from '../../lib/habit-storage';
 
@@ -516,6 +516,14 @@ export default function Analytics({
   // BEST TIME TO FOCUS
   // Group sessions from the last 30 calendar days into 2-hour windows
   const bestTimeStats = useMemo(() => computeBestFocusWindow(history), [history]);
+  const focusBuckets = useMemo(
+    () => computeFocusWindowBuckets(history, bestTimeStats.bestWindow),
+    [history, bestTimeStats.bestWindow],
+  );
+  const maxFocusBucket = useMemo(
+    () => Math.max(1, ...focusBuckets.map(b => b.started)),
+    [focusBuckets],
+  );
 
   // Metric Cards Presentation ViewModel
   const cardMetrics = useMemo(() => {
@@ -528,7 +536,7 @@ export default function Analytics({
             ? (diffCycleSessions !== 0
                 ? { text: (diffCycleSessions > 0 ? `+${diffCycleSessions}` : `${diffCycleSessions}`) + ' vs last cycle', cls: diffCycleSessions > 0 ? 'positive' : 'negative' }
                 : { text: '0 vs last cycle', cls: 'neutral' })
-            : { text: '— vs last cycle', cls: 'neutral' },
+            : { text: '- vs last cycle', cls: 'neutral' },
           sparklineType: 'cycle' as const,
         },
         card2: {
@@ -540,7 +548,7 @@ export default function Analytics({
             ? (diffCycleMinutes !== 0
                 ? { text: `${formattedCycleMinutesDiff} vs last cycle`, cls: diffCycleMinutes > 0 ? 'positive' : 'negative' }
                 : { text: '0m vs last cycle', cls: 'neutral' })
-            : { text: '— vs last cycle', cls: 'neutral' },
+            : { text: '- vs last cycle', cls: 'neutral' },
           percent: percentOfCycleGoal,
           subtext: `${percentOfCycleGoal}% of your ${cycleGoalHours}h cycle goal`,
         },
@@ -563,7 +571,7 @@ export default function Analytics({
             ? (diffPrevWeekSessions !== 0
                 ? { text: (diffPrevWeekSessions > 0 ? `+${diffPrevWeekSessions}` : `${diffPrevWeekSessions}`) + ' vs last week', cls: diffPrevWeekSessions > 0 ? 'positive' : 'negative' }
                 : { text: '0 vs last week', cls: 'neutral' })
-            : { text: '— vs last week', cls: 'neutral' },
+            : { text: '- vs last week', cls: 'neutral' },
           sparklineType: 'week' as const,
         },
         card2: {
@@ -575,7 +583,7 @@ export default function Analytics({
             ? (diffPrevWeekMinutes !== 0
                 ? { text: (diffPrevWeekMinutes > 0 ? `+${formattedWeekDiff}` : `-${formattedWeekDiff}`) + ' vs last week', cls: diffPrevWeekMinutes > 0 ? 'positive' : 'negative' }
                 : { text: '0m vs last week', cls: 'neutral' })
-            : { text: '— vs last week', cls: 'neutral' },
+            : { text: '- vs last week', cls: 'neutral' },
           percent: percentOfWeeklyGoal,
           subtext: `${percentOfWeeklyGoal}% of your ${weeklyGoalHours}h weekly goal`,
         },
@@ -773,7 +781,7 @@ export default function Analytics({
             <div className="panel-header-row">
               <div className="panel-header-left-group">
                 <h3 className="panel-eyebrow">
-                  {isCycleView ? 'SESSIONS PER WEEK' : 'SESSIONS PER DAY'}
+                  {isCycleView ? 'Sessions per week' : 'Sessions per day'}
                 </h3>
                 {!isCycleView && onSelectWeek && (
                   <button
@@ -789,8 +797,8 @@ export default function Analytics({
                 )}
               </div>
               <div className="daily-goal-indicator">
-                <span>---</span>
-                <span>{isCycleView ? `weekly goal ${weeklyGoal}` : `daily goal ${dailyBudget}`}</span>
+                <span className="daily-goal-swatch" aria-hidden="true" />
+                <span>{isCycleView ? `Weekly goal ${weeklyGoal}` : `Daily goal ${dailyBudget}`}</span>
               </div>
             </div>
 
@@ -799,7 +807,7 @@ export default function Analytics({
               <div
                 className="sessions-chart-guideline"
                 style={{
-                  bottom: `calc(2rem + ${(isCycleView ? weeklyGoalLinePercent : goalLinePercent) * 0.01} * (100% - 2.5rem))`
+                  bottom: `calc(var(--chart-day-h) + ${(isCycleView ? weeklyGoalLinePercent : goalLinePercent) * 0.01} * (100% - var(--chart-val-h) - var(--chart-day-h)))`
                 }}
               >
                 <span className="guideline-label">{isCycleView ? weeklyGoal : dailyBudget}</span>
@@ -817,7 +825,7 @@ export default function Analytics({
                         className="sessions-bar-col weekly unstarted"
                         title={tooltipText}
                       >
-                        <span className="sessions-bar-val unstarted">—</span>
+                        <span className="sessions-bar-val unstarted">-</span>
                         <div className="sessions-bar-track unstarted-slot" />
                         <span className="sessions-bar-day unstarted">{w.label}</span>
                       </div>
@@ -881,9 +889,9 @@ export default function Analytics({
               </div>
             )}
 
-            {/* LAST 5 WEEKS Heatmap */}
-            <div style={{ marginTop: '0.5rem' }}>
-              <h4 className="panel-eyebrow" style={{ marginBottom: '0.85rem' }}>LAST 5 WEEKS</h4>
+            {/* Last 5 weeks Heatmap */}
+            <div className="heatmap-section">
+              <h4 className="panel-eyebrow">Last 5 weeks</h4>
               <div className="heatmap-matrix" role="img" aria-label="Last 5 weeks activity heatmap">
                 {heatmapData.map((cell, idx) => (
                   <div
@@ -911,7 +919,7 @@ export default function Analytics({
           {/* WHERE YOUR FOCUS WENT Card */}
           <div className="analytics-panel-card">
             <div className="panel-header-row">
-              <h3 className="panel-eyebrow">WHERE YOUR FOCUS WENT</h3>
+              <h3 className="panel-eyebrow">Where your focus went</h3>
             </div>
 
             <div className="focus-objectives-list">
@@ -954,10 +962,10 @@ export default function Analytics({
             )}
           </div>
 
-          {/* BEST TIME TO FOCUS Card */}
+          {/* Best time to focus Card */}
           <div className="analytics-panel-card">
             <div className="panel-header-row">
-              <h3 className="panel-eyebrow">BEST TIME TO FOCUS</h3>
+              <h3 className="panel-eyebrow">Best time to focus</h3>
             </div>
 
             <div className="best-time-readout-row">
@@ -972,9 +980,40 @@ export default function Analytics({
               ) : bestTimeStats.hasData ? (
                 <span className="best-time-none">No standout time yet</span>
               ) : (
-                <span className="best-time-window">--:-- – --:--</span>
+                <span className="best-time-window">--:--–--:--</span>
               )}
             </div>
+
+            {bestTimeStats.hasData && (
+              <div className="best-time-histogram" aria-label="Sessions by time of day">
+                <div className="best-time-bars">
+                  {focusBuckets.map(bucket => {
+                    const heightPct = bucket.started > 0
+                      ? Math.max(16, Math.round((bucket.started / maxFocusBucket) * 100))
+                      : 0;
+                    return (
+                      <div
+                        key={bucket.startH}
+                        className="best-time-bar-slot"
+                        title={`${bucket.rangeLabel}: ${bucket.started} ${bucket.started === 1 ? 'session' : 'sessions'}`}
+                      >
+                        <div
+                          className={`best-time-bar-fill${bucket.isBest ? ' peak' : ''}${bucket.started === 0 ? ' empty' : ''}`}
+                          style={{ height: bucket.started > 0 ? `${heightPct}%` : '2px' }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="best-time-axis" aria-hidden="true">
+                  <span>00</span>
+                  <span>06</span>
+                  <span>12</span>
+                  <span>18</span>
+                  <span>24</span>
+                </div>
+              </div>
+            )}
 
             <div className="best-time-insight">
               {bestTimeStats.insight}

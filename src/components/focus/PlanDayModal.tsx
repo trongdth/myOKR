@@ -258,14 +258,17 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
     });
   };
 
-  const renderSubLine = (task: ScoredTask) => {
+  const renderSubLine = (task: ScoredTask, includeBucket = false) => {
     const kr = task.keyResultId ? krMap.get(task.keyResultId) : undefined;
     const krLabel = kr ? kr.title : 'No key result';
     const due = task._score.dueSummary;
+    const bucket = task.bucket ?? 'backlog';
+    const bucketLabel = bucket === 'today' ? 'Today' : bucket === 'this_week' ? 'This week' : 'Backlog';
     return (
       <>
         <span className="planday-sub-kr" title={krLabel}>{krLabel}</span>
         <span className="planday-sub-meta">· {eisenhowerMeta(task).label}</span>
+        {includeBucket && <span className="planday-sub-meta">· {bucketLabel}</span>}
         {due && (
           <>
             <span className="planday-sub-meta">·</span>
@@ -333,7 +336,7 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
               type="button"
               className={`planday-rerank-btn${noChangeFlash ? ' is-unchanged' : ''}`}
               onClick={handleRerank}
-              title="Recompute the ranking — discards edits made in this modal"
+              title="Recompute the ranking (discards edits made in this modal)"
             >
               <RefreshCw size={12} />
               <span>{noChangeFlash ? 'No changes' : 'Re-rank'}</span>
@@ -375,35 +378,29 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
         <div className="planday-scroll">
           <div className={`planday-list${selectedId ? ' is-picking' : ''}`}>
             {inCapacity.map((task, idx) => {
-              const bucket = task.bucket ?? 'backlog';
               const isPinned = idx === 0;
               const isSelected = selectedId === task.id;
               return (
                 <div
                   key={task.id}
-                  className={`planday-card${isSelected ? ' is-picked' : ''}`}
+                  className={`planday-card${isSelected ? ' is-picked' : ''}${isPinned ? ' is-first' : ''}`}
                   style={{ '--planday-accent': eisenhowerMeta(task).color } as React.CSSProperties}
                   onClick={() => handleCardClick(task.id)}
                 >
-                  <span className="planday-idx">{idx + 1}</span>
+                  <span className={`planday-idx${isPinned ? ' is-pinned' : ''}`}>{idx + 1}</span>
                   <div className="planday-card-body">
                     <div className="planday-title-line">
                       <span className="planday-card-title" title={task.title}>
                         {task.title}
                       </span>
-                      <span className="planday-badges">
-                        {isPinned && (
-                          <span className="planday-badge is-pinned">
-                            <Star size={9} fill="currentColor" strokeWidth={0} />
-                            PINNED
-                          </span>
-                        )}
-                        {bucket === 'today' && <span className="planday-badge is-today">TODAY</span>}
-                        {bucket === 'this_week' && <span className="planday-badge is-week">THIS WEEK</span>}
-                        {bucket === 'backlog' && <span className="planday-badge is-backlog">FROM BACKLOG</span>}
-                      </span>
+                      {isPinned && (
+                        <span className="planday-up-first">
+                          <Star size={11} fill="currentColor" strokeWidth={0} />
+                          Up first
+                        </span>
+                      )}
                     </div>
-                    <span className="planday-card-sub">{renderSubLine(task)}</span>
+                    <span className="planday-card-sub">{renderSubLine(task, true)}</span>
                   </div>
                   <div className="planday-card-right">
                     <span className="planday-ratio">
@@ -432,7 +429,7 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
                     <button
                       type="button"
                       className={`planday-grip${isSelected ? ' is-active' : ''}`}
-                      title={isSelected ? 'Placing — click a row to drop above it (Esc cancels)' : 'Reorder — click to pick up'}
+                      title={isSelected ? 'Placing: click a row to drop above it (Esc cancels)' : 'Reorder: click to pick up'}
                       onClick={e => handleGripClick(e, task.id)}
                     >
                       <GripVertical size={14} />
@@ -448,7 +445,7 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
             <>
               <div className="planday-divider">
                 <span className="planday-divider-label">
-                  Capacity reached — {budget} pomodoro{budget === 1 ? '' : 's'}
+                  Capacity reached · {budget} pomodoro{budget === 1 ? '' : 's'}
                 </span>
               </div>
               <div className="planday-overflow">

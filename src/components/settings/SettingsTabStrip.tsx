@@ -17,7 +17,6 @@ export function SettingsHeader({ active, isConnected }: SettingsHeaderProps) {
   return (
     <div className="tasks-view-header settings-header">
       <div className="tasks-header-left">
-        <h2 className="plan-header-eyebrow tasks-title">SETTINGS</h2>
         <div className="plan-header-title-row">
           <h1 className="plan-header-title settings-header-title">{title}</h1>
           {active === 'sync' && isConnected && (
@@ -62,8 +61,8 @@ export default function SettingsTabStrip({
           onClick={() => onSelectTab('sync')}
         >
           <span>Cloud sync</span>
-          {isConnected && (
-            <span className="plan-tab-count settings-tab-connected">connected</span>
+          {isConnected && active !== 'sync' && (
+            <span className="settings-tab-dot" aria-label="Connected" title="Connected" />
           )}
         </button>
       </div>

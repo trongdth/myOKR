@@ -462,14 +462,13 @@ export default function TaskDetailModal({ task: taskProp, tasks, onUpdate, onClo
           {/* Panel Header */}
           <div className="detail-panel-header">
             <span className="detail-eyebrow">
-              <span className="eyebrow-label">TASK</span>
               {task.isCompleted && (
                 <span className="detail-completed-pill">
                   <Check size={12} strokeWidth={2.5} aria-hidden="true" />
                   <span>Completed</span>
                 </span>
               )}
-              <span className="eyebrow-hint">click any field to edit</span>
+              <span className="eyebrow-hint">Click any field to edit</span>
             </span>
             <div className="detail-title-block">
               {isEditingTitle ? (
@@ -543,7 +542,7 @@ export default function TaskDetailModal({ task: taskProp, tasks, onUpdate, onClo
               className="prop-group prop-priority"
               style={{ '--prop-accent': EISENHOWER_META[task.category || 'do'].color } as React.CSSProperties}
             >
-              <span className="prop-label">PRIORITY</span>
+              <span className="prop-label">Priority</span>
               <Select
                 options={PRIORITY_OPTIONS}
                 value={task.category || 'do'}
@@ -553,7 +552,7 @@ export default function TaskDetailModal({ task: taskProp, tasks, onUpdate, onClo
             </div>
 
             <div className="prop-group">
-              <span className="prop-label">BUCKET</span>
+              <span className="prop-label">Bucket</span>
               <Select
                 options={META_BUCKET_OPTIONS}
                 value={task.bucket || 'backlog'}
@@ -563,7 +562,7 @@ export default function TaskDetailModal({ task: taskProp, tasks, onUpdate, onClo
             </div>
 
             <div className="prop-group">
-              <span className="prop-label">DUE</span>
+              <span className="prop-label">Due</span>
               <div className="prop-due">
                 <DatePicker
                   className="prop-due-btn"
@@ -578,7 +577,7 @@ export default function TaskDetailModal({ task: taskProp, tasks, onUpdate, onClo
             </div>
 
             <div className="prop-group prop-kr">
-              <span className="prop-label">KEY RESULT</span>
+              <span className="prop-label">Key result</span>
               <Select
                 options={krOptions(keyResults, tasks)}
                 value={task.keyResultId || null}
@@ -596,7 +595,7 @@ export default function TaskDetailModal({ task: taskProp, tasks, onUpdate, onClo
               shared Adjust Total Pomodoros popover (same component as the
               Tasks rows). The bar mirrors the completed/estimated ratio. */}
           <div className="weekly-plan-block">
-            <span className="prop-label">POMODOROS</span>
+            <span className="prop-label">Pomodoros</span>
             <div className="weekly-plan-bar" role="progressbar"
               aria-valuenow={task.completedPomodoros} aria-valuemin={0}
               aria-valuemax={Math.max(task.completedPomodoros, task.estimatedPomodoros || 1)}>
@@ -623,7 +622,7 @@ export default function TaskDetailModal({ task: taskProp, tasks, onUpdate, onClo
           <div className="detail-body-section">
             <div className="notes-header">
               <div className="notes-header-left">
-                <span className="section-title">NOTES</span>
+                <span className="section-title">Notes</span>
                 {isEditingDesc && (
                   <span className="notes-format-hint">Markdown supported</span>
                 )}

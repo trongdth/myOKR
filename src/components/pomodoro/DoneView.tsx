@@ -21,20 +21,20 @@ interface Props {
   onOpenSearch?: () => void;
 }
 
-const WEEKDAYS = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 function dayGroupLabel(dateStr: string, todayStr: string, yesterdayStr: string): string {
   if (dateStr === todayStr) {
     const d = new Date(dateStr + 'T00:00:00');
-    return `TODAY · ${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()].toUpperCase()}`;
+    return `Today · ${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
   }
   if (dateStr === yesterdayStr) {
     const d = new Date(dateStr + 'T00:00:00');
-    return `YESTERDAY · ${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()].toUpperCase()}`;
+    return `Yesterday · ${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
   }
   const d = new Date(dateStr + 'T00:00:00');
-  return `${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()].toUpperCase()}`;
+  return `${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
 }
 
 export default function DoneView({ tasks, onReopenTasks, keyResults = [], objectives = [], cycles = [], activeCycle, onSelectTask, onOpenSearch }: Props) {
@@ -139,7 +139,7 @@ export default function DoneView({ tasks, onReopenTasks, keyResults = [], object
     return [...map.entries()].map(([dateStr, tList]) => {
       const totalPomos = tList.reduce((s, t) => s + (t.completedPomodoros || 0), 0);
       return {
-        label: dateStr === 'Earlier' ? 'EARLIER' : dayGroupLabel(dateStr, todayStr, yesterdayStr),
+        label: dateStr === 'Earlier' ? 'Earlier' : dayGroupLabel(dateStr, todayStr, yesterdayStr),
         tasks: tList,
         totalPomos,
       };
@@ -221,10 +221,10 @@ export default function DoneView({ tasks, onReopenTasks, keyResults = [], object
                 <thead>
                   <tr>
                     <th className="th-select" aria-label="Done" />
-                    <th className="done-th-task">TASK</th>
-                    <th className="done-th-kr">KEY RESULT</th>
-                    <th className="done-th-pomos">POMODOROS</th>
-                    <th className="done-th-finished">FINISHED</th>
+                    <th className="done-th-task">Task</th>
+                    <th className="done-th-kr">Key result</th>
+                    <th className="done-th-pomos">Pomodoros</th>
+                    <th className="done-th-finished">Finished</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -232,7 +232,7 @@ export default function DoneView({ tasks, onReopenTasks, keyResults = [], object
                     const linkedKr = keyResults.find(k => k.id === task.keyResultId);
                     const finishedTime = task.completedAt
                       ? new Date(task.completedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                      : '—';
+                      : '-';
 
                     return (
                       <tr

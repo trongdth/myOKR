@@ -21,7 +21,7 @@ export default function RollupCard({ pct, objectiveCount, krCount, marker }: Rol
 
   return (
     <section className="obj-card-panel obj-rollup" aria-label="Cycle roll-up">
-      <h3 className="obj-panel-eyebrow">CYCLE ROLL-UP</h3>
+      <h3 className="obj-panel-eyebrow">Cycle roll-up</h3>
       <div className="obj-rollup-number-row">
         <span className="obj-rollup-number">{pct}<small>%</small></span>
         <span className="obj-rollup-caption">

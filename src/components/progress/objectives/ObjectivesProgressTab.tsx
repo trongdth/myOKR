@@ -215,8 +215,8 @@ export default function ObjectivesProgressTab({ cycle, tasks, history, focusDura
     ? computeWhyRows(seriesEntity, cycle, span, ctx, todayISO, closed)
     : null;
   const whyLabel = selStatus === 'behind_pace' || selStatus === 'at_risk'
-    ? 'WHY IT IS BEHIND'
-    : 'PACE CHECK';
+    ? 'Why it is behind'
+    : 'Pace check';
   const unlinkedNote = span ? countUnlinkedSessionsLastWeek(span, ctx, todayISO) : null;
 
   // Trajectory heading copy.
@@ -265,7 +265,7 @@ export default function ObjectivesProgressTab({ cycle, tasks, history, focusDura
         <EmptyState
           icon={<Target size={28} />}
           title="No objectives in this cycle"
-          message="Objectives and their key results are managed in the Plan group — create them there and they show up here with pace markers."
+          message="Objectives and their key results are managed in the Plan group. Create them there to track them here with pace markers."
           actions={[{ label: 'Open Objectives', onClick: () => navigateToSection('objectives'), primary: true }]}
         />
       </div>

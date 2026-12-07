@@ -149,8 +149,8 @@ export default function SessionView({
       {/* Row 1 — Mode selector (pill container) */}
       <div className="session-tabs">
         <button className={`session-tab${sessionType === 'focus' ? ' active' : ''}`} onClick={() => switchSession('focus')}>Focus</button>
-        <button className={`session-tab${sessionType === 'shortBreak' ? ' active break-tab' : ''}`} onClick={() => switchSession('shortBreak')}>Short Break</button>
-        <button className={`session-tab${sessionType === 'longBreak' ? ' active break-tab' : ''}`} onClick={() => switchSession('longBreak')}>Long Break</button>
+        <button className={`session-tab${sessionType === 'shortBreak' ? ' active break-tab' : ''}`} onClick={() => switchSession('shortBreak')}>Short break</button>
+        <button className={`session-tab${sessionType === 'longBreak' ? ' active break-tab' : ''}`} onClick={() => switchSession('longBreak')}>Long break</button>
       </div>
 
       {/* Row 2 — Timer ring (digits centered, session-of label below).
@@ -169,7 +169,7 @@ export default function SessionView({
         <div className="timer-display">
           <div className="timer-digits">{String(minutes).padStart(2, '0')}:{String(seconds).padStart(2, '0')}</div>
           {showSessionOf && activeTask && (
-            <div className="timer-session-of">SESSION {activeTask.completedPomodoros} OF {activeTask.estimatedPomodoros}</div>
+            <div className="timer-session-of">Session {activeTask.completedPomodoros} of {activeTask.estimatedPomodoros}</div>
           )}
         </div>
       </div>
@@ -369,7 +369,7 @@ function ActiveTaskCard({
             {activeTask.title}
           </strong>
         ) : (
-          <span className="active-task-card-empty">No task — pick one</span>
+          <span className="active-task-card-empty">No task selected</span>
         )}
         {activeTask && (
           <span className="active-task-card-subtitle">{subtitle}</span>
@@ -415,7 +415,7 @@ function SessionStats() {
   return (
     <div className="session-stats" aria-label="Today's completed focus sessions">
       <span className="session-stats-count">{count}</span>
-      <span className="session-stats-label">sessions today</span>
+      <span className="session-stats-label">Sessions today</span>
     </div>
   );
 }
@@ -454,7 +454,7 @@ function QueueWidget({
   }
   return (
     <div className="queue-widget" aria-label={`Up next: ${nextTask.title}`}>
-      <span className="queue-eyebrow">Up next in queue</span>
+      <span className="queue-eyebrow">Up next</span>
       <span className="queue-title">{nextTask.title}</span>
     </div>
   );

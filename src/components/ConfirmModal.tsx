@@ -53,7 +53,7 @@ export default function ConfirmModal({
         <div className="prioritize-header" style={{ marginBottom: '1em' }}>
           <h3 className="prioritize-title">{title}</h3>
         </div>
-        <div style={{ color: 'var(--text-secondary)', fontSize: '0.95rem', lineHeight: '1.5', margin: '0 0 1.5em' }}>
+        <div style={{ color: 'var(--text-secondary)', fontSize: 'var(--text-body)', lineHeight: '1.55', margin: '0 0 1.5rem' }}>
           {message}
         </div>
         <div className="prioritize-actions" style={{ gap: '0.75em' }}>

@@ -1,76 +1,110 @@
 /*
-  myOKR — Global Styles
-  Dark Techy Theme with Cyan/Purple accents
+  myOKR — Global Design Tokens & Base Styles (Obsidian Studio v2)
+  Unified architectural dark surface ramp, 4-step body typography scale,
+  semantic color discipline (meaning only, never decoration), and calibrated motion.
 */
 
-@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap");
 
 :root {
   color-scheme: dark;
-  /* Dark colors */
-  --bg-primary: #0a0a0f;
-  --bg-secondary: #12121a;
-  --bg-tertiary: #1a1a25;
-  --bg-card: #15151f;
 
-  /* Text colors */
-  --text-primary: #e4e4e7;
-  --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
+  /* Unified cool-obsidian surface ramp */
+  --bg-primary: #0b0e14;    /* app canvas */
+  --bg-secondary: #0f131b;  /* sidebar, recessed wells, column tracks */
+  --bg-card: #141923;       /* primary workspace surfaces & floating sheets */
+  --bg-tertiary: #1a2130;   /* interactive controls, inputs, subtle fills */
+  --bg-hover: #212a3b;      /* interactive hover surface */
 
-  /* Typography — the only two font families, loaded by the @import at the top
-     of this file. --font-mono is for numbers / code / mono labels; everything
-     else inherits --font-sans via `body`. Reference these tokens instead of
-     hardcoding a family stack (see docs/design-system.md). */
+  /* Neutral text ramp — WCAG AA verified (>= 4.5:1 on #0B0E14 and #141923) */
+  --text-primary: #edf1f7;
+  --text-secondary: #9ca6b8;
+  --text-muted: #7c879b;
+  --text-tertiary: #667185; /* disabled, future, and quiet structural chrome */
+
+  /* Hairline structural borders */
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-color: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-glow: rgba(34, 211, 238, 0.24);
+
+  /* Typography — 2 families only (see docs/design-system.md).
+     --font-sans carries UI prose and tabular metrics; --font-mono is reserved
+     for timer digits, code, shortcuts, and dense numeric tabular readouts. */
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", monospace;
 
-  /* Semantic color roles — the canonical tokens (see docs/design-system.md).
-     Color carries meaning, never decoration. One hue may serve more than one
-     role when the meaning aligns (cyan = primary action = focus). */
-  --color-primary: #22d3ee;   /* THE single primary action per screen */
-  --color-on-primary: #04222a; /* text/icon color on primary-action surfaces */
-  --color-focus: var(--color-primary); /* focus-session / timer semantics */
-  --color-focus-border: #1a4b54; /* subtle teal border for session-widget surfaces */
-  --color-objective: #a855f7; /* OKR Objectives (violet) */
-  --color-streak: #f59e0b;    /* streaks — amber means streak, nothing else */
-  --color-risk: #f43f5e;      /* at-risk / warning (rose) */
-  --color-danger: #e87975;    /* destructive action fill (delete confirms) */
+  /* Exempt display & brand tokens */
+  --text-page-title: 1.625rem; /* 26px — page H1 */
+  --text-brand: 1.125rem;      /* 18px — sidebar wordmark */
+  --text-kpi: 1.75rem;         /* 28px — primary single-figure KPI readouts */
 
-  /* Legacy aliases — kept so existing var(--accent-*) call-sites adopt the new
-     semantic values automatically. Migrate them to --color-* over time. */
+  /* Locked 4-step body typography scale (zero <13px text above the fold) */
+  --text-heading: 1.0625rem;   /* Step 1: 17px — panel, card, and modal headings */
+  --text-body: 0.875rem;       /* Step 2: 14px — body prose, lists, tabs, controls */
+  --text-sm: 0.8125rem;        /* Step 3: 13px — secondary metadata, table headers */
+  --text-xs: 0.75rem;          /* Step 4: 12px — dense chart axes & footer timestamps only */
+
+  /* Semantic color roles — color carries meaning, never decoration. */
+  --color-primary: #22d3ee;     /* single primary action per screen */
+  --color-on-primary: #04222a;  /* dark ink on primary-action surfaces */
+  --color-focus: var(--color-primary);
+  --color-focus-soft: color-mix(in srgb, var(--color-primary) 12%, transparent);
+  --color-focus-border: color-mix(in srgb, var(--color-primary) 28%, transparent);
+  --color-objective: #a855f7;   /* OKR Objectives */
+  --color-streak: #f59e0b;      /* streaks only (+ weak-day streak insight carve-out) */
+  --color-streak-soft: color-mix(in srgb, var(--color-streak) 12%, transparent);
+  --color-pace-behind: #f5a524; /* R3 Objectives pace degradation amber */
+  --color-success: #10b981;     /* emerald on-pace / complete */
+  --color-success-soft: color-mix(in srgb, var(--color-success) 12%, transparent);
+  --color-risk: #f43f5e;        /* at-risk / warning */
+  --color-danger: #e87975;      /* destructive confirmation fill */
+  --color-danger-soft: color-mix(in srgb, var(--color-danger) 12%, transparent);
+
+  /* Legacy aliases routed to canonical semantic tokens */
   --accent-cyan: var(--color-primary);
   --accent-purple: var(--color-objective);
   --accent-gradient: linear-gradient(
     135deg,
     var(--color-primary) 0%,
     var(--color-objective) 100%
-  ); /* logo-only — see ADR-0010 / docs/design-system.md */
+  ); /* logo-only */
 
-  /* Glow effects */
-  --glow-cyan: 0 0 20px rgba(34, 211, 238, 0.3);
-  --glow-purple: 0 0 20px rgba(168, 85, 247, 0.3);
+  /* OKR Confidence & semantic status tokens */
+  --okr-on-track: #22c55e;
+  --okr-at-risk: var(--color-risk);
+  --okr-off-track: #ef4444;
+  --okr-not-set: var(--text-muted);
 
-  /* Borders */
-  --border-color: #27272a;
-  --border-glow: rgba(34, 211, 238, 0.2);
+  /* Additional derived accents */
+  --accent-emerald: #10b981;
+  --accent-orange: #f97316; /* habit derived accent #3 */
 
-  /* Transitions */
-  --transition-fast: 150ms ease;
-  --transition-normal: 300ms ease;
-  --transition-all-fast: color var(--transition-fast), background-color var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast), opacity var(--transition-fast), transform var(--transition-fast);
+  /* Menu component (Select) — unified with obsidian ramp */
+  --menu-bg-rest: var(--bg-tertiary);
+  --menu-bg-hover: var(--bg-hover);
+  --menu-bg-open: var(--bg-primary);
+  --menu-chevron-rest: var(--text-muted);
+  --menu-chevron-hover: var(--text-primary);
+  --menu-placeholder: var(--text-muted);
+  --menu-hint: var(--text-tertiary);
+  --menu-row-height: 34px;
 
-  /* Shadows */
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5);
-  --shadow-md: 0 4px 6px rgba(0, 0, 0, 0.5);
-  --shadow-lg: 0 10px 15px rgba(0, 0, 0, 0.5);
-  --shadow-card: 0 4px 20px rgba(0, 0, 0, 0.4);
-  /* Floating modal dialogs (TaskDetail, Command-K, Task Switcher). The rgba
-     black here is a shadow tint, not a color role — color tokens still govern
-     all meaningful color (design-system.md). */
-  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.5);
+  /* Calibrated motion */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-fast: 150ms;
+  --duration-normal: 220ms;
+  --transition-fast: 150ms var(--ease-out);
+  --transition-normal: 220ms var(--ease-out);
 
-  /* Spacing scale (see docs/design-system.md) */
+  /* Crisp depth shadows (no neon halo) */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 6px 16px rgba(0, 0, 0, 0.38);
+  --shadow-lg: 0 14px 32px rgba(0, 0, 0, 0.45);
+  --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.28);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.58);
+
+  /* Spacing scale */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -79,34 +113,39 @@
   --space-6: 24px;
   --space-8: 32px;
 
-  /* OKR Confidence status colors (enum is domain vocab in CONTEXT.md; colors
-     are presentation — see docs/design-system.md). Amber is reserved for
-     streaks, so at-risk is rose. */
-  --okr-on-track: #22c55e;
-  --okr-at-risk: var(--color-risk);
-  --okr-off-track: #ef4444;
-  --okr-not-set: #6b7280;
+  /* Radius scale */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
 
-  /* Additional accents */
-  --accent-emerald: #10b981;
-  --accent-orange: #f97316; /* habit derived-accent palette (tracker); see design-system.md */
-
-  /* Menu component (Select) — .scratch/custom-select/spec.md. The only place
-     these raw hex values live; screen CSS references the tokens. */
-  --menu-bg-rest: #12161d;
-  --menu-bg-hover: #171d26;
-  --menu-bg-open: #0a0d12;
-  --menu-chevron-rest: #727c8c;
-  --menu-chevron-hover: #b7bfcc;
-  --menu-placeholder: #8a93a3;
-  --menu-hint: #5a6474;
-  --menu-row-height: 34px;
+  /* Unified desktop workspace shell metrics (identical across all 5 nav groups) */
+  --shell-max-width: 1200px;
+  --shell-pad-top: 24px;
+  --shell-pad-x: 32px;
+  --shell-pad-bottom: 32px;
+  --shell-gap: 20px;
 }
 
-/* Shared panel/popover entrance — single source (custom-select ticket 06);
-   feature stylesheets reference slideDown, they no longer define it. */
+@media (max-width: 1100px) {
+  :root {
+    --shell-pad-top: 20px;
+    --shell-pad-x: 24px;
+    --shell-pad-bottom: 28px;
+  }
+}
+
+@media (max-width: 900px) {
+  :root {
+    --shell-pad-top: 16px;
+    --shell-pad-x: 16px;
+    --shell-pad-bottom: 24px;
+  }
+}
+
+/* Shared panel/popover entrance */
 @keyframes slideDown {
-  from { opacity: 0; transform: translateY(-8px); }
+  from { opacity: 0; transform: translateY(-6px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
@@ -123,115 +162,119 @@ html {
 
 body {
   font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   margin: 0;
   padding: 0;
   background: var(--bg-primary);
   color: var(--text-primary);
-  font-size: 16px;
-  line-height: 1.6;
+  font-size: var(--text-body);
+  line-height: 1.55;
   min-height: 100vh;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow-y: auto;
 }
 
-/* Subtle gradient background */
-body::before {
-  content: "";
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  background:
-    radial-gradient(
-      ellipse at 20% 0%,
-      rgba(6, 182, 212, 0.06) 0%,
-      transparent 50%
-    ),
-    radial-gradient(
-      ellipse at 80% 100%,
-      rgba(168, 85, 247, 0.06) 0%,
-      transparent 50%
-    );
-  pointer-events: none;
-  z-index: -1;
-}
-
 /* Form elements */
 textarea,
 input {
-  font-size: 14px;
+  font-size: var(--text-body);
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   border-radius: 8px;
   color: var(--text-primary);
-  padding: 0.65em 0.85em;
+  padding: 0.55rem 0.8rem;
   transition:
     border-color var(--transition-fast),
-    box-shadow var(--transition-fast);
+    box-shadow var(--transition-fast),
+    background-color var(--transition-fast);
   font-family: inherit;
 }
 
 textarea:focus,
 input:focus {
   outline: none;
-  border-color: var(--accent-cyan);
-  box-shadow: var(--glow-cyan);
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--border-glow);
 }
 
-/* Buttons */
+/* Primary action button — single solid cyan CTA per screen */
 .btn {
   display: inline-flex;
   align-items: center;
-  gap: 0.5em;
-  padding: 0.75em 1.5em;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.55rem 1.15rem;
   background: var(--color-primary);
-  color: var(--bg-primary);
+  color: var(--color-on-primary);
   font-weight: 600;
   border: none;
   border-radius: 8px;
   cursor: pointer;
   font-family: inherit;
-  font-size: 0.95rem;
+  font-size: var(--text-body);
+  line-height: 1.25;
   transition:
+    background-color var(--transition-fast),
     transform var(--transition-fast),
-    box-shadow var(--transition-fast);
+    opacity var(--transition-fast);
 }
 
-.btn:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--glow-cyan);
-  color: var(--bg-primary);
+.btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-primary) 90%, white);
+  transform: translateY(-1px);
+  color: var(--color-on-primary);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
 }
 
 .btn-ghost {
   display: inline-flex;
   align-items: center;
-  gap: 0.3em;
-  padding: 0.4em 0.8em;
-  background: var(--bg-tertiary);
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.85rem;
+  background: transparent;
   border: 1px solid var(--border-color);
-  border-radius: 6px;
+  border-radius: 8px;
   color: var(--text-secondary);
   cursor: pointer;
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
+  font-weight: 500;
   font-family: inherit;
-  transition: background var(--transition-fast), border-color var(--transition-fast);
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
 }
 
-.btn-ghost:hover {
-  background: var(--bg-secondary);
-  border-color: var(--accent-cyan);
+.btn-ghost:hover:not(:disabled) {
+  background: var(--bg-tertiary);
+  border-color: var(--border-strong);
   color: var(--text-primary);
 }
 
-/* ===== Inline-icon + status-dot utilities (avoid repeated inline styles) ===== */
+.btn-ghost:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+/* Inline-icon + status-dot utilities */
 .icon-inline {
   vertical-align: text-bottom;
 }
 
-/* Colored status dot — set the hue via inline `background`. */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
 .confidence-dot {
   width: 8px;
   height: 8px;
@@ -254,19 +297,19 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 a {
-  color: var(--accent-cyan);
+  color: var(--color-primary);
   text-decoration: none;
 }
 
 p {
-  margin-bottom: 1em;
+  margin-bottom: 0.85rem;
   color: var(--text-secondary);
 }
 
 /* Selection */
 ::selection {
-  background: var(--accent-cyan);
-  color: var(--bg-primary);
+  background: color-mix(in srgb, var(--color-primary) 30%, transparent);
+  color: var(--text-primary);
 }
 
 /* Scrollbar */
@@ -276,20 +319,35 @@ p {
 }
 
 ::-webkit-scrollbar-track {
-  background: var(--bg-secondary);
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--bg-tertiary);
-  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--accent-cyan);
+  background: rgba(255, 255, 255, 0.24);
 }
 
 /* Desktop app root container */
 #root {
   max-width: 100%;
   padding: 0;
+}
+
+/* Global reduced-motion guard */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

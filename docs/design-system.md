@@ -3,7 +3,71 @@
 The canonical reference for the desktop UI's tokens, layout, icons, and empty-state
 pattern. This is the presentation counterpart to `CONTEXT.md` (which is the pure
 domain glossary): color roles, spacing, and grid live **here**, not in
-`CONTEXT.md`. Decided in the item-1a grilling session; see
+`CONTEXT.md`.
+
+## Obsidian Studio (v2 Desktop Design System — Current Authority)
+
+The v2 **Obsidian Studio** overhaul supersedes earlier per-screen hex overrides
+(including the R3 `--obj-*` literal palette, legacy `--ct-*` strip overrides,
+uppercase pre-heading eyebrows, and frozen-sidebar rules below). Every desktop
+screen now draws from one cohesive cool-obsidian token system in
+`src/styles/global.css`.
+
+### Surface & Border Ramp (`:root` in `src/styles/global.css`)
+
+| Token | Value | Role |
+|---|---|---|
+| `--bg-primary` | `#0b0e14` | App canvas & deepest background |
+| `--bg-secondary` | `#0f131b` | Sidebar rail, nested inputs, code blocks |
+| `--bg-card` | `#141923` | Primary cards, panels, modals |
+| `--bg-tertiary` | `#1a2130` | Inset surfaces, empty tracks, secondary buttons, Select triggers |
+| `--bg-hover` | `#212a3b` | Hover / elevated interactive surfaces |
+| `--border-subtle` | `rgba(255, 255, 255, 0.06)` | Hairline dividers & default resting card borders |
+| `--border-color` | `rgba(255, 255, 255, 0.09)` | Controls, inputs, buttons |
+| `--border-strong` | `rgba(255, 255, 255, 0.16)` | Active/hover borders |
+
+### Text Hierarchy
+
+| Token | Value | Role |
+|---|---|---|
+| `--text-primary` | `#edf1f7` | Headings, primary copy, active tab/nav |
+| `--text-secondary` | `#9ca6b8` | Secondary prose, descriptions, inactive interactive labels |
+| `--text-muted` | `#7c879b` | Metadata, helper copy, table headers |
+| `--text-tertiary` | `#667185` | Subdued counters, chart axis ticks, unstarted slots |
+
+### Semantic Accent Roles
+
+| Token | Value | Role |
+|---|---|---|
+| `--color-primary` / `--color-focus` | `#22d3ee` | Single primary CTA per screen & focus-session semantics |
+| `--color-objective` | `#a855f7` | OKR Objectives |
+| `--color-streak` | `#f59e0b` | Streaks only (carve-out: Habits weak-day streak insight); R3 Objectives pace-behind uses `--color-pace-behind` (`#f5a524`) |
+| `--color-success` / `--okr-on-track` | `#10b981` / `#22c55e` | Emerald success/reviewed states (`#10b981`) & OKR on-track green (`#22c55e`) |
+| `--color-risk` / `--okr-at-risk` | `#f43f5e` | At-risk / warning states |
+| `--color-danger` | `#e87975` | Destructive confirmation fill (`--okr-off-track` is `#ef4444`) |
+| `--accent-gradient` | `linear-gradient(135deg, #22d3ee 0%, #a855f7 100%)` | **Logo wordmark & mark only** — never on buttons, bars, or headings |
+
+### Typography Scale & Rules
+
+- **Families:** `--font-sans` (`Inter`) + `--font-mono` (`JetBrains Mono`), with `font-variant-numeric: tabular-nums` set on `body`.
+- **4-step body scale:** `--text-heading: 17px`, `--text-body: 14px`, `--text-sm: 13px`, `--text-xs: 12px` (dense axes/timestamps/badges only).
+- **Exempt display sizes:** `--text-page-title: 26px` (`h1`), `--text-brand: 18px`, `--text-kpi: 28px` (KPI numerals & timer readout).
+- **Zero pre-heading eyebrows:** No `FOCUS`, `PLAN`, `PROGRESS`, `SETTINGS`, `HELP & TOUR`, or `TASK` uppercase kickers above page/modal titles.
+- **Sentence case everywhere:** No `ALL CAPS` micro-headers (`text-transform: uppercase` banned in desktop stylesheets).
+- **Zero prose em-dashes (`—`):** Use commas, periods, colons, or semicolons in UI copy (en-dashes `–` remain standard for numeric/time ranges like `08:00–10:00`).
+
+### Unified Shell Metrics & Interaction Standards
+
+- **Shell parity:** All 5 top-level groups (`Focus`, `Plan`, `Progress`, `Settings`, `Help & tour`) share `--shell-max-width: 1200px`, `--shell-pad-top: 24px`, `--shell-pad-x: 32px`, `--shell-pad-bottom: 32px`, and `--shell-gap: 20px`. Switching tabs within or across groups causes zero layout jump.
+- **Flat architectural surfaces:** No ambient glow blobs (`body::before` removed), no neon box-shadows, no nested card-in-card cages (use hairline-divided rows inside a single card).
+- **Motion discipline:** Zero `transition: all` across `src/`; explicit property transitions with `--ease-out: cubic-bezier(0.22, 1, 0.36, 1)`, zero infinite idle bobbing/pulsing loops, and global `@media (prefers-reduced-motion: reduce)` protection.
+- **Sidebar:** `220px` obsidian rail (`60px` icon rail at `<= 1280px`, drawer `< 900px`), zero raw hexes, `2px` cyan active indicator, crisp hover flyout.
+
+---
+
+## Historical v1 Redesign Reference (Superseded Where Conflicting Above)
+
+Decided in the item-1a grilling session; see
 [ADR-0010](./adr/0010-desktop-ui-design-system.md).
 
 Source of the redesign: `~/Downloads/myOKR Redesign - Standalone.html`

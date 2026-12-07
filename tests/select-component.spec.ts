@@ -26,10 +26,10 @@ test.describe('Select component (fixture page)', () => {
     const trigger = page.locator('[data-fx="habit"] .sel-trigger');
     await expect(trigger).toHaveCSS('height', '32px');
     await expect(trigger).toHaveCSS('border-radius', '8px');
-    await expect(trigger).toHaveCSS('background-color', hexToRgb('#12161d'));
-    // Empty value → imperative placeholder in --menu-placeholder (#8a93a3)
+    await expect(trigger).toHaveCSS('background-color', hexToRgb('#1a2130'));
+    // Empty value → imperative placeholder in --menu-placeholder (#7c879b)
     await expect(trigger.locator('.sel-text')).toHaveText('Link a habit');
-    await expect(trigger.locator('.sel-text')).toHaveCSS('color', hexToRgb('#8a93a3'));
+    await expect(trigger.locator('.sel-text')).toHaveCSS('color', hexToRgb('#7c879b'));
     await expect(trigger.locator('.sel-chevron')).toBeVisible();
     await expect(trigger).toHaveAttribute('aria-haspopup', 'listbox');
     await expect(trigger).toHaveAttribute('aria-expanded', 'false');
@@ -38,13 +38,13 @@ test.describe('Select component (fixture page)', () => {
   test('hover lifts fill and chevron colour', async ({ page }) => {
     const trigger = page.locator('[data-fx="buckets"] .sel-trigger');
     await trigger.hover();
-    await expect(trigger).toHaveCSS('background-color', hexToRgb('#171d26'));
-    await expect(trigger.locator('.sel-chevron')).toHaveCSS('color', hexToRgb('#b7bfcc'));
+    await expect(trigger).toHaveCSS('background-color', hexToRgb('#212a3b'));
+    await expect(trigger.locator('.sel-chevron')).toHaveCSS('color', hexToRgb('#edf1f7'));
   });
 
   test('open state: sunk fill, cyan border, flipped chevron, held while open', async ({ page }) => {
     const { trigger, panel } = await openPanel(page, 'buckets');
-    await expect(trigger).toHaveCSS('background-color', hexToRgb('#0a0d12'));
+    await expect(trigger).toHaveCSS('background-color', hexToRgb('#0b0e14'));
     await expect(trigger).toHaveCSS('border-color', hexToRgb('#22d3ee'));
     await expect(trigger).toHaveAttribute('aria-expanded', 'true');
     await expect(trigger.locator('.sel-chevron')).toHaveCSS('transform', 'matrix(-1, 0, 0, -1, 0, 0)');

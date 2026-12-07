@@ -16,7 +16,7 @@ import { loadHabits, type Habit } from '../lib/habit-storage';
 import CycleSelector from './okr/CycleSelector';
 import ObjectiveCard from './okr/ObjectiveCard';
 import NewObjectiveForm, { type NewObjectiveDraft } from './okr/NewObjectiveForm';
-import PlanTabStrip, { cycleWeekLabel, cycleTitleLabel, PlanHeader } from './pomodoro/PlanTabStrip';
+import PlanTabStrip, { cycleWeekLabel, PlanHeader } from './pomodoro/PlanTabStrip';
 import CommandKModal from './pomodoro/CommandKModal';
 import TaskDetailModal from './pomodoro/TaskDetailModal';
 import ConfirmModal from './ConfirmModal';
@@ -314,7 +314,7 @@ export default function OKRApp() {
       {/* Header (P7 revamp): PLAN · "{Mon} cycle" + inline cycle selector; right: cycle progress + New objective */}
       <PlanHeader
         activeCycle={activeCycle}
-        title={activeCycle ? cycleTitleLabel(activeCycle) : undefined}
+        title="Objectives"
         afterTitle={
           <CycleSelector
             cycles={cycles}

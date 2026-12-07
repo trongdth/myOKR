@@ -96,8 +96,8 @@ test.describe('Progress / Analytics Screen Revamp', () => {
     const shell = page.locator('.progress-shell');
     await expect(shell).toBeVisible();
 
-    // Eyebrow and Title
-    await expect(shell.locator('.tasks-title')).toHaveText('PROGRESS');
+    // Title leads cleanly without a legacy PROGRESS eyebrow
+    await expect(shell.locator('.tasks-title')).toHaveCount(0);
     await expect(shell.locator('.plan-header-title')).toContainText('May cycle');
 
     // Tabs
@@ -215,7 +215,7 @@ test.describe('Progress / Analytics Screen Revamp', () => {
     const card1 = cards.nth(0);
     await expect(card1.locator('.metric-card-label')).toHaveText('Sessions this cycle');
     await expect(card1.locator('.stat-value')).toHaveText('5');
-    await expect(card1.locator('.metric-badge')).toHaveText('— vs last cycle');
+    await expect(card1.locator('.metric-badge')).toHaveText('- vs last cycle');
     await expect(card1.locator('.metric-sparkline')).toHaveAttribute('aria-label', 'Cycle weeks sparkline');
 
     // Card 2: Focus time this cycle
@@ -223,7 +223,7 @@ test.describe('Progress / Analytics Screen Revamp', () => {
     await expect(card2.locator('.metric-card-label')).toHaveText('Focus time this cycle');
     await expect(card2.locator('.stat-value').first()).toHaveText('2');
     await expect(card2.locator('.metric-unit').first()).toHaveText('h');
-    await expect(card2.locator('.metric-badge')).toHaveText('— vs last cycle');
+    await expect(card2.locator('.metric-badge')).toHaveText('- vs last cycle');
     await expect(card2.locator('.metric-progress-track')).toBeVisible();
     await expect(card2.locator('.metric-subtext')).toContainText('cycle goal');
 
@@ -263,11 +263,11 @@ test.describe('Progress / Analytics Screen Revamp', () => {
   test('renders SESSIONS PER WEEK in cycle overview and SESSIONS PER DAY when week filtered', async ({ page }) => {
     await openAnalytics(page);
 
-    // Whole Cycle View: SESSIONS PER WEEK
-    const chartCard = page.locator('.analytics-panel-card:has-text("SESSIONS PER WEEK")');
+    // Whole Cycle View: Sessions per week
+    const chartCard = page.locator('.analytics-panel-card:has-text("Sessions per week")');
     await expect(chartCard).toBeVisible();
-    await expect(chartCard.locator('h3.panel-eyebrow')).toHaveText('SESSIONS PER WEEK');
-    await expect(chartCard.locator('.daily-goal-indicator')).toContainText('weekly goal');
+    await expect(chartCard.locator('h3.panel-eyebrow')).toHaveText('Sessions per week');
+    await expect(chartCard.locator('.daily-goal-indicator')).toContainText('Weekly goal');
     await expect(chartCard.locator('.sessions-chart-guideline')).toBeVisible();
 
     const weeklyBarCols = chartCard.locator('.sessions-bar-col.weekly');
@@ -287,11 +287,11 @@ test.describe('Progress / Analytics Screen Revamp', () => {
     await page.locator('.sel-panel .sel-row').nth(1).click();
     await page.waitForTimeout(300);
 
-    // Now renders SESSIONS PER DAY
-    const dayChartCard = page.locator('.analytics-panel-card:has-text("SESSIONS PER DAY")');
+    // Now renders Sessions per day
+    const dayChartCard = page.locator('.analytics-panel-card:has-text("Sessions per day")');
     await expect(dayChartCard).toBeVisible();
-    await expect(dayChartCard.locator('h3.panel-eyebrow')).toHaveText('SESSIONS PER DAY');
-    await expect(dayChartCard.locator('.daily-goal-indicator')).toContainText('daily goal');
+    await expect(dayChartCard.locator('h3.panel-eyebrow')).toHaveText('Sessions per day');
+    await expect(dayChartCard.locator('.daily-goal-indicator')).toContainText('Daily goal');
     await expect(dayChartCard.locator('.sessions-bar-col')).toHaveCount(7);
   });
 
@@ -322,7 +322,7 @@ test.describe('Progress / Analytics Screen Revamp', () => {
     await page.waitForLoadState('networkidle');
     await openAnalytics(page);
 
-    const chartCard = page.locator('.analytics-panel-card:has-text("SESSIONS PER WEEK")');
+    const chartCard = page.locator('.analytics-panel-card:has-text("Sessions per week")');
     await expect(chartCard).toBeVisible();
 
     // Verify dynamic caption
@@ -333,7 +333,7 @@ test.describe('Progress / Analytics Screen Revamp', () => {
     // Verify dashed slots if any unstarted weeks exist
     const unstarted = chartCard.locator('.sessions-bar-col.unstarted');
     if (await unstarted.count() > 0) {
-      await expect(unstarted.first().locator('.sessions-bar-val')).toHaveText('—');
+      await expect(unstarted.first().locator('.sessions-bar-val')).toHaveText('-');
       await expect(unstarted.first().locator('.unstarted-slot')).toBeVisible();
     }
   });
@@ -341,7 +341,7 @@ test.describe('Progress / Analytics Screen Revamp', () => {
   test('renders WHERE YOUR FOCUS WENT breakdown and dormant objective warning', async ({ page }) => {
     await openAnalytics(page);
 
-    const focusCard = page.locator('.analytics-panel-card:has-text("WHERE YOUR FOCUS WENT")');
+    const focusCard = page.locator('.analytics-panel-card:has-text("Where your focus went")');
     await expect(focusCard).toBeVisible();
 
     // Check objectives listed
@@ -403,7 +403,7 @@ test.describe('Progress / Analytics Screen Revamp', () => {
     await page.waitForLoadState('networkidle');
     await openAnalytics(page);
 
-    const focusCard = page.locator('.analytics-panel-card:has-text("WHERE YOUR FOCUS WENT")');
+    const focusCard = page.locator('.analytics-panel-card:has-text("Where your focus went")');
     await expect(focusCard).toBeVisible();
 
     // The early week objective should have 4 sessions counted in whole-cycle view
@@ -415,7 +415,7 @@ test.describe('Progress / Analytics Screen Revamp', () => {
   test('renders BEST TIME TO FOCUS card', async ({ page }) => {
     await openAnalytics(page);
 
-    const bestTimeCard = page.locator('.analytics-panel-card:has-text("BEST TIME TO FOCUS")');
+    const bestTimeCard = page.locator('.analytics-panel-card:has-text("Best time to focus")');
     await expect(bestTimeCard).toBeVisible();
     // Either a winning window (with its sample-size chip) or the honest
     // no-standout readout — which one depends on the runner's timezone,
@@ -464,7 +464,7 @@ test.describe('Progress / Analytics Screen Revamp', () => {
   test('drills down into day view on week click with back-navigation', async ({ page }) => {
     await openAnalytics(page);
 
-    const chartCard = page.locator('.analytics-panel-card:has-text("SESSIONS PER WEEK")');
+    const chartCard = page.locator('.analytics-panel-card:has-text("Sessions per week")');
     await expect(chartCard).toBeVisible();
 
     const weekCols = chartCard.locator('.sessions-bar-col.weekly');
@@ -474,8 +474,8 @@ test.describe('Progress / Analytics Screen Revamp', () => {
     await firstWeekCol.click();
     await page.waitForTimeout(300);
 
-    // Now zoomed in to SESSIONS PER DAY
-    const dayChartCard = page.locator('.analytics-panel-card:has-text("SESSIONS PER DAY")');
+    // Now zoomed in to Sessions per day
+    const dayChartCard = page.locator('.analytics-panel-card:has-text("Sessions per day")');
     await expect(dayChartCard).toBeVisible();
     await expect(dayChartCard.locator('.sessions-bar-col')).toHaveCount(7);
 
@@ -484,10 +484,10 @@ test.describe('Progress / Analytics Screen Revamp', () => {
     await expect(backBtn).toBeVisible();
     await expect(backBtn).toHaveText('← Cycle overview');
 
-    // Click back button to return to SESSIONS PER WEEK
+    // Click back button to return to Sessions per week
     await backBtn.click();
     await page.waitForTimeout(300);
-    await expect(page.locator('.analytics-panel-card:has-text("SESSIONS PER WEEK")')).toBeVisible();
+    await expect(page.locator('.analytics-panel-card:has-text("Sessions per week")')).toBeVisible();
   });
 
   test('renders cycle trajectory comparison deltas when prior cycle history exists', async ({ page }) => {

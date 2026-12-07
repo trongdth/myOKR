@@ -16,11 +16,11 @@ test.describe('Objectives screen redesign (P7 revamp)', () => {
     await page.waitForLoadState('networkidle');
     await page.locator('button[title="Plan"]').click();
     await page.locator('button[title="Objectives"]').click();
-    await expect(page.locator('.okr-container h2.tasks-title', { hasText: 'PLAN' })).toBeVisible();
+    await expect(page.locator('.okr-container h1.plan-header-title', { hasText: 'Objectives' })).toBeVisible();
   });
 
-  test('header: "{Mon} cycle" title, inline cycle selector, violet cycle progress, no search button, no bottom bar', async ({ page }) => {
-    await expect(page.locator('.plan-header-title')).toHaveText('May cycle');
+  test('header: "Objectives" title, inline cycle selector, violet cycle progress, no search button, no bottom bar', async ({ page }) => {
+    await expect(page.locator('.plan-header-title')).toHaveText('Objectives');
     // Cycle selector sits inline next to the title, not stacked underneath
     await expect(page.locator('.plan-header-title-row [aria-label="Cycle"]')).toContainText('May 2026');
 
@@ -294,8 +294,8 @@ test.describe('Objectives screen redesign (P7 revamp)', () => {
       const target = getComputedStyle(document.querySelector('.kr-target-text')!);
       return { badge: badge.fontSize, target: target.fontSize };
     });
-    expect(sizes.badge).toBe('12px');
-    expect(sizes.target).toBe('12px');
+    expect(sizes.badge).toBe('13px');
+    expect(sizes.target).toBe('13px');
   });
 
   test('UI polish: add-KR values adjust via the popover stepper (same as the KR row)', async ({ page }) => {

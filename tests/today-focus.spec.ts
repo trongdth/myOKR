@@ -37,15 +37,15 @@ test.describe('Today Focus', () => {
     // Seed today has 3 completed pomodoros; budget = round(320/25) = 13.
     // The stat reflects work DONE today (3/13), not the planned slice total.
     const card = page.locator('.area-plan');
-    await expect(card).toContainText('TODAY');
+    await expect(card).toContainText('Today');
     await expect(card.locator('.today-stat-value')).toHaveText('3/13');
     // Must contain circular SVG ring
     await expect(card.locator('.today-pomo-ring-svg')).toBeVisible();
   });
 
-  test('STREAK card renders 7 day-squares for weekly history and 14px days label', async ({ page }) => {
+  test('Focus streak card renders 7 day-squares for weekly history and 14px days label', async ({ page }) => {
     const card = page.locator('.area-streak');
-    await expect(card).toContainText('STREAK');
+    await expect(card).toContainText('Focus streak');
     const daySquares = card.locator('.today-streak-day-square');
     await expect(daySquares).toHaveCount(7);
 
@@ -82,9 +82,9 @@ test.describe('Today Focus', () => {
     expect(await accentOf(3)).toBe('#f97316');
   });
 
-  test('UP NEXT subtitle reads "click to reorder"', async ({ page }) => {
+  test('UP NEXT subtitle reads "Click to reorder"', async ({ page }) => {
     const subtitle = page.locator('.area-upnext .today-panel-subtitle');
-    await expect(subtitle).toHaveText('click to reorder');
+    await expect(subtitle).toHaveText('Click to reorder');
   });
 
   test('click-to-reorder: clicking 1st row then 2nd row swaps their positions', async ({ page }) => {

@@ -15,7 +15,9 @@ import { loadTasks, loadHistory, loadSettings, type PomodoroTask, type DailyReco
 import ReviewWizard from './review/ReviewWizard';
 import LinkSessionsModal from './review/LinkSessionsModal';
 import LoadingState from './shared/LoadingState';
+import { EmptyState } from './shared/EmptyState';
 import { Select } from './shared/Select';
+import { navigateToSection } from '../lib/navigation';
 
 async function repairReviews(
   loadedReviews: WeeklyReview[],
@@ -293,13 +295,12 @@ export default function ReviewApp({ hideHeader = false, weekStart: weekStartProp
             <h2 className="review-header-title"><ClipboardList size={18} className="icon-inline" /> Weekly review</h2>
           </div>
         )}
-        <div className="review-start-card">
-          <div className="review-start-card-icon"><Target size={24} /></div>
-          <div className="review-start-card-title">No OKR cycle found</div>
-          <div className="review-start-card-desc">
-            Create your first OKR cycle in the OKRs tab to start weekly reviews.
-          </div>
-        </div>
+        <EmptyState
+          icon={<Target size={24} />}
+          title="No OKR cycle yet"
+          message="Create an OKR cycle in Objectives to start weekly reviews."
+          actions={[{ label: 'Open Objectives', onClick: () => navigateToSection('objectives'), primary: true }]}
+        />
       </div>
     );
   }
@@ -308,7 +309,7 @@ export default function ReviewApp({ hideHeader = false, weekStart: weekStartProp
     <div className={`review-container${hideHeader ? ' embed-mode' : ''}`}>
       {!hideHeader && (
         <div className="review-header">
-          <h2 className="review-header-title"><ClipboardList size={18} className="icon-inline" /> Weekly Review</h2>
+          <h2 className="review-header-title"><ClipboardList size={18} className="icon-inline" /> Weekly review</h2>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             <label style={{ color: 'var(--text-muted)', fontSize: '0.85rem', display: 'inline-flex', alignItems: 'center' }}>
               Cycle:
@@ -327,14 +328,15 @@ export default function ReviewApp({ hideHeader = false, weekStart: weekStartProp
           picker has nothing selectable, so the wizard must not render for
           an unfinished week. */}
       {!weekStartProp ? (
-        <div className="review-start-card">
-          <div className="review-start-card-icon"><Target size={24} /></div>
-          <div className="review-start-card-title">Nothing to review yet</div>
-          <div className="review-start-card-desc">
-            Weekly reviews open once a week has fully finished — pick a finished
-            week in the cycle picker once one exists.
-          </div>
-        </div>
+        <EmptyState
+          icon={<Target size={24} />}
+          title="Nothing to review yet"
+          message="Weekly reviews open once a full week finishes. Pick a finished week from the cycle picker once one exists."
+          actions={[
+            { label: 'Focus analytics', onClick: () => navigateToSection('analytics'), primary: true },
+            { label: 'Objectives', onClick: () => navigateToSection('objectives') },
+          ]}
+        />
       ) : (
         <ReviewWizard
           key={`${weekStart}-${activeCycle.id}-${currentWeekReview ? 'done' : 'open'}`}

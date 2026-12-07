@@ -60,18 +60,18 @@ test.describe('Plan day modal', () => {
     await expect(track).toHaveAttribute('aria-valuemax', '100');
   });
 
-  test('badges: PINNED marks row 1; source bucket is labeled per card', async ({ page }) => {
+  test('badges: Up first marks row 1; source bucket is labeled in row subline', async ({ page }) => {
     const modal = await openModal(page);
     const cards = modal.locator('.planday-card');
 
-    // Row 1 (task-5, today bucket) carries both PINNED and TODAY
-    await expect(cards.nth(0).locator('.planday-badge.is-pinned')).toHaveText('PINNED');
-    await expect(cards.nth(0).locator('.planday-badge.is-today')).toHaveText('TODAY');
-    // Only row 1 is pinned
-    await expect(modal.locator('.planday-badge.is-pinned')).toHaveCount(1);
-    // Row 3 (task-6, bucketless → backlog) carries FROM BACKLOG
-    await expect(cards.nth(2).locator('.planday-badge.is-backlog')).toHaveText('FROM BACKLOG');
-    await expect(cards.nth(2).locator('.planday-badge.is-pinned')).toHaveCount(0);
+    // Row 1 (task-5, today bucket) carries Up first and Today in subline
+    await expect(cards.nth(0).locator('.planday-up-first')).toHaveText('Up first');
+    await expect(cards.nth(0).locator('.planday-card-sub')).toContainText('Today');
+    // Only row 1 is marked Up first
+    await expect(modal.locator('.planday-up-first')).toHaveCount(1);
+    // Row 3 (task-6, bucketless -> backlog) shows Backlog in subline
+    await expect(cards.nth(2).locator('.planday-card-sub')).toContainText('Backlog');
+    await expect(cards.nth(2).locator('.planday-up-first')).toHaveCount(0);
   });
 
   test('card ratios use the canonical completed/estimated display', async ({ page }) => {
@@ -172,8 +172,8 @@ test.describe('Plan day modal', () => {
     await modal.locator('.planday-menu-item:has-text("Pin to top")').click();
 
     await expect(cards.nth(0)).toContainText('Design new dashboard layout');
-    await expect(cards.nth(0).locator('.planday-badge.is-pinned')).toHaveCount(1);
-    await expect(cards.nth(1).locator('.planday-badge.is-pinned')).toHaveCount(0);
+    await expect(cards.nth(0).locator('.planday-up-first')).toHaveCount(1);
+    await expect(cards.nth(1).locator('.planday-up-first')).toHaveCount(0);
 
     // Move it back out — one card fewer, one overflow card, capacity drops
     await cards.nth(0).locator('.planday-menu-btn').click();
@@ -272,7 +272,7 @@ test.describe('Plan day modal', () => {
     // Divider names the budget; overflow holds the third big task + the seeds
     // (label is CSS-uppercased, so match case-insensitively)
     await expect(modal.locator('.planday-divider-label')).toContainText(
-      /capacity reached — 13 pomodoros/i,
+      /capacity reached · 13 pomodoros/i,
     );
     const overflowCards = modal.locator('.planday-overflow-card');
     await expect(overflowCards).toHaveCount(6);

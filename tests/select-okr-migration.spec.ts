@@ -78,7 +78,7 @@ test.describe('OKR Select migration', () => {
     // The create-new action row navigates without changing the value
     await habitLink.click();
     await page.locator('.sel-panel .sel-row.sel-action', { hasText: 'Create new habit' }).click();
-    await expect(page.locator('.habits-title')).toBeVisible();
+    await expect(page.locator('.habits-container')).toBeVisible();
   });
 
   test('KR row mode and confidence are bare Selects', async ({ page }) => {
