@@ -19,20 +19,25 @@ async function navigateSection(page: Page, section: string) {
 }
 
 test.describe('Obsidian Studio v2 desktop layout invariants', () => {
-  test('Session view fits cleanly above the fold on 1280x800 with zero scroll', async ({ page }) => {
+  test('Session clock commands center stage on 1280x800 (zero scroll) and scales up on tall displays', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await bootApp(page);
     await navigateSection(page, 'session');
 
+    const ring = page.locator('.timer-ring-container');
+    const digits = page.locator('.timer-digits');
     const startBtn = page.locator('.timer-controls button.btn');
     const bottomBar = page.locator('.session-bottom-bar');
+    await expect(ring).toBeVisible();
     await expect(startBtn).toBeVisible();
     await expect(bottomBar).toBeVisible();
 
+    const ring800 = await ring.boundingBox();
+    const digits800 = parseFloat(await digits.evaluate((el) => getComputedStyle(el).fontSize));
     const startBox = await startBtn.boundingBox();
     const bottomBox = await bottomBar.boundingBox();
-    expect(startBox).not.toBeNull();
-    expect(bottomBox).not.toBeNull();
+    expect(ring800!.width).toBeGreaterThanOrEqual(320);
+    expect(digits800).toBeGreaterThanOrEqual(72);
     expect(startBox!.y + startBox!.height).toBeLessThanOrEqual(800);
     expect(bottomBox!.y + bottomBox!.height).toBeLessThanOrEqual(800);
 
@@ -41,6 +46,13 @@ test.describe('Obsidian Studio v2 desktop layout invariants', () => {
       return main ? main.scrollHeight - main.clientHeight : 0;
     });
     expect(overflowPx).toBeLessThanOrEqual(1);
+
+    // On a tall desktop monitor (like 1280x1150), the clock scales boldly to anchor the canvas
+    await page.setViewportSize({ width: 1280, height: 1150 });
+    const ringTall = await ring.boundingBox();
+    const digitsTall = parseFloat(await digits.evaluate((el) => getComputedStyle(el).fontSize));
+    expect(ringTall!.width).toBeGreaterThanOrEqual(440);
+    expect(digitsTall).toBeGreaterThanOrEqual(98);
   });
 
   test('Analytics W1 week labels sit cleanly below bar tracks with zero overlap', async ({ page }) => {

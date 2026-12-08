@@ -38,6 +38,24 @@ import '../../styles/pomodoro.css';
  *   sourced from the FULL tasks list here; ticket 05 narrows it to the Day
  *   plan queue (TodayPlan.taskIds) and adds the empty-plan handoff.
  */
+const DIAL_CENTER = 180;
+const DIAL_RADIUS = 164;
+const DIAL_CIRCUMFERENCE = 2 * Math.PI * DIAL_RADIUS;
+const DIAL_TICKS = Array.from({ length: 60 }, (_, i) => {
+  const angle = (i * 6 * Math.PI) / 180;
+  const isMajor = i % 5 === 0;
+  const rOuter = 148;
+  const rInner = isMajor ? 137 : 143;
+  return {
+    i,
+    isMajor,
+    x1: +(DIAL_CENTER + rInner * Math.cos(angle)).toFixed(2),
+    y1: +(DIAL_CENTER + rInner * Math.sin(angle)).toFixed(2),
+    x2: +(DIAL_CENTER + rOuter * Math.cos(angle)).toFixed(2),
+    y2: +(DIAL_CENTER + rOuter * Math.sin(angle)).toFixed(2),
+  };
+});
+
 export default function SessionView({
   requestedTaskId,
   onRequestedTaskConsumed,
@@ -130,8 +148,7 @@ export default function SessionView({
     }
   }, [requestedTaskId, isLoading, onRequestedTaskConsumed, setActiveTask]);
 
-  const circumference = 2 * Math.PI * 120;
-  const dashOffset = circumference * (1 - progress);
+  const dashOffset = DIAL_CIRCUMFERENCE * (1 - progress);
   const isBreak = sessionType !== 'focus';
 
   // session-of label (CONTEXT.md): per-task progress for the active task,
@@ -153,21 +170,39 @@ export default function SessionView({
         <button className={`session-tab${sessionType === 'longBreak' ? ' active break-tab' : ''}`} onClick={() => switchSession('longBreak')}>Long break</button>
       </div>
 
-      {/* Row 2 — Timer ring (digits centered, session-of label below).
-          Solid cyan stroke (design-system.md: the cyan→violet gradient is
-          logo-only; the ring uses --color-focus via CSS). */}
+      {/* Row 2 — Monumental focus dial (precision ticks, solid cyan/emerald ring,
+          optically centered tabular digits & per-task session counter). */}
       <div className={`timer-ring-container${pulse ? ' pulse' : ''}`}>
-        <svg className="timer-ring-svg" viewBox="0 0 260 260">
-          <circle className="timer-ring-bg" cx="130" cy="130" r="120" />
+        <svg className="timer-ring-svg" viewBox="0 0 360 360">
+          <circle className="timer-ring-face" cx={DIAL_CENTER} cy={DIAL_CENTER} r="154" />
+          <g className="timer-ring-ticks" aria-hidden="true">
+            {DIAL_TICKS.map((t) => (
+              <line
+                key={t.i}
+                className={t.isMajor ? 'timer-ring-tick major' : 'timer-ring-tick'}
+                x1={t.x1}
+                y1={t.y1}
+                x2={t.x2}
+                y2={t.y2}
+              />
+            ))}
+          </g>
+          <circle className="timer-ring-bg" cx={DIAL_CENTER} cy={DIAL_CENTER} r={DIAL_RADIUS} />
           <circle
             className={`timer-ring-progress${isBreak ? ' break-ring' : ''}`}
-            cx="130" cy="130" r="120"
-            strokeDasharray={circumference}
+            cx={DIAL_CENTER}
+            cy={DIAL_CENTER}
+            r={DIAL_RADIUS}
+            strokeDasharray={DIAL_CIRCUMFERENCE}
             strokeDashoffset={dashOffset}
           />
         </svg>
         <div className="timer-display">
-          <div className="timer-digits">{String(minutes).padStart(2, '0')}:{String(seconds).padStart(2, '0')}</div>
+          <div className="timer-digits">
+            {String(minutes).padStart(2, '0')}
+            <span className="timer-colon">:</span>
+            {String(seconds).padStart(2, '0')}
+          </div>
           {showSessionOf && activeTask && (
             <div className="timer-session-of">Session {activeTask.completedPomodoros} of {activeTask.estimatedPomodoros}</div>
           )}

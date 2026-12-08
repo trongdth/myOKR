@@ -61,10 +61,14 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 20px;
+  gap: var(--session-gap);
 }
 
 .session-view {
+  --session-gap: clamp(14px, 2vh, 24px);
+  /* Commands the center stage on tall desktop monitors (up to 472px) while
+     guaranteeing zero vertical scroll at 1280x800 (~344px) and 1024x720 (~264px). */
+  --clock-size: clamp(248px, min(46vh, calc(100vh - 456px), 76vw), 472px);
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -77,8 +81,8 @@
   grid-template-columns: 1fr 1.5fr 0.8fr;
   gap: 14px;
   padding: 0;
-  /* Matches .timer-section gap: 20px for vertical rhythm parity */
-  margin-top: 20px;
+  /* Matches .timer-section gap for exact vertical rhythm parity across viewports */
+  margin-top: var(--session-gap);
   align-items: stretch;
 }
 
@@ -208,7 +212,7 @@
 }
 
 .session-bottom-bar-stats {
-  justify-content: flex-end;
+  justify-content: center;
 }
 
 /* Stats widget: large numeric count + two-line label (mockup 2026-08-12). */
@@ -312,6 +316,7 @@
   font-family: inherit;
   font-size: var(--text-sm);
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: color var(--transition-fast), background-color var(--transition-fast);
 }
@@ -330,12 +335,12 @@
   color: var(--okr-on-track);
 }
 
-/* Timer ring — viewport-responsive so ring, Active Task Card, controls & bottom
-   utility bar all sit 100% above the fold at 1280x800 and 1024x720. */
+/* Timer ring — architectural centerpiece sized to command desktop focus sessions
+   while staying 100% above the fold at 1280x800 and 1024x720. */
 .timer-ring-container {
   position: relative;
-  width: clamp(228px, 34vh, 288px);
-  height: clamp(228px, 34vh, 288px);
+  width: var(--clock-size);
+  height: var(--clock-size);
   flex-shrink: 0;
 }
 
@@ -345,16 +350,33 @@
   transform: rotate(-90deg);
 }
 
+.timer-ring-face {
+  fill: color-mix(in srgb, var(--bg-secondary) 72%, transparent);
+  stroke: var(--border-subtle);
+  stroke-width: 1;
+}
+
+.timer-ring-tick {
+  stroke: rgba(255, 255, 255, 0.08);
+  stroke-width: 1.25;
+  stroke-linecap: round;
+}
+
+.timer-ring-tick.major {
+  stroke: rgba(255, 255, 255, 0.22);
+  stroke-width: 2;
+}
+
 .timer-ring-bg {
   fill: none;
   stroke: rgba(255, 255, 255, 0.07);
-  stroke-width: 10;
+  stroke-width: 11px;
 }
 
 .timer-ring-progress {
   fill: none;
   stroke: var(--color-focus);
-  stroke-width: 10;
+  stroke-width: 11px;
   stroke-linecap: round;
   transition: stroke-dashoffset 0.5s var(--ease-out);
 }
@@ -369,25 +391,40 @@
   left: 50%;
   transform: translate(-50%, -50%);
   text-align: center;
-  width: 82%;
+  width: 78%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
 }
 
 .timer-digits {
   font-family: var(--font-mono);
-  font-size: clamp(3rem, 6.2vh, 4.25rem);
+  font-size: calc(var(--clock-size) * 0.228);
   font-weight: 600;
   color: var(--text-primary);
-  letter-spacing: -0.04em;
-  line-height: 1;
+  letter-spacing: -0.045em;
+  line-height: 0.96;
   font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+}
+
+.timer-colon {
+  position: relative;
+  top: -0.06em;
+  margin: 0 -0.04em;
+  opacity: 0.65;
+  font-weight: 500;
 }
 
 .timer-session-of {
   font-family: var(--font-sans);
-  font-size: var(--text-sm);
+  font-size: clamp(0.8125rem, calc(var(--clock-size) * 0.036), 0.9375rem);
   font-weight: 500;
   color: var(--color-focus);
-  margin-top: 8px;
+  margin-top: clamp(10px, calc(var(--clock-size) * 0.034), 18px);
 }
 
 /* Timer controls */
@@ -395,6 +432,16 @@
   display: flex;
   gap: 12px;
   align-items: center;
+}
+
+.timer-controls .btn {
+  min-width: 124px;
+  height: 40px;
+}
+
+.timer-controls .btn-icon {
+  width: 40px;
+  height: 40px;
 }
 
 .active-task-card {
@@ -2248,17 +2295,26 @@
     overflow-x: hidden;
   }
 
-  .timer-ring-container {
-    width: 240px;
-    height: 240px;
+  .session-view {
+    --clock-size: min(74vw, 280px);
+  }
+
+  .session-tab {
+    padding: 6px 12px;
+  }
+
+  .session-bottom-bar {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .session-bottom-bar-queue {
+    grid-column: 1 / -1;
+    order: -1;
   }
 
   .timer-ring-bg, .timer-ring-progress {
-    stroke-width: 10;
-  }
-
-  .timer-digits {
-    font-size: 3.25rem;
+    stroke-width: 10px;
   }
 
   /* Make settings panel a fixed modal */
