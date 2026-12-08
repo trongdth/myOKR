@@ -62,8 +62,9 @@ test.describe('Task detail restyle', () => {
     await page.waitForLoadState('networkidle');
     await page.locator('.board-task-card', { hasText: '[CCA] Exam' }).locator('.card-title').click();
     await expect(page.locator('.task-detail-panel')).toBeVisible();
-    // Lazy-loaded Markdown must settle before notes assertions.
-    await expect(page.locator('.notes-content-view')).toBeVisible();
+    // Lazy-loaded Markdown must settle before layout/notes assertions (the outer
+    // .notes-content-view mounts immediately with its Suspense fallback).
+    await expect(page.locator('.notes-content-view .md-body')).toBeVisible();
   });
 
   test('header: subtle edit hint without legacy TASK eyebrow, text-only ghost Complete, equal-height Start primary', async ({ page }) => {
