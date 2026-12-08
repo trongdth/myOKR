@@ -17,7 +17,7 @@ test.describe('Objective Rewards system', () => {
     // Go to Objectives tab
     await page.locator('button[title="Plan"]').click();
     await page.locator('button[title="Objectives"]').click();
-    await expect(page.locator('.okr-container h2.tasks-title', { hasText: 'PLAN' })).toBeVisible();
+    await expect(page.locator('.okr-container h1.plan-header-title', { hasText: 'Objectives' })).toBeVisible();
 
     // Seed mock cycle, objective, and KR
     await page.evaluate(async () => {
@@ -129,7 +129,7 @@ test.describe('Objective Rewards system', () => {
     await waitForApp(page);
     await page.locator('button[title="Plan"]').click();
     await page.locator('button[title="Objectives"]').click();
-    await expect(page.locator('.okr-container h2.tasks-title', { hasText: 'PLAN' })).toBeVisible();
+    await expect(page.locator('.okr-container h1.plan-header-title', { hasText: 'Objectives' })).toBeVisible();
 
     // Seed one objective with a KR (fresh page = fresh store per test)
     await page.evaluate(async () => {

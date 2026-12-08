@@ -100,7 +100,7 @@ export default function LinkSessionsModal({
         </div>
         <p className="rw-link-intro">
           {assignableCount} session{assignableCount !== 1 ? 's' : ''} this week have no key result.
-          Assign their tasks — the numbers you are about to score update immediately.
+          Assign their tasks and the numbers you are about to score update immediately.
         </p>
 
         {groups.unassignableSessions > 0 && (

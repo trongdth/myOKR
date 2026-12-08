@@ -64,7 +64,7 @@ export default function HabitMatrix({
     return (
       <div className="habit-matrix">
         <div className="habit-matrix-empty">
-          No habits yet — add one with <strong>+ New habit</strong> or pick a suggestion below.
+          No habits yet. Add one with <strong>+ New habit</strong> or pick a starter below.
         </div>
       </div>
     );
@@ -80,7 +80,7 @@ export default function HabitMatrix({
                 every block shows its own dates (the first block of a month
                 often overlaps the previous month). */}
             <div className="habit-matrix-head" role="row">
-              <span className="habit-matrix-head-cell habit-head-habit">HABIT</span>
+              <span className="habit-matrix-head-cell habit-head-habit">Habit</span>
               {matrix.days.map((day) => (
                 <span
                   key={day.date}
@@ -91,7 +91,7 @@ export default function HabitMatrix({
                   <span className="habit-head-day-num">{day.dayOfMonth}</span>
                 </span>
               ))}
-              <span className="habit-matrix-head-cell habit-head-streak">STREAK</span>
+              <span className="habit-matrix-head-cell habit-head-streak">Streak</span>
             </div>
             {matrix.rows.map((row) => (
               <div

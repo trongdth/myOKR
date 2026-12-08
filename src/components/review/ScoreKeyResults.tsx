@@ -17,7 +17,7 @@ export default function ScoreKeyResults({
     <div className="rw-score">
       <div className="rw-step-heading">
         <h2>Where did each key result land?</h2>
-        <p>Values carried over from your tasks — adjust anything that moved off-app.</p>
+        <p>Values carried over from your tasks. Adjust anything that moved off-app.</p>
       </div>
 
       <div className="rw-score-card">

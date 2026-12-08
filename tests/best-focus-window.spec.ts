@@ -54,7 +54,7 @@ test.describe('computeBestFocusWindow', () => {
     expect(result.bestWindow).toBe('10:00–12:00');
     expect(result.rate).toBe(100);
     expect(result.sessionCount).toBe(3);
-    expect(result.insight).toBe('You finish what you start at any hour — this is when you start the most sessions.');
+    expect(result.insight).toBe('You finish what you start at any hour; this is when you start the most sessions.');
     expect(result.insight).not.toContain('Morning sessions');
   });
 
@@ -203,7 +203,7 @@ test.describe('computeBestFocusWindow', () => {
     const result = computeBestFocusWindow(history, NOW);
 
     expect(result.bestWindow).toBe('10:00–12:00');
-    expect(result.insight).toBe('You finish what you start at any hour — this is when you start the most sessions.');
+    expect(result.insight).toBe('You finish what you start at any hour; this is when you start the most sessions.');
     expect(result.insight).not.toContain('abandoned');
   });
 

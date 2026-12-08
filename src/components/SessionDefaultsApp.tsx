@@ -1,4 +1,4 @@
-import { useState, Fragment } from 'react';
+import { useState } from 'react';
 import { Minus, Plus, RotateCcw } from 'lucide-react';
 import { DEFAULT_SETTINGS, type PomodoroSettings } from '../lib/pomodoro-storage';
 import { getDailyPomodoroBudget } from '../lib/today-focus';
@@ -109,7 +109,14 @@ export default function SessionDefaultsApp() {
     shortBreaksPerSet * settings.shortBreakDuration +
     settings.longBreakDuration;
   const atDefaults = isDefaultSettings(settings);
-  const compactCadence = settings.pomosBeforeLongBreak > 5;
+  const cadenceSegments: { kind: 'focus' | 'break' | 'long-break'; minutes: number; label: string }[] = [];
+  for (let i = 0; i < settings.pomosBeforeLongBreak; i++) {
+    cadenceSegments.push({ kind: 'focus', minutes: settings.focusDuration, label: `Focus ${settings.focusDuration}m` });
+    if (i < settings.pomosBeforeLongBreak - 1) {
+      cadenceSegments.push({ kind: 'break', minutes: settings.shortBreakDuration, label: `Short break ${settings.shortBreakDuration}m` });
+    }
+  }
+  cadenceSegments.push({ kind: 'long-break', minutes: settings.longBreakDuration, label: `Long break ${settings.longBreakDuration}m` });
 
   return (
     <div className="settings-grid-body">
@@ -118,14 +125,14 @@ export default function SessionDefaultsApp() {
         <section className="settings-panel-card" aria-labelledby="settings-durations-heading">
           <div className="panel-header-row">
             <h3 id="settings-durations-heading" className="panel-eyebrow">
-              TIMER DURATIONS &amp; CADENCE
+              Timer durations &amp; cadence
             </h3>
             <span className="settings-autosave-hint">Changes apply immediately</span>
           </div>
 
           <div className="settings-duration-grid">
             <DurationStepperField
-              label="Pomodoro Duration"
+              label="Pomodoro duration"
               hint="1–120 min"
               min={1}
               max={120}
@@ -133,7 +140,7 @@ export default function SessionDefaultsApp() {
               onChange={(val) => updateSetting('focusDuration', val)}
             />
             <DurationStepperField
-              label="Short Break"
+              label="Short break"
               hint="1–30 min"
               min={1}
               max={30}
@@ -141,7 +148,7 @@ export default function SessionDefaultsApp() {
               onChange={(val) => updateSetting('shortBreakDuration', val)}
             />
             <DurationStepperField
-              label="Long Break"
+              label="Long break"
               hint="1–60 min"
               min={1}
               max={60}
@@ -163,7 +170,7 @@ export default function SessionDefaultsApp() {
         <section className="settings-panel-card" aria-labelledby="settings-transitions-heading">
           <div className="panel-header-row">
             <h3 id="settings-transitions-heading" className="panel-eyebrow">
-              TRANSITIONS &amp; AMBIENT SOUND
+              Transitions &amp; ambient sound
             </h3>
           </div>
 
@@ -220,7 +227,7 @@ export default function SessionDefaultsApp() {
         <section className="settings-panel-card settings-rhythm-card" aria-labelledby="settings-rhythm-heading">
           <div className="panel-header-row">
             <h3 id="settings-rhythm-heading" className="panel-eyebrow">
-              DAILY RHYTHM
+              Daily rhythm
             </h3>
           </div>
 
@@ -245,34 +252,32 @@ export default function SessionDefaultsApp() {
               <span className="settings-rhythm-total">{formatMinutesSpan(fullSetMinutes)}</span>
             </div>
 
-            <div className="settings-cadence-strip" aria-label="Session cadence preview">
-              {compactCadence ? (
-                <>
-                  <span className="settings-cadence-pill focus">
-                    {settings.pomosBeforeLongBreak} × {settings.focusDuration}m focus
-                  </span>
-                  <span className="settings-cadence-pill break">
-                    {shortBreaksPerSet} × {settings.shortBreakDuration}m short
-                  </span>
-                  <span className="settings-cadence-pill long-break">
-                    {settings.longBreakDuration}m long break
-                  </span>
-                </>
-              ) : (
-                <>
-                  {Array.from({ length: settings.pomosBeforeLongBreak }, (_, idx) => (
-                    <Fragment key={idx}>
-                      <span className="settings-cadence-pill focus">{settings.focusDuration}m</span>
-                      {idx < settings.pomosBeforeLongBreak - 1 && (
-                        <span className="settings-cadence-pill break">{settings.shortBreakDuration}m</span>
-                      )}
-                    </Fragment>
-                  ))}
-                  <span className="settings-cadence-pill long-break">
-                    {settings.longBreakDuration}m long
-                  </span>
-                </>
+            <div className="settings-cadence-timeline" role="img" aria-label="Session cadence preview">
+              {cadenceSegments.map((seg, idx) => (
+                <div
+                  key={idx}
+                  className={`settings-cadence-seg ${seg.kind}`}
+                  style={{ flexGrow: seg.minutes }}
+                  title={seg.label}
+                />
+              ))}
+            </div>
+
+            <div className="settings-cadence-legend">
+              <span className="settings-cadence-legend-item">
+                <span className="settings-cadence-swatch focus" aria-hidden="true" />
+                Focus {settings.focusDuration}m
+              </span>
+              {shortBreaksPerSet > 0 && (
+                <span className="settings-cadence-legend-item">
+                  <span className="settings-cadence-swatch break" aria-hidden="true" />
+                  Short {settings.shortBreakDuration}m
+                </span>
               )}
+              <span className="settings-cadence-legend-item">
+                <span className="settings-cadence-swatch long-break" aria-hidden="true" />
+                Long {settings.longBreakDuration}m
+              </span>
             </div>
 
             <p className="settings-rhythm-note">

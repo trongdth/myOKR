@@ -1,48 +1,47 @@
 /*
-  Focus group shell — mirrors the Plan-group shell EXACTLY (design-system.md:
-  padding parity is a hard constraint; drift fails CI). The outer element carries
-  .pomodoro-container (same as .pomodoro-container.plan-group-shell) so it
-  inherits the base + responsive padding: 1em 0 3em; ≤932px → 1em 1em 3em;
-  ≤768px → 0.5em. .focus-shell only widens the max-width to 1280px, exactly like
-  .plan-group-shell. The inner mirrors .tasks-view-container (padding + rhythm).
+  Focus group shell — unified Obsidian Studio workspace shell (identical padding
+  and rhythm across Focus, Plan, Progress, Settings, and Help).
 */
 
-/* Outer — widen the pomodoro-container shell to 1280px (cf. .plan-group-shell).
-   Compound selector so it beats .pomodoro-container's 900px by specificity. */
 .pomodoro-container.focus-shell {
-  max-width: 1280px;
-}
-
-/* Inner — mirrors .tasks-view-container: 1.25rem padding + flex-column rhythm
-   between header / tab strip / body. */
-.focus-shell-inner {
-  width: 100%;
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 1.25rem;
+  max-width: none;
+  padding: 0;
+  min-height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
 }
 
-/* "Plan day" stays an OUTLINED accent action (never solid cyan) so the NOW
-   card's "Start focus" remains the single primary CTA on the Day plan screen
-   (design-system.md). 2026-08-16 revamp: cyan-outlined treatment — Asterisk
-   icon, --color-primary border/text, semibold, gap-2 rhythm. */
+.focus-shell-inner {
+  width: 100%;
+  max-width: var(--shell-max-width);
+  margin: 0 auto;
+  padding: var(--shell-pad-top) var(--shell-pad-x) var(--shell-pad-bottom);
+  display: flex;
+  flex-direction: column;
+  gap: var(--shell-gap);
+  flex: 1;
+}
+
+/* "Plan day" — cyan-outlined secondary action so NOW card's "Start focus" stays
+   the sole solid primary CTA on Day plan. */
 .focus-plan-day-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.5rem;
-  padding: 0.45rem 0.85rem;
+  gap: 8px;
+  height: 34px;
+  padding: 0 13px;
   background: transparent;
-  border: 1px solid color-mix(in srgb, var(--color-primary) 70%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-primary) 55%, transparent);
   border-radius: 8px;
-  font-size: 0.82rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--color-primary);
   cursor: pointer;
-  transition: all var(--transition-fast);
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
 }
 
 .focus-plan-day-btn:hover {
@@ -51,18 +50,33 @@
   color: var(--color-primary);
 }
 
-/* HabitsApp ships its own .habits-container shell (900px, padding 1em 0 3em).
-   Inside the Focus shell it must not double-shell — neutralise it so the habit
-   tracker uses the Focus shell's padding/max-width. */
+.focus-plan-day-btn:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.focus-habits-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.focus-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+/* Neutralise standalone HabitsApp shell inside Focus shell */
 .focus-shell-inner > .habits-container {
   max-width: none;
   margin: 0;
   padding: 0;
 }
 
-/* Responsive: hide the cycle label below 900px (the tab row stays). An exception
-   to "nothing hidden, only re-stacked" — a tab-row context label has nowhere
-   useful to re-stack to (ADR-0014 / design-system.md). */
 @media (max-width: 900px) {
   .focus-shell .plan-tab-strip .plan-cycle-week {
     display: none;

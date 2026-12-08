@@ -17,11 +17,33 @@ import HabitMatrix from './habits/HabitMatrix';
 import SuggestedHabits from './habits/SuggestedHabits';
 import HabitAnalytics from './habits/HabitAnalytics';
 
-export default function HabitsApp() {
+interface HabitsAppProps {
+  embedded?: boolean;
+  view?: 'week' | 'month';
+  onViewChange?: (view: 'week' | 'month') => void;
+  showAddForm?: boolean;
+  onShowAddFormChange?: (open: boolean) => void;
+}
+
+export default function HabitsApp({
+  embedded = false,
+  view: controlledView,
+  onViewChange,
+  showAddForm: controlledShowAddForm,
+  onShowAddFormChange,
+}: HabitsAppProps = {}) {
   const [isLoading, setIsLoading] = useState(true);
   const [habits, setHabits] = useState<Habit[]>([]);
-  const [view, setView] = useState<'week' | 'month'>('week');
-  const [showAddForm, setShowAddForm] = useState(false);
+  const [localView, setLocalView] = useState<'week' | 'month'>('week');
+  const [localShowAddForm, setLocalShowAddForm] = useState(false);
+  const view = controlledView ?? localView;
+  const setView = onViewChange ?? setLocalView;
+  const showAddForm = controlledShowAddForm ?? localShowAddForm;
+  const setShowAddForm = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(showAddForm) : next;
+    if (onShowAddFormChange) onShowAddFormChange(resolved);
+    else setLocalShowAddForm(resolved);
+  };
   const [newHabitName, setNewHabitName] = useState('');
   const addInputRef = useRef<HTMLInputElement>(null);
   const [confirmDelete, setConfirmDelete] = useState<{
@@ -190,32 +212,34 @@ export default function HabitsApp() {
 
   return (
     <div className="habits-container">
-      <div className="habits-header">
-        <div className="habits-header-left">
-          <h2 className="habits-title"><TrendingUp size={18} className="icon-inline" /> Habits</h2>
-          <div className="habits-view-toggle" role="group" aria-label="Habits view">
-            <button
-              type="button"
-              className={`habits-view-btn${view === 'week' ? ' active' : ''}`}
-              onClick={() => handleToggleView('week')}
-            >
-              Week
-            </button>
-            <button
-              type="button"
-              className={`habits-view-btn${view === 'month' ? ' active' : ''}`}
-              onClick={() => handleToggleView('month')}
-            >
-              Month
+      {!embedded && (
+        <div className="habits-header">
+          <div className="habits-header-left">
+            <h2 className="habits-title"><TrendingUp size={18} className="icon-inline" /> Habits</h2>
+            <div className="habits-view-toggle" role="group" aria-label="Habits view">
+              <button
+                type="button"
+                className={`habits-view-btn${view === 'week' ? ' active' : ''}`}
+                onClick={() => handleToggleView('week')}
+              >
+                Week
+              </button>
+              <button
+                type="button"
+                className={`habits-view-btn${view === 'month' ? ' active' : ''}`}
+                onClick={() => handleToggleView('month')}
+              >
+                Month
+              </button>
+            </div>
+          </div>
+          <div className="habits-header-right">
+            <button type="button" className="btn habits-new-btn" onClick={() => setShowAddForm(s => !s)}>
+              <Plus size={14} strokeWidth={2.5} /> New habit
             </button>
           </div>
         </div>
-        <div className="habits-header-right">
-          <button type="button" className="btn habits-new-btn" onClick={() => setShowAddForm(s => !s)}>
-            <Plus size={14} strokeWidth={2.5} /> New habit
-          </button>
-        </div>
-      </div>
+      )}
 
       {showAddForm && (
         <div className="add-habit-card">

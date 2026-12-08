@@ -19,11 +19,10 @@ test.describe('Settings screen revamp — shell parity, live SessionProvider syn
     await bootApp(page);
   });
 
-  test('renders SETTINGS eyebrow, dynamic h1, and frequency-ordered .plan-tab-strip tabs', async ({ page }) => {
+  test('renders dynamic h1 without legacy SETTINGS eyebrow, and frequency-ordered .plan-tab-strip tabs', async ({ page }) => {
     await openSettings(page);
 
-    const eyebrow = page.locator('.settings-header .plan-header-eyebrow');
-    await expect(eyebrow).toHaveText('SETTINGS');
+    await expect(page.locator('.settings-header .plan-header-eyebrow')).toHaveCount(0);
     await expect(page.locator('.settings-header-title')).toHaveText('Session defaults');
 
     const tabs = page.locator('.settings-tabs .plan-tab');
@@ -144,10 +143,10 @@ test.describe('Settings screen revamp — shell parity, live SessionProvider syn
     await expect(page.locator('.settings-rhythm-number')).toHaveText('8');
     await expect(page.locator('.settings-rhythm-total')).toHaveText('3h 10m');
 
-    // Test + / - stepper buttons on Short Break (default 5 -> 6 -> 5)
-    await page.getByRole('button', { name: 'Increase Short Break' }).click();
+    // Test + / - stepper buttons on Short break (default 5 -> 6 -> 5)
+    await page.getByRole('button', { name: 'Increase Short break' }).click();
     await expect(page.locator('.settings-stepper-input').nth(1)).toHaveValue('6');
-    await page.getByRole('button', { name: 'Decrease Short Break' }).click();
+    await page.getByRole('button', { name: 'Decrease Short break' }).click();
     await expect(page.locator('.settings-stepper-input').nth(1)).toHaveValue('5');
 
     // Toggle Auto-start breaks switch & select Rain ambient preset
@@ -212,7 +211,7 @@ test.describe('Settings screen revamp — shell parity, live SessionProvider syn
     await page.getByRole('button', { name: /Get authorization link/i }).click();
 
     await expect(appKeyInput).toBeDisabled();
-    await expect(page.getByText('STEP 2 · AUTHORIZE & VERIFY')).toBeVisible();
+    await expect(page.getByText('Step 2: Authorize & verify')).toBeVisible();
 
     // Still strictly 1 solid .btn primary CTA ("Connect") — "Open authorization page" is ghost/outlined
     await expect(page.locator('.settings-shell .btn')).toHaveCount(1);
@@ -222,7 +221,7 @@ test.describe('Settings screen revamp — shell parity, live SessionProvider syn
     await page.getByRole('button', { name: 'Change key' }).click();
     await expect(appKeyInput).toBeEnabled();
     await expect(appKeyInput).toHaveValue('typo-app-key-123');
-    await expect(page.getByText('STEP 2 · AUTHORIZE & VERIFY')).toHaveCount(0);
+    await expect(page.getByText('Step 2: Authorize & verify')).toHaveCount(0);
     await expect(page.locator('.settings-shell .btn')).toContainText('Get authorization link');
   });
 
@@ -245,12 +244,13 @@ test.describe('Settings screen revamp — shell parity, live SessionProvider syn
     });
 
     await openSettings(page);
-    // Sidebar dot and tab strip both reflect connected state
+    // Sidebar dot and inactive Cloud sync tab dot both reflect connected state (no duplicate pill)
     await expect(page.locator('.sync-status-dot')).toHaveClass(/connected/);
     const syncTab = page.locator('.settings-tabs .plan-tab', { hasText: 'Cloud sync' });
-    await expect(syncTab.locator('.settings-tab-connected')).toHaveText('connected');
+    await expect(syncTab.locator('.settings-tab-dot')).toBeVisible();
 
     await syncTab.click();
+    await expect(syncTab.locator('.settings-tab-dot')).toHaveCount(0);
     await expect(page.locator('.settings-connected-chip')).toContainText('Connected');
     await expect(page.locator('.settings-connected-title')).toHaveText('Dropbox connected');
     await expect(page.locator('.settings-connected-meta')).toContainText('18 Nov 2026, 15:00');
@@ -274,7 +274,8 @@ test.describe('Settings screen revamp — shell parity, live SessionProvider syn
     await confirmModal.getByRole('button', { name: 'Disconnect' }).click();
     await expect(confirmModal).toHaveCount(0);
     await expect(page.getByLabel('Dropbox App Key')).toBeVisible();
-    await expect(syncTab.locator('.settings-tab-connected')).toHaveCount(0);
+    await expect(syncTab.locator('.settings-tab-dot')).toHaveCount(0);
+    await expect(page.locator('.settings-connected-chip')).toHaveCount(0);
     await expect(page.locator('.sync-status-dot')).toHaveClass(/disconnected/);
   });
 });

@@ -349,6 +349,50 @@ export function normalizeTask(t: unknown): PomodoroTask | null {
   };
 }
 
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+export interface IsoDateParts {
+  year: number;
+  month: number; // 1..12
+  day: number;   // 1..31
+}
+
+/**
+ * Parse and calendar-validate a strict `YYYY-MM-DD` date string (accepts real
+ * leap days like `2028-02-29`, rejects `2026-02-30` and full ISO timestamps).
+ */
+export function parseIsoDateParts(dueDate?: string): IsoDateParts | null {
+  if (typeof dueDate !== 'string') return null;
+  const match = ISO_DATE_RE.exec(dueDate.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return { year, month, day };
+}
+
+/**
+ * Signed local calendar-day delta from `now` to a `YYYY-MM-DD` dueDate
+ * (`< 0` overdue, `0` due today, `> 0` future). Returns `null` when missing or
+ * invalid. Uses `Date.UTC` for the calendar day numbers so neither negative
+ * UTC offsets nor DST 23h/25h days shift the result by a day.
+ */
+export function getDaysUntilDue(dueDate?: string, now: Date = new Date()): number | null {
+  const parts = parseIsoDateParts(dueDate);
+  if (!parts) return null;
+  const dueUtc = Date.UTC(parts.year, parts.month - 1, parts.day);
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((dueUtc - todayUtc) / 86_400_000);
+}
+
 export interface TaskImportanceOptions {
   keyResults?: Array<{ id: string; confidence?: 'on_track' | 'at_risk' | 'off_track' | 'not_set' }>;
   nowDate?: Date;
@@ -361,7 +405,7 @@ export function computeTaskImportance(task: PomodoroTask, options: TaskImportanc
     delegate: 2,
     delete: 1,
   };
-  const pWeight = task.category ? (priorityWeightMap[task.category] ?? 2) : 2;
+  const pWeight = priorityWeightMap[task.category ?? 'decide'] ?? 3;
 
   let krMultiplier = 1.0;
   if (task.keyResultId && options.keyResults) {
@@ -377,12 +421,8 @@ export function computeTaskImportance(task: PomodoroTask, options: TaskImportanc
   }
 
   let dueMultiplier = 1.0;
-  if (task.dueDate) {
-    const now = options.nowDate ? new Date(options.nowDate) : new Date();
-    now.setHours(0, 0, 0, 0);
-    const due = new Date(task.dueDate);
-    due.setHours(0, 0, 0, 0);
-    const diffDays = Math.ceil((due.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+  const diffDays = getDaysUntilDue(task.dueDate, options.nowDate);
+  if (diffDays !== null) {
     if (diffDays <= 0) {
       dueMultiplier = 1.5;
     } else if (diffDays <= 3) {

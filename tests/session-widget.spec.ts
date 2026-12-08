@@ -166,16 +166,22 @@ test.describe('Session Widget', () => {
       const ws = getComputedStyle(el);
       const task = el.querySelector('.sw-task');
       const ts = task ? getComputedStyle(task) : null;
+      const probe = document.createElement('div');
+      probe.style.borderColor = 'var(--color-focus-border)';
+      document.body.appendChild(probe);
+      const expectedBorder = getComputedStyle(probe).borderColor;
+      probe.remove();
       return {
         borderColor: ws.borderColor,
+        expectedBorder,
         gap: ws.gap,
         alignItems: ws.alignItems,
         taskMaxWidth: ts ? ts.maxWidth : '',
       };
     });
 
-    // 1. Subtle teal accent border around the container card (#1a4b54 token).
-    expect(styles.borderColor).toBe('rgb(26, 75, 84)');
+    // 1. Subtle teal accent border around the container card (var(--color-focus-border)).
+    expect(styles.borderColor).toBe(styles.expectedBorder);
     // 2. The task title gets at least ~20 characters of room before ellipsis.
     expect(parseFloat(styles.taskMaxWidth)).toBeGreaterThanOrEqual(200);
     // 3. Ring, text block, and buttons share one centered row with 12–16px gaps.

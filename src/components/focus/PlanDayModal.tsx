@@ -13,17 +13,14 @@ import {
 } from '../../lib/pomodoro-storage';
 import {
   loadKeyResults,
-  loadObjectives,
-  getActiveCycle,
   type KeyResult,
-  type Objective,
-  type OKRCycle,
 } from '../../lib/okr-storage';
 import {
   rankTasks,
   splitByCapacity,
   getDailyPomodoroBudget,
-  getMaxTaskBudgetShare,
+  getEffectiveTaskShare,
+  getCompletedPomodorosToday,
   todaysSlice,
   type ScoredTask,
   type TodayPlan,
@@ -64,7 +61,6 @@ interface PlanDayModalProps {
 interface PlanDayData {
   tasks: PomodoroTask[];
   krs: KeyResult[];
-  cycle: OKRCycle | null;
   settings: PomodoroSettings;
   completedToday: number;
 }
@@ -74,7 +70,7 @@ const eisenhowerMeta = (task: PomodoroTask) =>
   EISENHOWER_META[(task.category ?? 'decide') as EisenhowerCategory];
 
 const RANKED_BY_NOTE =
-  'Ranked by priority, then remaining effort vs cycle time, then key-result confidence. Override from the row menu.';
+  'Ranked by importance (priority, key result, bucket) and deadline urgency. Override from the row menu.';
 
 export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDayModalProps) {
   const { activeFocusTaskId } = useSession();
@@ -107,10 +103,10 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
     // "Plan day" has always meant recompute from scratch. Opening is
     // deterministic (momentum/createdAt tie-breaks, like the dashboard's
     // initial fill); only the explicit Re-rank action reshuffles ties.
-    const ranked = rankTasks(d.tasks, d.krs, d.cycle, d.settings, [], opts);
+    const ranked = rankTasks(d.tasks, d.krs, d.settings, [], opts);
     const budget = getDailyPomodoroBudget(d.settings);
-    const maxShare = getMaxTaskBudgetShare(budget);
-    const split = splitByCapacity(ranked, budget, maxShare);
+    const shareCap = getEffectiveTaskShare(budget, d.completedToday);
+    const split = splitByCapacity(ranked, budget, shareCap, d.completedToday);
     setCandidates(ranked);
     setInCapacity(split.inCapacity);
     setOverflow(split.overflow);
@@ -124,25 +120,20 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
     let cancelled = false;
     (async () => {
       try {
-        const [tasks, krs, objs, cyc, sett, history] = await Promise.all([
+        const [tasks, krs, sett, history] = await Promise.all([
           loadTasks(),
           loadKeyResults(),
-          loadObjectives(),
-          getActiveCycle(),
           loadSettings(),
           loadHistory(),
         ]);
         if (cancelled) return;
-        const activeObjIds = new Set(
-          objs.filter((o: Objective) => !cyc || o.cycleId === cyc.id).map((o: Objective) => o.id),
-        );
+        // Keep all KRs (not active-cycle-only) so rolled-over tasks linked to a
+        // prior cycle's KR retain their confidence and title (ADR-0012).
         const snapshot: PlanDayData = {
           tasks,
-          krs: krs.filter((kr: KeyResult) => activeObjIds.has(kr.objectiveId)),
-          cycle: cyc,
+          krs,
           settings: sett,
-          completedToday:
-            history.find(r => r.date === getLocalDateString())?.completedPomodoros ?? 0,
+          completedToday: getCompletedPomodorosToday(history),
         };
         setData(snapshot);
         applyFreshRanking(snapshot);
@@ -184,8 +175,8 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
   const krMap = useMemo(() => new Map((data?.krs ?? []).map(kr => [kr.id, kr])), [data]);
 
   const budget = data ? getDailyPomodoroBudget(data.settings) : 0;
-  const maxShare = getMaxTaskBudgetShare(budget);
-  const plannedPomos = inCapacity.reduce((sum, t) => sum + todaysSlice(t, maxShare), 0);
+  const shareCap = data ? getEffectiveTaskShare(budget, data.completedToday) : 0;
+  const plannedPomos = inCapacity.reduce((sum, t) => sum + todaysSlice(t, shareCap), 0);
   const committed = (data?.completedToday ?? 0) + plannedPomos;
   const over = committed > budget;
   const fillPct = Math.min(100, Math.round((committed / Math.max(1, budget)) * 100));
@@ -267,9 +258,27 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
     });
   };
 
-  const subLine = (task: ScoredTask): string => {
+  const renderSubLine = (task: ScoredTask, includeBucket = false) => {
     const kr = task.keyResultId ? krMap.get(task.keyResultId) : undefined;
-    return `${kr ? kr.title : 'No key result'} · ${eisenhowerMeta(task).label}`;
+    const krLabel = kr ? kr.title : 'No key result';
+    const due = task._score.dueSummary;
+    const bucket = task.bucket ?? 'backlog';
+    const bucketLabel = bucket === 'today' ? 'Today' : bucket === 'this_week' ? 'This week' : 'Backlog';
+    return (
+      <>
+        <span className="planday-sub-kr" title={krLabel}>{krLabel}</span>
+        <span className="planday-sub-meta">· {eisenhowerMeta(task).label}</span>
+        {includeBucket && <span className="planday-sub-meta">· {bucketLabel}</span>}
+        {due && (
+          <>
+            <span className="planday-sub-meta">·</span>
+            <span className={`planday-sub-due${due.isRisk ? ' is-risk' : ''}`}>
+              {due.text}
+            </span>
+          </>
+        )}
+      </>
+    );
   };
 
   if (!data) {
@@ -327,7 +336,7 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
               type="button"
               className={`planday-rerank-btn${noChangeFlash ? ' is-unchanged' : ''}`}
               onClick={handleRerank}
-              title="Recompute the ranking — discards edits made in this modal"
+              title="Recompute the ranking (discards edits made in this modal)"
             >
               <RefreshCw size={12} />
               <span>{noChangeFlash ? 'No changes' : 'Re-rank'}</span>
@@ -369,35 +378,29 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
         <div className="planday-scroll">
           <div className={`planday-list${selectedId ? ' is-picking' : ''}`}>
             {inCapacity.map((task, idx) => {
-              const bucket = task.bucket ?? 'backlog';
               const isPinned = idx === 0;
               const isSelected = selectedId === task.id;
               return (
                 <div
                   key={task.id}
-                  className={`planday-card${isSelected ? ' is-picked' : ''}`}
+                  className={`planday-card${isSelected ? ' is-picked' : ''}${isPinned ? ' is-first' : ''}`}
                   style={{ '--planday-accent': eisenhowerMeta(task).color } as React.CSSProperties}
                   onClick={() => handleCardClick(task.id)}
                 >
-                  <span className="planday-idx">{idx + 1}</span>
+                  <span className={`planday-idx${isPinned ? ' is-pinned' : ''}`}>{idx + 1}</span>
                   <div className="planday-card-body">
                     <div className="planday-title-line">
                       <span className="planday-card-title" title={task.title}>
                         {task.title}
                       </span>
-                      <span className="planday-badges">
-                        {isPinned && (
-                          <span className="planday-badge is-pinned">
-                            <Star size={9} fill="currentColor" strokeWidth={0} />
-                            PINNED
-                          </span>
-                        )}
-                        {bucket === 'today' && <span className="planday-badge is-today">TODAY</span>}
-                        {bucket === 'this_week' && <span className="planday-badge is-week">THIS WEEK</span>}
-                        {bucket === 'backlog' && <span className="planday-badge is-backlog">FROM BACKLOG</span>}
-                      </span>
+                      {isPinned && (
+                        <span className="planday-up-first">
+                          <Star size={11} fill="currentColor" strokeWidth={0} />
+                          Up first
+                        </span>
+                      )}
                     </div>
-                    <span className="planday-card-sub">{subLine(task)}</span>
+                    <span className="planday-card-sub">{renderSubLine(task, true)}</span>
                   </div>
                   <div className="planday-card-right">
                     <span className="planday-ratio">
@@ -426,7 +429,7 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
                     <button
                       type="button"
                       className={`planday-grip${isSelected ? ' is-active' : ''}`}
-                      title={isSelected ? 'Placing — click a row to drop above it (Esc cancels)' : 'Reorder — click to pick up'}
+                      title={isSelected ? 'Placing: click a row to drop above it (Esc cancels)' : 'Reorder: click to pick up'}
                       onClick={e => handleGripClick(e, task.id)}
                     >
                       <GripVertical size={14} />
@@ -442,7 +445,7 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
             <>
               <div className="planday-divider">
                 <span className="planday-divider-label">
-                  Capacity reached — {budget} pomodoro{budget === 1 ? '' : 's'}
+                  Capacity reached · {budget} pomodoro{budget === 1 ? '' : 's'}
                 </span>
               </div>
               <div className="planday-overflow">
@@ -452,7 +455,7 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
                       <span className="planday-overflow-title" title={task.title}>
                         {task.title}
                       </span>
-                      <span className="planday-overflow-sub">{subLine(task)}</span>
+                      <span className="planday-overflow-sub">{renderSubLine(task)}</span>
                     </div>
                     <button
                       type="button"

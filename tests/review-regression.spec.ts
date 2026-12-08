@@ -101,9 +101,9 @@ test.describe('Weekly Review Regressions & UI Enhancements', () => {
     await page.waitForLoadState('networkidle');
     await openReview(page);
 
-    // No finished week exists anywhere → the nothing-to-review state, never
+    // No finished week exists anywhere → the nothing-to-review EmptyState, never
     // a wizard on an unfinished week.
-    await expect(page.locator('.review-start-card-title')).toHaveText('Nothing to review yet');
+    await expect(page.locator('.empty-state-title')).toHaveText('Nothing to review yet');
     await expect(page.locator('.rw-wizard')).toHaveCount(0);
     await trigger.click();
     // Every listed week is unfinished — none selectable.

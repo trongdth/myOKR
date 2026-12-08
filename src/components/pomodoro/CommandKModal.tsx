@@ -296,9 +296,9 @@ export default function CommandKModal({
   const completedRows = rowsOf(rows, 'completed');
   const insideRows = rowsOf(rows, 'inside');
   const groups = [
-    { label: 'OPEN', groupRows: openRows, start: 0 },
-    { label: 'COMPLETED', groupRows: completedRows, start: openRows.length },
-    { label: 'INSIDE TASKS', groupRows: insideRows, start: openRows.length + completedRows.length },
+    { label: 'Open', groupRows: openRows, start: 0 },
+    { label: 'Completed', groupRows: completedRows, start: openRows.length },
+    { label: 'Inside tasks', groupRows: insideRows, start: openRows.length + completedRows.length },
   ];
 
   return (
@@ -518,7 +518,7 @@ function RowTitle({ row, query }: { row: Row; query: string }) {
     const snippet = snippetAround(row.match.text, query.trim());
     return (
       <div className="command-k-item-title">
-        {label} — &quot;<Highlight text={snippet} query={query} />&quot;
+        {label}: &quot;<Highlight text={snippet} query={query} />&quot;
       </div>
     );
   }

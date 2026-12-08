@@ -29,12 +29,11 @@ export function PlanHeader({
 }) {
   const cycleTitle = activeCycle
     ? (activeCycle.name || `${MONTHS[activeCycle.month]} cycle`)
-    : 'PLAN';
+    : 'Plan';
 
   return (
     <div className="tasks-view-header">
       <div className="tasks-header-left">
-        <h2 className="plan-header-eyebrow tasks-title">PLAN</h2>
         <div className="plan-header-title-row">
           <h1 className="plan-header-title">{title ?? cycleTitle}</h1>
           {afterTitle}

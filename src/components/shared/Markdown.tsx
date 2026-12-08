@@ -145,7 +145,7 @@ export default function Markdown({ children }: { children: string }) {
         li: ({ node, children, ...props }) => (
           <li
             {...props}
-            title={containsCheckbox(node) ? 'Read-only — edit notes to toggle' : undefined}
+            title={containsCheckbox(node) ? 'Read-only. Edit notes to toggle.' : undefined}
           >
             {children}
           </li>
@@ -157,7 +157,7 @@ export default function Markdown({ children }: { children: string }) {
             checked={!!checked}
             disabled
             readOnly
-            title="Read-only — edit notes to toggle"
+            title="Read-only. Edit notes to toggle."
           />
         ),
         img: ({ alt, src }) => (

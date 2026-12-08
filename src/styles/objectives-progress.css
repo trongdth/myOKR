@@ -1,48 +1,40 @@
 /*
-  Objectives tab (Progress group, R3) — pace-marked objectives list +
-  selection-driven analytics column. Mockup-exact values per the R3 build
-  spec: every literal hex is named ONCE in the scoped `--obj-*` block below
-  (the completed-strip `--ct-*` precedent) and referenced by token
-  everywhere else. Shell overrides (header eyebrow/title, tab strip) are
-  scoped under .progress-header / .progress-tab-strip so the Plan group is
-  untouched. See docs/design-system.md ("Objectives tab (R3)") and ADR-0020.
+  Objectives tab (Progress group) — Obsidian Studio
+  Pace-marked objectives list + selection-driven analytics column.
+  All surfaces, borders, text, and semantic colors route through global.css
+  Obsidian Studio tokens. Zero raw hexes, zero shell padding overrides.
 */
 
-.progress-shell-inner--r3 {
-  /* R3 palette — literal, named once (design-system: mockup-exact screens).
-     Declared on the shell modifier (the ancestor of the header, tab strip
-     AND board): custom properties only inherit DOWN the DOM, so a block on
-     .obj-board left the sibling shell rules resolving to nothing. */
-  --obj-surface: #10141a;
-  --obj-border: rgba(255, 255, 255, 0.07);
-  --obj-border-soft: rgba(255, 255, 255, 0.06);
-  --obj-text: #edf0f5;
-  --obj-text-mid: #b7bfcc;
-  --obj-text-soft: #c6cdd8;
-  --obj-text-dim: #8a93a3;
-  --obj-text-faint: #727c8c;
-  --obj-text-meta: #5a6474;
-  --obj-text-ghost: #4e5766;
-  --obj-text-off: #3f4753;
-  --obj-cyan: var(--color-primary);
-  --obj-cyan-bright: #67e8f9;
-  --obj-green: #34d399;
-  --obj-green-soft: #6ee7b7;
-  --obj-amber: #f5a524;
-  --obj-red: #f87171;
-  --obj-amber-text: #fcd34d;
-  --obj-track: rgba(255, 255, 255, 0.07);
-  --obj-tick: rgba(255, 255, 255, 0.34);
-  --obj-tick-soft: rgba(255, 255, 255, 0.28);
-  --obj-pace-line: rgba(255, 255, 255, 0.26);
-  --obj-grid: rgba(255, 255, 255, 0.05);
-  --obj-baseline: rgba(255, 255, 255, 0.12);
-  --obj-selected-bg: rgba(34, 211, 238, 0.09);
-  --obj-amber-tint: rgba(245, 165, 36, 0.06);
-  --obj-amber-border: rgba(245, 165, 36, 0.18);
-}
-
 .obj-board {
+  --obj-surface: var(--bg-card);
+  --obj-border: var(--border-subtle);
+  --obj-border-soft: var(--border-subtle);
+  --obj-text: var(--text-primary);
+  --obj-text-mid: var(--text-secondary);
+  --obj-text-soft: var(--text-secondary);
+  --obj-text-dim: var(--text-muted);
+  --obj-text-faint: var(--text-muted);
+  --obj-text-meta: var(--text-muted);
+  --obj-text-ghost: var(--text-tertiary);
+  --obj-text-off: var(--text-tertiary);
+  --obj-cyan: var(--color-focus);
+  --obj-cyan-bright: color-mix(in srgb, var(--color-focus) 78%, var(--text-primary));
+  --obj-green: var(--color-success);
+  --obj-green-soft: color-mix(in srgb, var(--color-success) 75%, var(--text-primary));
+  /* Intentional R3 pace-behind amber carve-out (distinct from streak amber) */
+  --obj-amber: var(--color-pace-behind);
+  --obj-amber-text: color-mix(in srgb, var(--color-pace-behind) 84%, var(--text-primary));
+  --obj-red: var(--color-risk);
+  --obj-track: var(--bg-tertiary);
+  --obj-tick: color-mix(in srgb, var(--text-primary) 36%, transparent);
+  --obj-tick-soft: color-mix(in srgb, var(--text-primary) 28%, transparent);
+  --obj-pace-line: color-mix(in srgb, var(--text-primary) 28%, transparent);
+  --obj-grid: var(--border-subtle);
+  --obj-baseline: var(--border-strong);
+  --obj-selected-bg: var(--color-focus-soft);
+  --obj-amber-tint: color-mix(in srgb, var(--color-pace-behind) 8%, transparent);
+  --obj-amber-border: color-mix(in srgb, var(--color-pace-behind) 24%, transparent);
+
   display: grid;
   grid-template-columns: minmax(0, 1fr) 412px;
   gap: 18px;
@@ -54,83 +46,19 @@
 .obj-right {
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 12px;
   min-width: 0;
 }
 
-/* ===== Shell overrides (shared Progress chrome, R3 spec section 1) ===== */
-
-/* The R3 main column is 28px 32px with an 18px rhythm — scoped to the
-   Objectives tab via the --r3 modifier so the analytics/review tabs keep
-   the shared 20px shell (cross-group padding parity). */
-.progress-shell-inner.progress-shell-inner--r3 {
-  padding: 28px 32px;
-  gap: 18px;
-}
-
-/* Everything below is scoped under the --r3 modifier: the header and tab
-   strip render on EVERY Progress tab, and without the scope these rules
-   would restyle the analytics/review tabs too (round-1 scope decision:
-   sibling tabs stay as-is) — with the --obj-* vars unresolved there, the
-   colors would silently fall through to inherited values.
-
-   The shared `.plan-header-eyebrow` rule itself carries `!important`
-   (pomodoro.css), so overriding it requires one too — unlike the
-   specificity-only overrides elsewhere in this file. */
-.progress-shell-inner--r3 .plan-header-eyebrow.tasks-title {
-  font-size: 11px !important;
-  letter-spacing: 0.14em;
-  color: var(--obj-text-meta);
-  font-weight: 500;
-}
-
-.progress-shell-inner--r3 .plan-header-title {
-  font-size: 25px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  color: var(--obj-text);
-}
-
-/* Descendant selector: beats the shared `.progress-tab-strip` rule at equal
-   importance regardless of stylesheet import order. */
-.progress-shell-inner--r3 .progress-tab-strip {
-  border-bottom-color: var(--obj-border);
-}
-
-.progress-shell-inner--r3 .plan-tabs {
-  gap: 22px;
-}
-
-.progress-shell-inner--r3 .plan-tab {
-  color: var(--obj-text-faint);
-  font-weight: 500;
-  font-size: 14px;
-}
-
-.progress-shell-inner--r3 .plan-tab.active {
-  color: var(--obj-text);
-  font-weight: 600;
-}
-
-/* Cycle-only picker (Objectives tab): 32px, right end of the tab row. */
+/* Cycle-only picker sizing (unified 32px across all Progress tabs) */
 .obj-cycle-picker {
-  margin-bottom: 4px;
-}
-
-/* Triple-class selector outranks the shared `.plan-tab-strip .sel-trigger`
-   rule (28px + bottom margin) regardless of stylesheet order. */
-.progress-tab-strip .obj-cycle-picker .sel-trigger {
-  height: 32px;
-  padding: 0 11px;
-  border-radius: 8px;
-  font-size: 12.5px;
-  margin-bottom: 0;
+  margin-bottom: 6px;
 }
 
 .progress-tab-strip .obj-cycle-picker .sel-chevron {
-  width: 11px;
-  height: 11px;
-  stroke-width: 2.4;
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.2;
 }
 
 /* ===== Objectives list header ===== */
@@ -143,7 +71,7 @@
 }
 
 .obj-list-title {
-  font-size: 17px;
+  font-size: var(--text-heading);
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--obj-text);
@@ -154,7 +82,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--obj-text-meta);
   white-space: nowrap;
 }
@@ -171,21 +99,21 @@
 .obj-cards {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 10px;
 }
 
 .obj-card {
   background: var(--obj-surface);
   border: 1px solid var(--obj-border);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   overflow: hidden;
 }
 
 .obj-row {
   display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) 150px 96px;
+  grid-template-columns: 18px minmax(0, 1fr) 150px 104px;
   gap: 14px;
-  padding: 13px 15px;
+  padding: 14px 16px;
   align-items: center;
   width: 100%;
   background: none;
@@ -194,6 +122,11 @@
   text-align: left;
   cursor: pointer;
   color: inherit;
+  transition: background-color 140ms var(--ease-out);
+}
+
+.obj-row:hover {
+  background: var(--bg-hover);
 }
 
 .obj-row:focus-visible {
@@ -203,12 +136,12 @@
 
 .obj-chevron {
   color: var(--obj-text-meta);
-  transition: transform 120ms ease;
+  transition: transform 140ms var(--ease-out), color 140ms var(--ease-out);
   justify-self: start;
 }
 
 .obj-card.expanded .obj-chevron {
-  color: var(--obj-cyan-bright);
+  color: var(--obj-cyan);
   transform: rotate(0deg);
 }
 
@@ -224,7 +157,7 @@
 
 .obj-name {
   display: block;
-  font-size: 14.5px;
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--obj-text);
   white-space: nowrap;
@@ -234,7 +167,7 @@
 
 .obj-kr-count {
   display: block;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--obj-text-meta);
   padding-top: 2px;
   white-space: nowrap;
@@ -242,8 +175,7 @@
   text-overflow: ellipsis;
 }
 
-/* Bar + percent cell — reserved full grid width even when a cell is empty,
-   so names stay on one baseline (spec: do not drift #5). */
+/* Bar + percent cell — reserved full grid width so baselines never shift */
 .obj-bar-cell {
   display: flex;
   align-items: center;
@@ -291,7 +223,7 @@
   bottom: -3px;
   width: 1px;
   background: var(--obj-tick);
-  z-index: 1; /* reads as a marker above the fill, never a fill edge */
+  z-index: 1;
 }
 
 .obj-kr-bar-track .obj-pace-tick {
@@ -302,7 +234,7 @@
 
 .obj-percent {
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--obj-text);
   flex-shrink: 0;
 }
@@ -315,9 +247,9 @@
 
 .obj-pill {
   justify-self: start;
-  padding: 4px 10px;
-  border-radius: 7px;
-  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-xs);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -356,11 +288,9 @@
 
 .obj-kr-row {
   display: grid;
-  /* Fourth track reserved (always empty) so this bar's ticks line up
-     vertically with the objective bar's in the same card. */
-  grid-template-columns: minmax(0, 1fr) 118px 150px 96px;
+  grid-template-columns: minmax(0, 1fr) 118px 150px 104px;
   gap: 14px;
-  padding: 9px 15px 9px 47px;
+  padding: 9px 16px 9px 48px;
   align-items: center;
   width: 100%;
   background: none;
@@ -369,6 +299,11 @@
   text-align: left;
   cursor: pointer;
   color: inherit;
+  transition: background-color 140ms var(--ease-out);
+}
+
+.obj-kr-row:hover {
+  background: var(--bg-hover);
 }
 
 .obj-kr-row:focus-visible {
@@ -382,7 +317,7 @@
 }
 
 .obj-kr-name {
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--obj-text-mid);
   white-space: nowrap;
   overflow: hidden;
@@ -391,11 +326,12 @@
 
 .obj-kr-row.selected .obj-kr-name {
   color: var(--obj-text);
+  font-weight: 500;
 }
 
 .obj-kr-value {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--obj-text-dim);
   white-space: nowrap;
   overflow: hidden;
@@ -404,26 +340,23 @@
 
 .obj-kr-percent {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--obj-text-dim);
-  width: 30px;
+  width: 34px;
   text-align: right;
   flex-shrink: 0;
 }
 
 /* ===== Diagnostic callout ===== */
 
-/* Sits directly under the cards (feedback: bottom-pinning read as a
-   rendering fault with a short list — deliberate reversal of the R2b
-   reference, which pins it to the column bottom). */
 .obj-callout {
   display: flex;
   align-items: flex-start;
-  gap: 9px;
+  gap: 10px;
   padding: 12px 14px;
   background: var(--obj-amber-tint);
   border: 1px solid var(--obj-amber-border);
-  border-radius: 10px;
+  border-radius: var(--radius-sm);
 }
 
 .obj-callout-dot {
@@ -436,8 +369,8 @@
 }
 
 .obj-callout-text {
-  font-size: 12px;
-  line-height: 1.55;
+  font-size: var(--text-sm);
+  line-height: 1.5;
   color: var(--obj-amber-text);
 }
 
@@ -446,35 +379,36 @@
 .obj-card-panel {
   background: var(--obj-surface);
   border: 1px solid var(--obj-border);
-  border-radius: 14px;
+  border-radius: var(--radius-md);
   display: flex;
   flex-direction: column;
 }
 
 .obj-panel-eyebrow {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.14em;
-  color: var(--obj-text-faint);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--obj-text);
   margin: 0;
 }
 
 /* --- Trajectory --- */
 
 .obj-trajectory {
-  padding: 16px 18px;
-  gap: 12px;
+  padding: 18px 20px;
+  gap: 10px;
 }
 
 .obj-trajectory-title {
-  font-size: 14.5px;
+  font-size: var(--text-body);
   font-weight: 500;
-  color: var(--obj-text);
+  color: var(--obj-text-soft);
   margin: 0;
 }
 
 .obj-trajectory-sub {
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--obj-text-meta);
   margin: 0;
   white-space: nowrap;
@@ -488,7 +422,6 @@
   display: block;
 }
 
-/* SVG presentation via classes (SVG attrs can't take var(); CSS can). */
 .obj-tj-grid {
   stroke: var(--obj-grid);
   stroke-width: 1;
@@ -503,7 +436,7 @@
 .obj-tj-xlab,
 .obj-tj-endlab {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 9.5px;
 }
 
 .obj-tj-ylab { fill: var(--obj-text-ghost); }
@@ -536,16 +469,16 @@
 }
 
 .obj-trajectory-empty {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--obj-text-dim);
-  padding: 24px 0 40px;
+  padding: 24px 0 36px;
 }
 
 .obj-legend {
   display: flex;
   align-items: center;
   gap: 18px;
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--obj-text-meta);
 }
 
@@ -569,10 +502,10 @@
   );
 }
 
-/* --- Why it is behind --- */
+/* --- Why it is behind / Pace check --- */
 
 .obj-why {
-  padding: 16px 18px;
+  padding: 18px 20px;
   gap: 12px;
 }
 
@@ -584,13 +517,13 @@
 }
 
 .obj-why-label {
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--obj-text-soft);
 }
 
 .obj-why-value {
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--obj-text);
   white-space: nowrap;
 }
@@ -605,8 +538,8 @@
 }
 
 .obj-why-note {
-  font-size: 12px;
-  line-height: 1.55;
+  font-size: var(--text-sm);
+  line-height: 1.5;
   color: var(--obj-text-dim);
   margin: 0;
 }
@@ -615,30 +548,31 @@
 
 .obj-rollup {
   margin-top: auto;
-  padding: 14px 16px;
-  gap: 7px;
+  padding: 16px 20px;
+  gap: 8px;
 }
 
 .obj-rollup-number-row {
   display: flex;
   align-items: baseline;
-  gap: 9px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
 .obj-rollup-number {
   font-family: var(--font-mono);
-  font-size: 26px;
+  font-size: var(--text-kpi);
+  font-weight: 700;
   color: var(--obj-text);
   line-height: 1;
 }
 
 .obj-rollup-number small {
-  font-size: 15px;
+  font-size: 16px;
 }
 
 .obj-rollup-caption {
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--obj-text-meta);
 }
 
@@ -659,7 +593,7 @@
 }
 
 .obj-rollup-footer {
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--obj-text-meta);
 }
 
@@ -667,7 +601,7 @@
   grid-column: 1 / -1;
 }
 
-/* ===== Responsive (2a tiers — nothing hidden, only re-stacked) ===== */
+/* ===== Responsive ===== */
 
 @media (max-width: 1100px) {
   .obj-board {
@@ -676,9 +610,6 @@
 
   .obj-right {
     display: grid;
-    /* minmax cannot nest — `minmax(280px, minmax(0, 1fr))` invalidates the
-       whole declaration. minmax(280px, 1fr): cards never shrink below
-       280px, share the rest. */
     grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
     align-items: start;
   }
@@ -716,7 +647,6 @@
   }
 
   .obj-kr-row .obj-kr-reserved { display: none; }
-
   .obj-kr-row .obj-kr-name { grid-area: name; }
   .obj-kr-row .obj-kr-value { grid-area: value; justify-self: end; }
   .obj-kr-row .obj-bar-cell { grid-area: bar; }

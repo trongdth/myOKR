@@ -21,7 +21,7 @@ export default function SuggestedHabits({ existingNames, onAdd }: SuggestedHabit
 
   return (
     <div className="suggested-habits">
-      <div className="suggested-title">SUGGESTED — ONE CLICK TO ADD</div>
+      <div className="suggested-title">Suggested habits</div>
       {chips.length === 0 ? (
         <div className="suggested-none">All suggested habits are already added.</div>
       ) : (
@@ -40,8 +40,7 @@ export default function SuggestedHabits({ existingNames, onAdd }: SuggestedHabit
         </div>
       )}
       <div className="suggested-footer">
-        A habit needs a cue and a size you can't fail at. Two or three is plenty — the
-        empty state offers these instead of a blank field.
+        A habit needs a clear cue and a size you can finish every day. Start with two or three.
       </div>
     </div>
   );

@@ -42,7 +42,7 @@ export default function ReflectStep({
               placeholder={prompt.type === 'one_change'
                 ? 'One sentence is enough.'
                 : prompt.type === 'at_risk'
-                  ? 'Name the blocker — or drop what keeps carrying over.'
+                  ? 'Name the blocker, or drop what keeps carrying over.'
                   : 'What happened, in your own words?'}
               rows={prompt.type === 'one_change' ? 2 : 3}
               aria-label={prompt.text}
@@ -52,7 +52,7 @@ export default function ReflectStep({
       </div>
 
       <div className="rw-reflect-footnote">
-        <PenLine size={13} className="icon-inline" /> Answers autosave — finish the review when you're ready.
+        <PenLine size={13} className="icon-inline" /> Answers autosave. Finish the review when you're ready.
       </div>
     </div>
   );

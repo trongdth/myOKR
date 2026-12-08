@@ -14,7 +14,6 @@ export function HelpHeader({ active }: HelpHeaderProps) {
   return (
     <div className="tasks-view-header help-header">
       <div className="tasks-header-left">
-        <h2 className="plan-header-eyebrow tasks-title">HELP &amp; TOUR</h2>
         <div className="plan-header-title-row">
           <h1 className="plan-header-title help-header-title">{title}</h1>
         </div>

@@ -104,7 +104,8 @@ test.describe('Focus shell — Session tab (ticket 02)', () => {
 
     await expect(page.locator('.focus-shell .timer-section')).toBeVisible();
     await expect(page.locator('.active-task-card')).toBeVisible();
-    await expect(page.locator('.active-task-card')).toContainText('Refactor auth module');
+    // Seed #1 NOW under OPT-A (ADR-0021) is overdue task-5 ("Plan sprint retrospective").
+    await expect(page.locator('.active-task-card')).toContainText('Plan sprint retrospective');
   });
 });
 
@@ -134,7 +135,7 @@ test.describe('Session-of label + Active Task Card (ticket 03)', () => {
 
     const label = page.locator('.timer-session-of');
     await expect(label).toBeVisible();
-    await expect(label).toContainText('SESSION 3 OF 5');
+    await expect(label).toContainText('Session 3 of 5');
   });
 
   test('session-of label is hidden when no task is active', async ({ page }) => {
@@ -397,7 +398,7 @@ test.describe('Bottom utility bar + Stats widget (ticket 04)', () => {
     // DailyRecord.completedPomodoros.
     const stats = page.locator('.session-bottom-bar-stats');
     await expect(stats).toBeVisible();
-    await expect(stats.locator('.session-stats-label')).toHaveText('sessions today');
+    await expect(stats.locator('.session-stats-label')).toHaveText('Sessions today');
     // Today's seeded count is 3 — a real number, not 0.
     const count = await stats.locator('.session-stats-count').textContent();
     expect(Number(count)).toBeGreaterThan(0);
@@ -420,7 +421,7 @@ test.describe('Bottom utility bar + Stats widget (ticket 04)', () => {
     // assert them separately.
     const stats = page.locator('.session-bottom-bar-stats');
     await expect(stats.locator('.session-stats-count')).toHaveText('0', { timeout: 5000 });
-    await expect(stats.locator('.session-stats-label')).toHaveText('sessions today');
+    await expect(stats.locator('.session-stats-label')).toHaveText('Sessions today');
   });
 
   test('audio widget shows the active ambient preset (ticket 06)', async ({ page }) => {
@@ -522,7 +523,7 @@ test.describe('Queue widget + Day-plan picker (ticket 05)', () => {
     const queue = page.locator('.queue-widget');
     await expect(queue).toBeVisible();
     // Eyebrow label is the "UP NEXT IN QUEUE" caption.
-    await expect(queue.locator('.queue-eyebrow')).toHaveText(/up next in queue/i);
+    await expect(queue.locator('.queue-eyebrow')).toHaveText(/^up next$/i);
     // The preview must NOT be the active task title (it's the NEXT one).
     await expect(queue).not.toContainText('Design new dashboard layout');
     // The preview string is a non-empty task title.

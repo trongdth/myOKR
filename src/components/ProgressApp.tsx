@@ -159,10 +159,7 @@ export default function ProgressApp({ tab }: ProgressAppProps) {
 
   return (
     <div className="pomodoro-container progress-shell">
-      {/* R3 frame modifier: the Objectives tab's spec carries its own main
-          column padding (28px 32px) and rhythm (18px); sibling tabs keep the
-          shared 20px shell (cross-group padding parity). */}
-      <div className={`progress-shell-inner${tab === 'objectives-progress' ? ' progress-shell-inner--r3' : ''}`}>
+      <div className="progress-shell-inner">
         <ProgressHeader
           activeCycle={activeCycle}
           title={headerTitle}
@@ -182,7 +179,7 @@ export default function ProgressApp({ tab }: ProgressAppProps) {
             onConfirm={handleReopenReview}
             title="Reopen review"
             message={reviewSelection
-              ? `“${formatWeekLabel(reviewSelection.weekStart)}” returns to a draft — your answers stay. Key results re-sync when you finish it again.`
+              ? `“${formatWeekLabel(reviewSelection.weekStart)}” returns to a draft. Your answers stay, and key results re-sync when you finish it again.`
               : ''}
             confirmText="Reopen"
             cancelText="Cancel"

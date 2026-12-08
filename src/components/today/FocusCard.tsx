@@ -34,7 +34,7 @@ export default function FocusCard({ task, kr, objective, rank, isTop, maxShare, 
       borderRadius: '12px',
       padding: '1.25rem 1.5rem',
       position: 'relative',
-      transition: 'all var(--transition-normal)',
+      transition: 'border-color var(--transition-normal), background-color var(--transition-normal)',
     }}>
       {/* Rank badge */}
       <span style={{

@@ -68,7 +68,7 @@ test.describe('Desktop: OKR Workflow', () => {
   test.beforeEach(async ({ page }) => {
     await waitForApp(page);
     await navDesktop(page, 'OKRs');
-    await expect(page.locator('.okr-container h2.tasks-title', { hasText: 'PLAN' })).toBeVisible();
+    await expect(page.locator('.okr-container h1.plan-header-title', { hasText: 'Objectives' })).toBeVisible();
   });
 
   test('Help & tour button in sidebar renders a question mark icon', async ({ page }) => {
@@ -228,7 +228,7 @@ test.describe('Mobile: Core Workflows', () => {
 
   test('navigate and create objective', async ({ page }) => {
     await navMobile(page, 'OKRs');
-    await expect(page.locator('.okr-container h2.tasks-title', { hasText: 'PLAN' })).toBeVisible();
+    await expect(page.locator('.okr-container h1.plan-header-title', { hasText: 'Objectives' })).toBeVisible();
 
     await page.locator('.okr-new-objective-btn').click();
     const form = page.locator('.okr-new-obj-form');

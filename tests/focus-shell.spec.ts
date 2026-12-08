@@ -51,26 +51,16 @@ test.describe('Focus shell — Day plan tab (ticket 01)', () => {
     await expect(page.locator('.focus-header-title')).toHaveText('Sunday, 24 May');
   });
 
-  test('header shows a FOCUS eyebrow above the date title (ticket 01)', async ({ page }) => {
-    // Mirrors the Plan group's PLAN eyebrow (.plan-header-eyebrow). The eyebrow
-    // is a group marker on the shared FocusHeader, so it shows on all three
-    // Focus-group tabs; this test covers the Day plan tab, and the Session /
-    // Habits variants are covered below.
-    const eyebrow = page.locator('.focus-header .plan-header-eyebrow');
-    await expect(eyebrow).toBeVisible();
-    await expect(eyebrow).toHaveText('FOCUS');
-  });
+  test('header omits legacy uppercase FOCUS eyebrow across all Focus tabs (Obsidian Studio v2)', async ({ page }) => {
+    await expect(page.locator('.focus-header .plan-header-eyebrow')).toHaveCount(0);
 
-  test('FOCUS eyebrow also shows on the Session tab', async ({ page }) => {
     await page.locator('button:has-text("Session")').first().click();
     await page.waitForTimeout(200);
-    await expect(page.locator('.focus-header .plan-header-eyebrow')).toHaveText('FOCUS');
-  });
+    await expect(page.locator('.focus-header .plan-header-eyebrow')).toHaveCount(0);
 
-  test('FOCUS eyebrow also shows on the Habits tab', async ({ page }) => {
     await page.locator('button:has-text("Habits")').first().click();
     await page.waitForTimeout(200);
-    await expect(page.locator('.focus-header .plan-header-eyebrow')).toHaveText('FOCUS');
+    await expect(page.locator('.focus-header .plan-header-eyebrow')).toHaveCount(0);
   });
 
   test('old "Today\'s Focus" header is gone', async ({ page }) => {
@@ -126,7 +116,8 @@ test.describe('Focus shell — Day plan tab (ticket 01)', () => {
   });
 
   test('NOW status pill mirrors the linked KR confidence — at_risk shows red "At Risk"', async ({ page }) => {
-    // Seed default: NOW is task-6 "Refactor auth module" → kr-2 (at_risk).
+    // Lock the day plan to task-6 "Refactor auth module" → kr-2 (at_risk).
+    await lockDayPlanTo(page, ['task-6']);
     await expect(page.locator('.today-now-title')).toHaveText('Refactor auth module');
     await expectNowPill(page, { text: 'At Risk', cls: 'at-risk', rgb: 'rgb(244, 63, 94)' }); // var(--color-risk)
   });
@@ -161,7 +152,7 @@ test.describe('Focus shell — Day plan tab (ticket 01)', () => {
     });
     await lockDayPlanTo(page, ['task-ns']);
     await expect(page.locator('.today-now-title')).toHaveText('Draft blog launch post');
-    await expectNowPill(page, { text: 'Not Set', cls: 'not-set', rgb: 'rgb(113, 113, 122)' }); // var(--text-muted)
+    await expectNowPill(page, { text: 'Not Set', cls: 'not-set', rgb: 'rgb(124, 135, 155)' }); // var(--text-muted)
   });
 
   test('NOW status pill — task without a KR link shows no pill at all', async ({ page }) => {
@@ -171,7 +162,7 @@ test.describe('Focus shell — Day plan tab (ticket 01)', () => {
     await expect(page.locator('.today-now-title')).toHaveText('Write API documentation');
     await expect(page.locator('.today-now-status-pill')).toHaveCount(0);
     // The rank badge stays.
-    await expect(page.locator('.today-now-rank-pill')).toHaveText('NOW · #1');
+    await expect(page.locator('.today-now-rank-pill')).toHaveText('Now');
   });
 
   test('padding parity with the Plan-group shell across responsive tiers', async ({ page }) => {

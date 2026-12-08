@@ -29,7 +29,6 @@ export function ProgressHeader({
   return (
     <div className={`tasks-view-header progress-header${alignEnd ? ' align-end' : ''}`}>
       <div className="tasks-header-left">
-        <h2 className="plan-header-eyebrow tasks-title">PROGRESS</h2>
         <div className="plan-header-title-row">
           <h1 className="plan-header-title">{cycleTitle}</h1>
           {badge}

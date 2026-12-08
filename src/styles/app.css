@@ -1,29 +1,29 @@
 /*
-  myOKR — App Layout & Sidebar Navigation
-  Dark Techy Theme — matching global.css design tokens
+  myOKR — App Layout & Sidebar Navigation (Obsidian Studio v2)
+  Tokens only (zero raw hex, zero transition: all).
 */
 
 /* ===== APP LAYOUT ===== */
 .app-layout {
   display: flex;
-  /* Fixed-viewport app shell: the sidebar stays put and .app-main is the
-     single scroller (the window itself never scrolls). This is what lets
-     in-content sticky affordances (e.g. the Tasks quick-add bar) pin. */
+  /* Fixed-viewport app shell: sidebar stays put, .app-main is the single
+     scroller so sticky in-content affordances (Tasks quick-add, Review rail) pin. */
   height: 100vh;
   overflow: hidden;
   width: 100%;
+  background: var(--bg-primary);
 }
 
 /* ===== SIDEBAR ===== */
 .app-sidebar {
-  width: 212px;
+  width: 220px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg-secondary);
-  border-right: 1px solid var(--border-color);
-  padding: 1em 0.5em;
-  gap: 0.25em;
+  border-right: 1px solid var(--border-subtle);
+  padding: 16px 10px 14px;
+  gap: 4px;
   position: sticky;
   top: 0;
   height: 100vh;
@@ -33,69 +33,75 @@
 .app-sidebar-logo {
   display: flex;
   align-items: center;
-  gap: 0.6em;
-  padding: 0.5em 0.75em;
-  margin-bottom: 1.25em;
+  gap: 10px;
+  padding: 6px 10px;
+  margin-bottom: 18px;
   text-decoration: none;
   color: var(--text-primary);
 }
 
 .app-sidebar-logo-icon {
-  font-size: 1.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   line-height: 1;
+  flex-shrink: 0;
 }
 
 .app-sidebar-logo-text {
-  font-size: 1.1rem;
+  font-size: var(--text-brand);
   font-weight: 700;
   background: var(--accent-gradient);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   background-clip: text;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.03em;
+  line-height: 1;
 }
 
 .app-sidebar-nav {
   display: flex;
   flex-direction: column;
-  gap: 0.2em;
+  gap: 4px;
   flex: 1;
 }
 
 .sidebar-nav-item {
   display: flex;
   align-items: center;
-  gap: 0.75em;
-  padding: 0.7em 0.85em;
+  gap: 10px;
+  padding: 8px 12px;
   border: none;
-  border-radius: 10px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-muted);
   font-family: inherit;
-  font-size: 0.92rem;
+  font-size: var(--text-body);
   font-weight: 500;
   cursor: pointer;
-  transition: color 200ms ease, background-color 200ms ease, border-color 200ms ease, box-shadow 200ms ease, opacity 200ms ease, transform 200ms ease;
+  transition:
+    color var(--transition-fast),
+    background-color var(--transition-fast);
   text-align: left;
   width: 100%;
   position: relative;
 }
 
 .sidebar-nav-item.sub-item {
-  padding-left: 42px;
-  font-size: 0.85rem;
-  color: #727C8C;
+  padding: 7px 12px 7px 38px;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
   font-weight: 400;
 }
 
 .sidebar-nav-item:hover {
   color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .sidebar-nav-item.active {
-  color: #EDF0F5;
-  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.06);
   font-weight: 500;
 }
 
@@ -103,12 +109,18 @@
   display: none;
 }
 
+.sidebar-nav-item:focus-visible,
+.sidebar-nav-header:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
 .sidebar-nav-icon {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   flex-shrink: 0;
 }
 
@@ -126,32 +138,43 @@
   gap: 2px;
 }
 
+.nav-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 2px;
+}
+
 .sidebar-nav-header {
   display: flex;
   align-items: center;
-  gap: 0.75em;
-  padding: 0.55em 0.85em;
-  color: #8A93A3;
+  gap: 10px;
+  padding: 8px 12px;
+  color: var(--text-secondary);
+  font-family: inherit;
   font-weight: 500;
-  font-size: 0.92rem;
+  font-size: var(--text-body);
   width: 100%;
   border: none;
   background: transparent;
   cursor: pointer;
   border-radius: 8px;
   text-align: left;
-  transition: all 0.15s ease;
+  transition:
+    color var(--transition-fast),
+    background-color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .sidebar-nav-header:hover {
   color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .sidebar-nav-header.active,
 .nav-group.has-active .sidebar-nav-header {
-  color: #EAF6FA;
-  background: rgba(34, 211, 238, 0.10);
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--color-primary) 9%, transparent);
   box-shadow: inset 2px 0 0 var(--color-primary);
   font-weight: 600;
 }
@@ -165,111 +188,113 @@
   margin-left: auto;
   display: flex;
   align-items: center;
-  color: #727C8C;
-  transition: color 0.15s ease;
+  color: var(--text-tertiary);
+  transition: color var(--transition-fast);
 }
 
 .sidebar-nav-header:hover .group-chevron,
 .sidebar-nav-header.active .group-chevron {
-  color: var(--color-primary);
+  color: var(--text-secondary);
 }
 
 .sidebar-divider {
   width: 100%;
   height: 1px;
-  background: var(--border-color);
-  margin: 0.75em 0;
+  background: var(--border-subtle);
+  margin: 10px 0;
 }
 
 /* ===== SIDEBAR BOTTOM SECTION ===== */
 .sidebar-bottom-section {
   margin-top: auto;
-  padding-top: 0.75em;
-  border-top: 1px solid var(--border-color);
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .sidebar-nav-item.bottom-item {
   display: flex;
   align-items: center;
-  gap: 0.75em;
-  padding: 0.55em 0.85em;
-  color: #8A93A3;
+  gap: 10px;
+  padding: 8px 12px;
+  color: var(--text-secondary);
   font-weight: 500;
-  font-size: 0.92rem;
+  font-size: var(--text-body);
   width: 100%;
   border: none;
   background: transparent;
   cursor: pointer;
   border-radius: 8px;
   text-align: left;
-  transition: all 0.15s ease;
+  transition:
+    color var(--transition-fast),
+    background-color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .sidebar-nav-item.bottom-item:hover {
   color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .sidebar-nav-item.bottom-item.active {
-  color: #EAF6FA;
-  background: rgba(34, 211, 238, 0.10);
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--color-primary) 9%, transparent);
   box-shadow: inset 2px 0 0 var(--color-primary);
   font-weight: 600;
 }
 
+.sidebar-nav-item.bottom-item.active .sidebar-nav-icon {
+  color: var(--color-primary);
+}
+
 .sidebar-nav-item.bottom-item.help-item {
-  padding-left: 0.85em;
+  padding-left: 12px;
 }
 
 .sync-status-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   margin-left: auto;
-  background: #6B7280;
-  transition: background 0.2s ease, box-shadow 0.2s ease;
+  background: var(--text-tertiary);
+  transition: background-color var(--transition-fast);
 }
 
 .sync-status-dot.connected {
-  background: #10B981;
-  box-shadow: 0 0 6px rgba(16, 185, 129, 0.4);
+  background: var(--accent-emerald);
 }
 
 .sync-status-dot.disconnected {
-  background: #6B7280;
+  background: var(--text-tertiary);
 }
 
 .sidebar-version-tag {
-  padding: 0.5em 0.85em 0.25em;
-  font-size: 0.75rem;
-  color: var(--text-muted);
+  padding: 8px 12px 2px;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
 }
-
-/* (Settings styles live in src/styles/settings.css — mirrors .focus-shell / .progress-shell) */
-
-/* (Help & tour styles live in src/styles/help.css — mirrors .focus-shell / .progress-shell / .settings-shell) */
 
 /* ===== MAIN CONTENT ===== */
 .app-main {
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  padding: 1em 1.5em 2em;
+  padding: 0;
 }
 
-/* ===== PAGE SHELL (centered content container — see docs/design-system.md) ===== */
+/* ===== PAGE SHELL ===== */
 .page-shell {
   width: 100%;
-  max-width: 1180px;
+  max-width: var(--shell-max-width);
   margin: 0 auto;
-  padding-inline: var(--space-8); /* 32px gutters */
+  padding-inline: var(--shell-pad-x);
   box-sizing: border-box;
 }
 
-/* 12-column grid utility — children place themselves with grid-column. */
 .page-shell.cols-12 {
   display: grid;
   grid-template-columns: repeat(12, 1fr);
@@ -281,27 +306,25 @@
   display: none;
 }
 
-/* ===== OVERLAY BACKDROP ===== */
 .sidebar-overlay {
   display: none;
 }
 
-/* ===== HAMBURGER BUTTON ===== */
 .hamburger-btn {
   display: none;
 }
 
-/* ===== RESPONSIVE — ICON RAIL (Turn-2/2a: 900–1279px) ===== */
+/* ===== RESPONSIVE — ICON RAIL (2a: 900–1279px) ===== */
 @media (min-width: 900px) and (max-width: 1279px) {
   .app-sidebar {
     width: 60px;
-    padding: 1em 0.25em;
+    padding: 16px 6px 14px;
   }
 
   .app-sidebar-logo {
     justify-content: center;
-    padding: 0.5em 0.25em;
-    margin-bottom: 1em;
+    padding: 6px 4px;
+    margin-bottom: 14px;
   }
 
   .app-sidebar-logo-text {
@@ -309,9 +332,10 @@
   }
 
   .sidebar-nav-item,
-  .sidebar-nav-header {
+  .sidebar-nav-header,
+  .sidebar-nav-item.bottom-item {
     justify-content: center;
-    padding: 0.7em 0.5em;
+    padding: 9px 6px;
   }
 
   .sidebar-nav-label,
@@ -329,22 +353,22 @@
     display: none;
   }
 
-  /* Highlight the Pomodoro header when one of its sub-sections is active. */
   .nav-group.has-active .sidebar-nav-header {
     color: var(--color-primary);
   }
 
-  /* Pomodoro sub-items: hidden inline, revealed as a hover flyout off the rail. */
+  /* Group sub-items: hidden inline, revealed as a crisp hover/focus flyout */
   .nav-group-items {
     display: none;
     position: absolute;
-    left: calc(100% + 6px);
+    left: calc(100% + 8px);
     top: 0;
-    min-width: 168px;
+    margin-top: 0;
+    min-width: 176px;
     flex-direction: column;
     gap: 2px;
     padding: 6px;
-    background: var(--bg-tertiary);
+    background: var(--bg-card);
     border: 1px solid var(--border-color);
     border-radius: 10px;
     box-shadow: var(--shadow-lg);
@@ -356,12 +380,11 @@
     display: flex;
   }
 
-  /* Inside the flyout, sub-items show their label again and lose the indent. */
   .nav-group-items .sidebar-nav-item,
   .nav-group-items .sidebar-nav-item.sub-item {
     display: flex;
     justify-content: flex-start;
-    padding-left: 0.85em;
+    padding: 8px 12px;
   }
 
   .nav-group-items .sidebar-nav-label {
@@ -371,93 +394,75 @@
 
 /* ===== RESPONSIVE — SLIDE-IN DRAWER (<900px) ===== */
 @media (max-width: 899px) {
-  /* Layout: column so topbar is above content */
   .app-layout {
     flex-direction: column;
   }
 
-  /* Sidebar: fixed, slides in from left */
   .app-sidebar {
     position: fixed;
     top: 0;
     left: 0;
-    width: 220px;
+    width: 224px;
     height: 100vh;
-    transform: translateX(-220px);
-    transition: transform 280ms cubic-bezier(0.4, 0, 0.2, 1);
+    transform: translateX(-224px);
+    transition: transform 240ms var(--ease-out);
     z-index: 200;
     border-right: 1px solid var(--border-color);
     border-bottom: none;
     flex-direction: column;
-    padding: 1em 0.5em;
+    padding: 16px 10px;
     overflow-y: auto;
     overflow-x: hidden;
-    /* Subtle glass effect on mobile */
-    background: rgba(18, 18, 26, 0.97);
+    background: color-mix(in srgb, var(--bg-secondary) 96%, transparent);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
-    box-shadow: 4px 0 24px rgba(0, 0, 0, 0.6);
+    box-shadow: var(--shadow-modal);
   }
 
-  /* Sidebar open state */
   .app-sidebar.sidebar-open {
     transform: translateX(0);
   }
 
-  /* Restore logo to vertical layout */
   .app-sidebar-logo {
-    margin-bottom: 1.25em;
+    margin-bottom: 16px;
     margin-right: 0;
-    padding: 0.5em 0.75em;
+    padding: 6px 10px;
   }
 
   .app-sidebar-logo-text {
     display: inline;
   }
 
-  /* Nav stays vertical */
   .app-sidebar-nav {
     flex-direction: column;
     flex: 1;
-    gap: 0.2em;
+    gap: 4px;
   }
 
-  /* Nav items keep labels */
   .sidebar-nav-label {
     display: inline;
   }
 
   .sidebar-nav-item {
-    padding: 0.7em 0.85em;
-    font-size: 0.92rem;
+    padding: 8px 12px;
+    font-size: var(--text-body);
     white-space: nowrap;
     justify-content: flex-start;
-  }
-
-  .sidebar-nav-item.active::before {
-    left: 0;
-    top: 50%;
-    bottom: auto;
-    transform: translateY(-50%);
-    width: 3px;
-    height: 60%;
-    border-radius: 0 3px 3px 0;
   }
 
   .sidebar-divider {
     display: block;
   }
 
-  /* Overlay backdrop */
   .sidebar-overlay {
     display: block;
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.55);
+    background: rgba(0, 0, 0, 0.58);
     backdrop-filter: blur(2px);
     -webkit-backdrop-filter: blur(2px);
     z-index: 199;
-    animation: overlay-fade-in 200ms ease forwards;
+    animation: overlay-fade-in 180ms var(--ease-out) forwards;
   }
 
   @keyframes overlay-fade-in {
@@ -465,20 +470,18 @@
     to   { opacity: 1; }
   }
 
-  /* Main content takes full width */
   .app-main {
-    padding: 52px 0 2em;
+    padding: 52px 0 0;
     width: 100%;
   }
 
-  /* Mobile topbar */
   .mobile-topbar {
     display: flex;
     align-items: center;
-    gap: 0.75em;
-    padding: 0.6em 1em;
+    gap: 10px;
+    padding: 8px 14px;
     background: var(--bg-secondary);
-    border-bottom: 1px solid var(--border-color);
+    border-bottom: 1px solid var(--border-subtle);
     position: fixed;
     top: 0;
     left: 0;
@@ -487,9 +490,12 @@
   }
 
   .mobile-topbar-logo {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
     font-size: 1rem;
     color: var(--text-primary);
-    letter-spacing: -0.01em;
+    letter-spacing: -0.02em;
   }
 
   .mobile-topbar-logo strong {
@@ -499,7 +505,6 @@
     background-clip: text;
   }
 
-  /* Hamburger button */
   .hamburger-btn {
     display: flex;
     flex-direction: column;
@@ -507,18 +512,18 @@
     gap: 5px;
     width: 36px;
     height: 36px;
-    padding: 6px;
+    padding: 7px;
     background: var(--bg-tertiary);
     border: 1px solid var(--border-color);
     border-radius: 8px;
     cursor: pointer;
     flex-shrink: 0;
-    transition: background 150ms ease, border-color 150ms ease;
+    transition: background-color var(--transition-fast), border-color var(--transition-fast);
   }
 
   .hamburger-btn:hover {
-    background: var(--bg-card);
-    border-color: var(--accent-cyan);
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
   }
 
   .hamburger-line {
@@ -527,11 +532,11 @@
     height: 2px;
     background: var(--text-secondary);
     border-radius: 2px;
-    transition: background 150ms ease;
+    transition: background-color var(--transition-fast);
   }
 
   .hamburger-btn:hover .hamburger-line {
-    background: var(--accent-cyan);
+    background: var(--text-primary);
   }
 }
 
@@ -541,7 +546,7 @@
   to { transform: rotate(360deg); }
 }
 
-/* ===== LOADING (boot screen, shown during initial async load) ===== */
+/* ===== LOADING ===== */
 .app-loading {
   display: flex;
   flex-direction: column;
@@ -552,18 +557,19 @@
   color: var(--text-primary);
   font-family: var(--font-sans);
 }
+
 .app-loading .spinner {
-  width: 40px;
-  height: 40px;
-  border: 3px solid rgba(6, 182, 212, 0.1);
-  border-top-color: var(--accent-cyan);
+  width: 36px;
+  height: 36px;
+  border: 2.5px solid color-mix(in srgb, var(--color-primary) 18%, transparent);
+  border-top-color: var(--color-primary);
   border-radius: 50%;
-  animation: spin 1s linear infinite;
-  margin-bottom: 1.25rem;
+  animation: spin 0.9s linear infinite;
+  margin-bottom: 16px;
 }
+
 .app-loading .loading-text {
-  font-size: 1rem;
+  font-size: var(--text-body);
   font-weight: 500;
-  letter-spacing: 0.025em;
   color: var(--text-secondary);
 }

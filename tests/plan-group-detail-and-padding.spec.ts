@@ -319,22 +319,22 @@ test.describe('Task detail — task delete confirmation', () => {
     await expect(modal).not.toContainText('sub-tasks');
   });
 
-  test('cancel is cyan-outlined and the action row hugs content right-aligned', async ({ page }) => {
+  test('cancel is hairline-outlined ghost and the action row hugs content right-aligned', async ({ page }) => {
     await page.locator('.board-task-card .card-title', { hasText: 'CCA Exam' }).click();
     await expect(page.locator('.task-detail-panel')).toBeVisible();
     await page.locator('.delete-task-btn').click();
     const modal = page.locator('.confirm-modal');
     await expect(modal).toBeVisible();
 
-    // Cancel: transparent fill + cyan outline + primary text — visible.
+    // Cancel: transparent fill + neutral hairline border (--border-color) + primary text.
     const cancel = await modal.locator('.confirm-cancel-btn').evaluate(el => {
       const s = getComputedStyle(el);
       return { borderColor: s.borderColor, borderWidth: s.borderTopWidth, bg: s.backgroundColor, color: s.color, grow: s.flexGrow };
     });
-    expect(cancel.borderColor, 'cyan outline (var(--color-primary))').toBe('rgb(34, 211, 238)');
+    expect(cancel.borderColor, 'obsidian hairline border (var(--border-color))').toBe('rgba(255, 255, 255, 0.09)');
     expect(cancel.borderWidth).toBe('1px');
     expect(cancel.bg, 'dialog surface shows through — no low-contrast fill').toBe('rgba(0, 0, 0, 0)');
-    expect(cancel.color, 'primary text (var(--text-primary))').toBe('rgb(228, 228, 231)');
+    expect(cancel.color, 'primary text (var(--text-primary))').toBe('rgb(237, 241, 247)');
     expect(cancel.grow, 'hugs content — not stretched across the modal').toBe('0');
 
     // Actions row sits at the end, matching the expected design.
@@ -342,7 +342,7 @@ test.describe('Task detail — task delete confirmation', () => {
     expect(justify).toBe('flex-end');
 
     // Title is plain primary text — the color lives on the destructive action.
-    expect(await modal.locator('h3.prioritize-title').evaluate(el => getComputedStyle(el).color)).toBe('rgb(228, 228, 231)');
+    expect(await modal.locator('h3.prioritize-title').evaluate(el => getComputedStyle(el).color)).toBe('rgb(237, 241, 247)');
 
     // Delete action: salmon danger fill with dark on-danger text.
     const confirm = await modal.locator('.confirm-danger-btn').evaluate(el => {
@@ -350,7 +350,7 @@ test.describe('Task detail — task delete confirmation', () => {
       return { bg: s.backgroundColor, color: s.color };
     });
     expect(confirm.bg, 'salmon fill (var(--color-danger))').toBe('rgb(232, 121, 117)');
-    expect(confirm.color, 'dark on-danger text (var(--bg-primary), same treatment as .btn)').toBe('rgb(10, 10, 15)');
+    expect(confirm.color, 'dark on-danger text (var(--bg-primary), same treatment as .btn)').toBe('rgb(11, 14, 20)');
   });
 });
 

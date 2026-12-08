@@ -48,9 +48,8 @@ export default function HelpApp({ onLaunchTour }: HelpAppProps) {
               <section className="help-panel-card" aria-labelledby="help-loop-heading">
                 <div className="panel-header-row">
                   <h3 id="help-loop-heading" className="panel-eyebrow">
-                    THE MYOKR LOOP
+                    The myOKR loop
                   </h3>
-                  <span className="help-card-meta">3 core workflows</span>
                 </div>
 
                 <div className="help-loop-list">
@@ -60,7 +59,7 @@ export default function HelpApp({ onLaunchTour }: HelpAppProps) {
                     </div>
                     <div className="help-loop-body">
                       <div className="help-loop-head">
-                        <span className="help-row-title">1 · Plan Objectives &amp; Key Results</span>
+                        <span className="help-row-title">Plan Objectives &amp; Key Results</span>
                         <button
                           type="button"
                           className="help-jump-btn"
@@ -85,7 +84,7 @@ export default function HelpApp({ onLaunchTour }: HelpAppProps) {
                     </div>
                     <div className="help-loop-body">
                       <div className="help-loop-head">
-                        <span className="help-row-title">2 · Execute in Focus</span>
+                        <span className="help-row-title">Execute in Focus</span>
                         <button
                           type="button"
                           className="help-jump-btn"
@@ -97,7 +96,7 @@ export default function HelpApp({ onLaunchTour }: HelpAppProps) {
                       </div>
                       <p className="help-row-desc">
                         Link tasks to Key Results in <strong>Plan → Tasks</strong>, then let{' '}
-                        <strong>Day plan</strong> rank today&apos;s queue by Eisenhower priority, effort vs. cycle time, and KR confidence. Run Pomodoro blocks in{' '}
+                        <strong>Day plan</strong> rank today&apos;s queue by importance (Eisenhower priority, KR confidence, bucket) and task deadline. Run Pomodoro blocks in{' '}
                         <strong>Session</strong> with procedural ambient soundscapes and log daily consistency in{' '}
                         <strong>Habits</strong>.
                       </p>
@@ -110,7 +109,7 @@ export default function HelpApp({ onLaunchTour }: HelpAppProps) {
                     </div>
                     <div className="help-loop-body">
                       <div className="help-loop-head">
-                        <span className="help-row-title">3 · Review in Progress</span>
+                        <span className="help-row-title">Review in Progress</span>
                         <button
                           type="button"
                           className="help-jump-btn"
@@ -134,7 +133,7 @@ export default function HelpApp({ onLaunchTour }: HelpAppProps) {
               <section className="help-panel-card" aria-labelledby="help-practices-heading">
                 <div className="panel-header-row">
                   <h3 id="help-practices-heading" className="panel-eyebrow">
-                    EFFECTIVE OKR PRACTICES
+                    Effective OKR practices
                   </h3>
                 </div>
 
@@ -170,9 +169,8 @@ export default function HelpApp({ onLaunchTour }: HelpAppProps) {
               <section className="help-panel-card" aria-labelledby="help-tour-heading">
                 <div className="panel-header-row">
                   <h3 id="help-tour-heading" className="panel-eyebrow">
-                    INTERACTIVE PRODUCT TOUR
+                    Interactive product tour
                   </h3>
-                  <span className="help-pill-mono">3 slides</span>
                 </div>
 
                 <p className="help-row-desc">
@@ -194,7 +192,7 @@ export default function HelpApp({ onLaunchTour }: HelpAppProps) {
               <section className="help-panel-card" aria-labelledby="help-tips-heading">
                 <div className="panel-header-row">
                   <h3 id="help-tips-heading" className="panel-eyebrow">
-                    QUICK TIPS
+                    Quick tips
                   </h3>
                 </div>
 
@@ -220,7 +218,7 @@ export default function HelpApp({ onLaunchTour }: HelpAppProps) {
                     <div className="help-tip-copy">
                       <span className="help-row-title">Instant offline saves</span>
                       <span className="help-row-desc">
-                        Every edit writes locally to your Automerge CRDT document first—no account required and zero network latency.
+                        Every edit writes locally to your Automerge CRDT document first, with no account required and zero network latency.
                       </span>
                     </div>
                   </div>
@@ -236,9 +234,8 @@ export default function HelpApp({ onLaunchTour }: HelpAppProps) {
               <section className="help-panel-card" aria-labelledby="help-about-heading">
                 <div className="panel-header-row">
                   <h3 id="help-about-heading" className="panel-eyebrow">
-                    APPLICATION &amp; AUTHOR
+                    Application &amp; author
                   </h3>
-                  <span className="help-pill-mono">v{__APP_VERSION__}</span>
                 </div>
 
                 <div className="help-about-hero">
@@ -298,7 +295,7 @@ export default function HelpApp({ onLaunchTour }: HelpAppProps) {
               <section className="help-panel-card" aria-labelledby="help-arch-heading">
                 <div className="panel-header-row">
                   <h3 id="help-arch-heading" className="panel-eyebrow">
-                    PRIVACY &amp; ARCHITECTURE
+                    Privacy &amp; architecture
                   </h3>
                 </div>
 

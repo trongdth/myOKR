@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { Plus } from 'lucide-react';
 import DayPlanBody from './DayPlanBody';
 import SessionView from './focus/SessionView';
 import HabitsApp from './HabitsApp';
@@ -18,17 +19,12 @@ interface FocusAppProps {
   onGoToTasks: () => void;
 }
 
-/**
- * Focus-group shell — Day plan / Session / Habits behind one tab strip, mirroring
- * the Plan group's one-screen-tabbed structure (ADR-0014). A header + tab strip
- * wrap the existing screen bodies. "Plan day" opens the preview-and-commit
- * modal (2026-08-16); the shell persists the accepted plan and signals the
- * Day plan body to reload from it.
- */
 export default function FocusApp({ tab, requestedTaskId, onRequestedTaskConsumed, onStartTask, onGoToTasks }: FocusAppProps) {
   const [planModalOpen, setPlanModalOpen] = useState(false);
   const [acceptSignal, setAcceptSignal] = useState(0);
   const [activeCycle, setActiveCycle] = useState<OKRCycle | null>(null);
+  const [habitsView, setHabitsView] = useState<'week' | 'month'>('week');
+  const [habitsAddOpen, setHabitsAddOpen] = useState(false);
 
   useEffect(() => {
     const load = () => {
@@ -47,10 +43,42 @@ export default function FocusApp({ tab, requestedTaskId, onRequestedTaskConsumed
     setPlanModalOpen(false);
   };
 
+  const habitsHeaderControls = tab === 'habits' ? (
+    <div className="focus-habits-controls">
+      <div className="habits-view-toggle" role="group" aria-label="Habits view">
+        <button
+          type="button"
+          className={`habits-view-btn${habitsView === 'week' ? ' active' : ''}`}
+          onClick={() => setHabitsView('week')}
+        >
+          Week
+        </button>
+        <button
+          type="button"
+          className={`habits-view-btn${habitsView === 'month' ? ' active' : ''}`}
+          onClick={() => setHabitsView('month')}
+        >
+          Month
+        </button>
+      </div>
+      <button
+        type="button"
+        className="btn habits-new-btn"
+        onClick={() => setHabitsAddOpen(s => !s)}
+      >
+        <Plus size={14} strokeWidth={2.5} /> New habit
+      </button>
+    </div>
+  ) : null;
+
   return (
-    <div className="pomodoro-container focus-shell">
+    <div className={`pomodoro-container focus-shell${tab === 'session' ? ' focus-shell--session' : ''}`}>
       <div className="focus-shell-inner">
-        <FocusHeader onPlanDay={handlePlanDay} showPlanDay={tab === 'day-plan'} />
+        <FocusHeader
+          onPlanDay={handlePlanDay}
+          showPlanDay={tab === 'day-plan'}
+          rightSlot={habitsHeaderControls}
+        />
         <FocusTabStrip active={tab} cycleLabel={cycleWeekLabel(activeCycle)} />
         {tab === 'day-plan' && (
           <DayPlanBody
@@ -62,7 +90,15 @@ export default function FocusApp({ tab, requestedTaskId, onRequestedTaskConsumed
         {tab === 'session' && (
           <SessionView requestedTaskId={requestedTaskId} onRequestedTaskConsumed={onRequestedTaskConsumed} />
         )}
-        {tab === 'habits' && <HabitsApp />}
+        {tab === 'habits' && (
+          <HabitsApp
+            embedded
+            view={habitsView}
+            onViewChange={setHabitsView}
+            showAddForm={habitsAddOpen}
+            onShowAddFormChange={setHabitsAddOpen}
+          />
+        )}
         {planModalOpen && (
           <PlanDayModal
             onClose={() => setPlanModalOpen(false)}

@@ -15,11 +15,11 @@ interface HabitAnalyticsProps {
 export default function HabitAnalytics({ analytics }: HabitAnalyticsProps) {
   return (
     <div className="habit-analytics">
-      <div className="analytics-title">CONSISTENCY — LAST 30 DAYS</div>
+      <div className="analytics-title">30-day consistency</div>
 
       {analytics.isEmpty ? (
         <div className="analytics-empty">
-          No habit data in the last 30 days yet — tick a few days to see your consistency here.
+          No habit data in the last 30 days yet. Tick a few days to track consistency.
         </div>
       ) : (
         <>
@@ -48,8 +48,9 @@ export default function HabitAnalytics({ analytics }: HabitAnalyticsProps) {
           {analytics.weakDay && (
             <div className="analytics-insight">
               <TrendingUp size={14} aria-hidden="true" />
-              {analytics.weakDay.dayLabel}s are your weak day — {analytics.weakDay.rate}%
-              completion across all habits.
+              <span>
+                {analytics.weakDay.dayLabel}s are your weakest day ({analytics.weakDay.rate}% completion across all habits).
+              </span>
             </div>
           )}
         </>

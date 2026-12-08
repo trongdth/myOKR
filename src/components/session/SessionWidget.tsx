@@ -35,7 +35,7 @@ export default function SessionWidget({
   const dashOffset = C * (1 - progress);
 
   return (
-    <div className="session-widget" role="region" aria-label={`Session timer — ${phaseLabel}`}>
+    <div className="session-widget" role="region" aria-label={`Session timer: ${phaseLabel}`}>
       <svg className="session-widget-ring" viewBox="0 0 44 44" aria-hidden="true">
         <circle className="sw-ring-bg" cx="22" cy="22" r={R} />
         <circle

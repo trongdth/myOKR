@@ -647,9 +647,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const sessionLabel = sessionType === 'focus' ? 'Focus' : 'Break';
 
     if (isRunning) {
-      document.title = `${timerText} — ${sessionLabel}`;
+      document.title = `${timerText} · ${sessionLabel}`;
     } else {
-      document.title = 'myOKR — Pomodoro Timer';
+      document.title = 'myOKR';
       // Only update tray title when not running (Rust timer updates it natively when running)
       if (IS_TAURI) {
         invoke('update_tray_title', {
@@ -660,7 +660,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     }
 
     return () => {
-      document.title = 'myOKR — Pomodoro Timer';
+      document.title = 'myOKR';
       if (IS_TAURI) invoke('reset_tray').catch(() => {});
     };
   }, [isRunning, minutes, seconds, sessionType]);

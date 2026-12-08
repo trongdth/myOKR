@@ -1,4 +1,4 @@
-/* ===== EMPTY STATE (P04 — see docs/design-system.md) ===== */
+/* ===== EMPTY STATE (shared actionable empty state — docs/design-system.md) ===== */
 .empty-state {
   display: flex;
   flex-direction: column;
@@ -7,34 +7,41 @@
   text-align: center;
   gap: var(--space-2);
   padding: var(--space-8) var(--space-6);
-  min-height: 240px;
+  min-height: 220px;
   color: var(--text-secondary);
 }
 
 .empty-state-icon {
   display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: var(--bg-tertiary);
   color: var(--text-muted);
   margin-bottom: var(--space-2);
 }
 
-/* CSS sizing wins over Lucide's width/height attributes. */
 .empty-state-icon svg {
-  width: 40px;
-  height: 40px;
+  width: 24px;
+  height: 24px;
 }
 
 .empty-state-title {
   margin: 0;
   color: var(--text-primary);
-  font-size: 1.05rem;
+  font-size: var(--text-heading);
   font-weight: 600;
+  letter-spacing: -0.015em;
 }
 
 .empty-state-message {
   margin: 0;
-  max-width: 420px;
+  max-width: 46ch;
   color: var(--text-secondary);
-  font-size: 0.9rem;
+  font-size: var(--text-body);
+  line-height: 1.55;
 }
 
 .empty-state-actions {

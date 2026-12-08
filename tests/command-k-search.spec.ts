@@ -89,7 +89,7 @@ test.describe('⌘K search rework', () => {
   test('groups render OPEN → COMPLETED → INSIDE TASKS with plain count headers', async ({ page }) => {
     await page.keyboard.type('auth');
     const headers = page.locator('.command-k-group-header');
-    await expect(headers).toHaveText(['OPEN·2', 'COMPLETED·2', 'INSIDE TASKS·3']);
+    await expect(headers).toHaveText(['Open·2', 'Completed·2', 'Inside tasks·3']);
     // No filled count-badge pill — the count is bare mono text.
     await expect(page.locator('.command-k-group-count')).toHaveCount(0);
     // Open before completed; completed sorted most-recent-first.
@@ -137,7 +137,7 @@ test.describe('⌘K search rework', () => {
 
     await row.locator('.command-k-reopen-link').click();
     await confirm.locator('.btn:not(.confirm-cancel-btn)').click();
-    await expect(page.locator('.command-k-group-header', { hasText: 'OPEN' })).toBeVisible();
+    await expect(page.locator('.command-k-group-header', { hasText: 'Open' })).toBeVisible();
     await expect(page.locator('.command-k-item-title', { hasText: 'Rotate auth tokens' })).toBeVisible();
   });
 
@@ -151,7 +151,7 @@ test.describe('⌘K search rework', () => {
     await expect(row.locator('.command-k-check.done')).toBeVisible();
     await expect(row.locator('.meta-seg').first()).toHaveText(/Finished/);
     // No open match left for this query — the task left OPEN.
-    await expect(page.locator('.command-k-group-header', { hasText: 'OPEN' })).toHaveCount(0);
+    await expect(page.locator('.command-k-group-header', { hasText: 'Open' })).toHaveCount(0);
   });
 
   test('completed row checkbox reopens through the same confirm', async ({ page }) => {
@@ -166,13 +166,13 @@ test.describe('⌘K search rework', () => {
 
   test('inside rows: quoted matched text, kind icon, parent context line', async ({ page }) => {
     await page.keyboard.type('auth');
-    const sub = page.locator('.command-k-item', { hasText: 'Sub-task — "migrate auth tests to vitest"' });
+    const sub = page.locator('.command-k-item', { hasText: 'Sub-task: "migrate auth tests to vitest"' });
     await expect(sub.locator('.command-k-inside-icon')).toBeVisible();
     await expect(sub.locator('.command-k-item-meta .meta-seg').first()).toHaveText('in Refactor auth module');
     await expect(sub.locator('.command-k-item-meta .meta-seg').nth(1)).toHaveText('Today');
 
     const note = page.locator('.command-k-item', { hasText: 'OAuth callback' });
-    await expect(note.locator('.command-k-item-title')).toContainText('Note — "');
+    await expect(note.locator('.command-k-item-title')).toContainText('Note: "');
     await expect(note.locator('.command-k-item-meta .meta-seg').first()).toHaveText('in Fix sync conflict dialog');
     await expect(note.locator('.command-k-item-meta .meta-seg').nth(1)).toHaveText(/completed [A-Z][a-z]+/);
   });
@@ -204,7 +204,7 @@ test.describe('⌘K search rework', () => {
     const confirm = page.locator('.confirm-modal');
     await expect(confirm).toBeVisible();
     await confirm.locator('.btn:not(.confirm-cancel-btn)').click();
-    await expect(page.locator('.command-k-group-header', { hasText: 'OPEN' })).toBeVisible();
+    await expect(page.locator('.command-k-group-header', { hasText: 'Open' })).toBeVisible();
 
     // …and an open row: click the title (not the Start pill) — same as Enter.
     await page.keyboard.press('Escape');
@@ -224,8 +224,8 @@ test.describe('⌘K search rework', () => {
     await expect(page.locator('.command-k-modal')).toBeVisible();
     await expect(page.locator('.command-k-input')).toHaveValue('');
     // Empty query = browse mode: everything, no inside rows.
-    await expect(page.locator('.command-k-group-header', { hasText: 'OPEN' })).toBeVisible();
-    await expect(page.locator('.command-k-group-header', { hasText: 'INSIDE TASKS' })).toHaveCount(0);
+    await expect(page.locator('.command-k-group-header', { hasText: 'Open' })).toBeVisible();
+    await expect(page.locator('.command-k-group-header', { hasText: 'Inside tasks' })).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(page.locator('.command-k-modal')).toHaveCount(0);
   });

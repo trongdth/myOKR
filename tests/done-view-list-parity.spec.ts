@@ -52,7 +52,7 @@ test.describe('Done view list parity', () => {
 
     // Columns: empty tick header + P5 columns; the UNDO column is gone.
     const headers = table.locator('thead th').allTextContents();
-    expect(await headers).toEqual(['', 'TASK', 'KEY RESULT', 'POMODOROS', 'FINISHED']);
+    expect(await headers).toEqual(['', 'Task', 'Key result', 'Pomodoros', 'Finished']);
     await expect(table.locator('.done-reopen-btn')).toHaveCount(0);
 
     // Done titles read as normal text, not struck through.

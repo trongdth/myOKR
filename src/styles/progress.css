@@ -1,22 +1,24 @@
 /*
-  Progress group shell & Analytics screen styles
-  Following design-system.md: padding parity with .plan-group-shell & .focus-shell,
-  semantic tokens, zero raw hex, 3-tier responsive re-stacking.
+  Progress group shell & Analytics screen styles — Obsidian Studio
+  Unified shell padding across Focus analytics, Objectives, and Weekly review.
+  Zero raw hex, zero uppercase eyebrows, zero glow shadows, zero transition: all.
 */
 
 /* ===== PROGRESS SHELL ===== */
 .pomodoro-container.progress-shell {
-  max-width: 1280px;
+  max-width: none;
+  padding: 0;
 }
 
 .progress-shell-inner {
   width: 100%;
-  max-width: 1280px;
+  max-width: var(--shell-max-width);
   margin: 0 auto;
-  padding: 1.25rem;
+  padding: var(--shell-pad-top) var(--shell-pad-x) var(--shell-pad-bottom);
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: var(--shell-gap);
+  box-sizing: border-box;
 }
 
 /* Neutralize ReviewApp's default 900px container inside Progress shell */
@@ -26,9 +28,7 @@
   padding: 0;
 }
 
-/* Finished-review header: the action button bottom-aligns with the header
-   block so it sits on the completed line, not the title row (round-3
-   UI feedback). */
+/* Finished-review header: action button aligns with bottom of header block */
 .progress-header.align-end {
   align-items: flex-end;
 }
@@ -38,19 +38,31 @@
   display: flex;
   justify-content: space-between;
   align-items: flex-end;
-  border-bottom: 1px solid var(--border-color, var(--border-subtle));
-  margin-bottom: 0.5rem;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 0;
 }
 
-.progress-week-select {
-  margin-bottom: 4px;
+.progress-week-select,
+.progress-cycle-select,
+.progress-review-picker {
+  margin-bottom: 6px;
+}
+
+.progress-tab-strip .progress-week-select .sel-trigger,
+.progress-tab-strip .obj-cycle-picker .sel-trigger,
+.progress-tab-strip .cwp-trigger {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  margin-bottom: 0;
 }
 
 /* ===== ANALYTICS VIEW ===== */
 .analytics-view-container {
   display: flex;
   flex-direction: column;
-  gap: 1.5rem;
+  gap: 20px;
   width: 100%;
 }
 
@@ -58,20 +70,20 @@
 .analytics-metric-cards {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1.25rem;
+  gap: 16px;
   width: 100%;
 }
 
 .metric-card {
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
-  border-radius: 14px;
-  padding: 1.25rem;
+  border-radius: var(--radius-md);
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  min-height: 135px;
-  gap: 0.75rem;
+  min-height: 132px;
+  gap: 10px;
   box-sizing: border-box;
 }
 
@@ -82,7 +94,7 @@
 }
 
 .metric-card-label {
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   font-weight: 500;
 }
@@ -90,16 +102,17 @@
 .metric-card-body {
   display: flex;
   align-items: baseline;
-  gap: 0.55rem;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .metric-card-body .stat-value {
-  font-family: var(--font-mono, monospace);
-  font-size: 2.2rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-kpi);
   font-weight: 700;
   color: var(--text-primary);
   line-height: 1;
+  letter-spacing: -0.02em;
 }
 
 .metric-card-body .stat-value.streak-value {
@@ -107,56 +120,58 @@
 }
 
 .metric-unit {
-  font-size: 0.95rem;
+  font-size: var(--text-body);
   color: var(--text-muted);
   font-weight: 500;
 }
 
 .metric-badge {
-  font-size: 0.75rem;
-  font-weight: 600;
-  padding: 0.18rem 0.5rem;
-  border-radius: 6px;
+  font-size: var(--text-xs);
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
 }
 
 .metric-badge.positive {
   color: var(--okr-on-track);
-  background: color-mix(in srgb, var(--okr-on-track) 12%, transparent);
 }
 
 .metric-badge.negative {
   color: var(--color-risk);
-  background: color-mix(in srgb, var(--color-risk) 12%, transparent);
 }
 
 .metric-badge.neutral {
   color: var(--text-muted);
-  background: var(--bg-tertiary);
 }
 
 /* Card 1 Mini Sparkline */
 .metric-sparkline {
   display: flex;
   align-items: flex-end;
-  gap: 5px;
+  gap: 6px;
   height: 26px;
   width: 100%;
-  margin-top: 0.25rem;
+  margin-top: 2px;
 }
 
 .sparkline-bar {
   flex: 1;
-  border-radius: 2px 2px 0 0;
-  background: color-mix(in srgb, var(--color-primary) 30%, transparent);
-  min-height: 4px;
-  transition: height 0.2s ease;
+  max-width: 24px;
+  border-radius: 3px 3px 0 0;
+  background: color-mix(in srgb, var(--color-focus) 36%, transparent);
+  min-height: 3px;
+  transition: height 200ms var(--ease-out);
 }
 
-.sparkline-bar.today {
-  background: var(--color-primary);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--color-primary) 40%, transparent);
+.sparkline-bar.today,
+.sparkline-bar.cycle-accent {
+  background: var(--color-focus);
+}
+
+.sparkline-bar.cycle-unstarted {
+  background: var(--bg-tertiary);
+  border: 1px dashed var(--border-color);
+  box-sizing: border-box;
 }
 
 /* Card 2 Progress Bar */
@@ -166,28 +181,28 @@
   border-radius: 999px;
   background: var(--bg-tertiary);
   overflow: hidden;
-  margin-top: 0.25rem;
+  margin-top: 2px;
 }
 
 .metric-progress-fill {
   height: 100%;
   border-radius: 999px;
-  background: var(--color-primary);
-  transition: width 0.3s ease;
+  background: var(--color-focus);
+  transition: width 260ms var(--ease-out);
 }
 
 .metric-subtext {
-  font-size: 0.78rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   font-weight: 400;
-  line-height: 1.35;
+  line-height: 1.4;
 }
 
 /* ===== TWO COLUMNS GRID ===== */
 .analytics-grid-body {
   display: grid;
   grid-template-columns: 1.35fr 1fr;
-  gap: 1.25rem;
+  gap: 16px;
   width: 100%;
   align-items: start;
 }
@@ -196,17 +211,17 @@
 .analytics-col-right {
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 16px;
 }
 
 .analytics-panel-card {
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
-  border-radius: 14px;
-  padding: 1.5rem;
+  border-radius: var(--radius-md);
+  padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 16px;
   box-sizing: border-box;
 }
 
@@ -214,70 +229,79 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
 }
 
 .panel-header-left-group {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 10px;
 }
 
 .cycle-overview-back-btn {
-  font-family: var(--font-mono, monospace);
-  font-size: 0.72rem;
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
   font-weight: 500;
-  color: var(--color-primary);
-  background: color-mix(in srgb, var(--color-primary) 8%, transparent);
-  border: 1px solid color-mix(in srgb, var(--color-primary) 25%, transparent);
-  border-radius: 6px;
-  padding: 0.2rem 0.55rem;
+  color: var(--color-focus);
+  background: var(--color-focus-soft);
+  border: 1px solid color-mix(in srgb, var(--color-focus) 28%, transparent);
+  border-radius: var(--radius-xs);
+  padding: 3px 9px;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out);
   display: inline-flex;
   align-items: center;
-  line-height: 1.2;
+  line-height: 1.25;
 }
 
 .cycle-overview-back-btn:hover {
-  background: color-mix(in srgb, var(--color-primary) 18%, transparent);
-  border-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-focus) 18%, transparent);
+  border-color: var(--color-focus);
   color: var(--text-primary);
 }
 
 .panel-eyebrow {
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-muted);
+  font-size: var(--text-body);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-transform: none;
+  color: var(--text-primary);
   margin: 0;
 }
 
 .daily-goal-indicator {
-  font-family: var(--font-mono, monospace);
-  font-size: 0.75rem;
-  color: var(--color-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 7px;
 }
 
-/* ===== SESSIONS PER DAY BAR CHART ===== */
+.daily-goal-swatch {
+  display: inline-block;
+  width: 16px;
+  border-top: 1px dashed color-mix(in srgb, var(--color-focus) 65%, transparent);
+}
+
+/* ===== SESSIONS PER DAY / WEEK BAR CHART ===== */
 .sessions-chart-area {
+  --chart-val-h: 24px;
+  --chart-day-h: 28px;
   position: relative;
-  height: 220px;
+  height: 232px;
   width: 100%;
   display: flex;
-  align-items: flex-end;
+  align-items: stretch;
   justify-content: space-between;
-  padding-bottom: 2rem;
+  gap: 8px;
 }
 
 .sessions-chart-guideline {
   position: absolute;
   left: 0;
   right: 0;
-  border-top: 1px dashed color-mix(in srgb, var(--color-primary) 40%, transparent);
+  border-top: 1px dashed color-mix(in srgb, var(--color-focus) 45%, transparent);
   pointer-events: none;
   z-index: 1;
 }
@@ -285,34 +309,32 @@
 .guideline-label {
   position: absolute;
   right: 0;
-  top: -14px;
-  font-size: 0.68rem;
-  font-family: var(--font-mono, monospace);
-  color: var(--color-primary);
-  opacity: 0.9;
+  top: -16px;
+  font-size: var(--text-xs);
+  font-family: var(--font-mono);
+  color: var(--color-focus);
 }
 
 .sessions-bar-col {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   height: 100%;
-  justify-content: flex-end;
   position: relative;
   z-index: 2;
 }
 
-.sessions-bar-col.weekly .sessions-bar-track {
-  width: 76%;
-  max-width: 96px;
-}
-
 .sessions-bar-val {
-  font-family: var(--font-mono, monospace);
-  font-size: 0.82rem;
-  color: var(--text-muted);
-  margin-bottom: 0.4rem;
+  height: var(--chart-val-h);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  flex-shrink: 0;
 }
 
 .sessions-bar-val.unstarted {
@@ -320,27 +342,34 @@
 }
 
 .sessions-bar-track {
+  flex: 1;
+  min-height: 0;
   width: 60%;
-  height: calc(100% - 2.5rem);
+  max-width: 72px;
   display: flex;
   align-items: flex-end;
   justify-content: center;
 }
 
+.sessions-bar-col.weekly .sessions-bar-track {
+  width: 76%;
+  max-width: 96px;
+}
+
 .sessions-bar-track.unstarted-slot {
   width: 76%;
   max-width: 96px;
-  border: 1px dashed var(--border-subtle);
+  border: 1px dashed var(--border-color);
   border-radius: 6px;
-  background: color-mix(in srgb, var(--bg-card) 30%, transparent);
+  background: color-mix(in srgb, var(--bg-tertiary) 45%, transparent);
   box-sizing: border-box;
 }
 
 .sessions-bar-fill {
   width: 100%;
-  border-radius: 4px 4px 0 0;
-  background: color-mix(in srgb, var(--color-primary) 35%, transparent);
-  transition: height 0.3s ease;
+  border-radius: 5px 5px 0 0;
+  background: color-mix(in srgb, var(--color-focus) 38%, transparent);
+  transition: height 260ms var(--ease-out), background-color 150ms var(--ease-out);
   min-height: 4px;
 }
 
@@ -349,24 +378,27 @@
 }
 
 .sessions-bar-fill.weekly-dimmed {
-  background: color-mix(in srgb, var(--color-primary) 55%, transparent);
+  background: color-mix(in srgb, var(--color-focus) 62%, transparent);
 }
 
-.sessions-bar-fill.accent {
-  background: var(--color-primary);
-  box-shadow: 0 0 14px color-mix(in srgb, var(--color-primary) 40%, transparent);
+.sessions-bar-col.weekly:not(.unstarted):hover .sessions-bar-fill {
+  background: var(--color-focus);
 }
 
+.sessions-bar-fill.accent,
 .sessions-bar-fill.active-day {
-  background: var(--color-primary);
-  box-shadow: 0 0 12px color-mix(in srgb, var(--color-primary) 35%, transparent);
+  background: var(--color-focus);
 }
 
 .sessions-bar-day {
-  position: absolute;
-  bottom: 0;
-  font-size: 0.78rem;
+  height: var(--chart-day-h);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
   color: var(--text-muted);
+  flex-shrink: 0;
 }
 
 .sessions-bar-day.unstarted {
@@ -379,25 +411,20 @@
 }
 
 .sessions-chart-caption {
-  font-size: 0.78rem;
+  font-size: var(--text-xs);
   color: var(--text-muted);
-  padding-top: 0.6rem;
-  letter-spacing: 0.01em;
-  line-height: 1.4;
-}
-
-/* Cycle sparkline styling */
-.sparkline-bar.cycle-accent {
-  background: var(--color-primary);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--color-primary) 50%, transparent);
-}
-
-.sparkline-bar.cycle-unstarted {
-  background: var(--text-tertiary);
-  opacity: 0.35;
+  line-height: 1.45;
 }
 
 /* ===== LAST 5 WEEKS HEATMAP ===== */
+.heatmap-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
 .heatmap-matrix {
   display: grid;
   grid-template-rows: repeat(5, 1fr);
@@ -410,29 +437,28 @@
   aspect-ratio: 1.55;
   border-radius: 4px;
   background: var(--bg-tertiary);
-  transition: all 0.15s ease;
+  transition: transform 140ms var(--ease-out), background-color 140ms var(--ease-out);
   cursor: pointer;
 }
 
 .heatmap-cell:hover {
-  transform: scale(1.08);
+  transform: scale(1.06);
 }
 
 .heatmap-cell.level-1 {
-  background: color-mix(in srgb, var(--color-primary) 25%, transparent);
+  background: color-mix(in srgb, var(--color-focus) 25%, transparent);
 }
 
 .heatmap-cell.level-2 {
-  background: color-mix(in srgb, var(--color-primary) 50%, transparent);
+  background: color-mix(in srgb, var(--color-focus) 50%, transparent);
 }
 
 .heatmap-cell.level-3 {
-  background: color-mix(in srgb, var(--color-primary) 75%, transparent);
+  background: color-mix(in srgb, var(--color-focus) 75%, transparent);
 }
 
 .heatmap-cell.level-4 {
-  background: var(--color-primary);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--color-primary) 40%, transparent);
+  background: var(--color-focus);
 }
 
 .heatmap-cell.future {
@@ -440,14 +466,17 @@
   cursor: default;
 }
 
+.heatmap-cell.future:hover {
+  transform: none;
+}
+
 .heatmap-legend {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
-  font-size: 0.72rem;
+  font-size: var(--text-xs);
   color: var(--text-muted);
-  margin-top: 0.25rem;
 }
 
 .heatmap-legend-box {
@@ -460,21 +489,22 @@
 .focus-objectives-list {
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 14px;
   width: 100%;
 }
 
 .focus-objective-row {
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
+  gap: 6px;
 }
 
 .focus-objective-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 0.85rem;
+  gap: 12px;
+  font-size: var(--text-body);
 }
 
 .focus-objective-title {
@@ -483,13 +513,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 70%;
+  max-width: 72%;
 }
 
 .focus-objective-stats {
-  font-family: var(--font-mono, monospace);
-  font-size: 0.8rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
   color: var(--text-muted);
+  flex-shrink: 0;
 }
 
 .focus-objective-track {
@@ -504,7 +535,7 @@
   height: 100%;
   border-radius: 999px;
   background: var(--color-objective);
-  transition: width 0.3s ease;
+  transition: width 260ms var(--ease-out);
 }
 
 .focus-objective-fill.unlinked {
@@ -512,55 +543,97 @@
 }
 
 .focus-objective-fill.zero {
-  background: color-mix(in srgb, var(--color-objective) 50%, transparent);
+  background: color-mix(in srgb, var(--color-objective) 45%, transparent);
   width: 6px !important;
 }
 
 .dormant-alert-banner {
   background: color-mix(in srgb, var(--color-risk) 8%, transparent);
-  border: 1px solid color-mix(in srgb, var(--color-risk) 25%, transparent);
-  border-radius: 10px;
-  padding: 0.9rem 1rem;
+  border: 1px solid color-mix(in srgb, var(--color-risk) 26%, transparent);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
   color: var(--color-risk);
-  font-size: 0.8rem;
-  line-height: 1.45;
-  margin-top: 0.5rem;
+  font-size: var(--text-sm);
+  line-height: 1.5;
 }
 
 /* ===== BEST TIME TO FOCUS ===== */
 .best-time-readout-row {
   display: flex;
   align-items: baseline;
-  gap: 0.85rem;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
 .best-time-window {
-  font-family: var(--font-mono, monospace);
-  font-size: 1.65rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-kpi);
   font-weight: 700;
   color: var(--text-primary);
   letter-spacing: -0.02em;
+  line-height: 1.15;
 }
 
 .best-time-completion {
-  font-size: 0.85rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--okr-on-track);
 }
 
-/* No qualifying window: honest "not enough signal" readout instead of a time. */
 .best-time-none {
-  font-size: 1.2rem;
-  font-weight: 700;
+  font-size: var(--text-heading);
+  font-weight: 600;
   color: var(--text-primary);
   letter-spacing: -0.01em;
 }
 
+.best-time-histogram {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.best-time-bars {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 4px;
+  height: 44px;
+  align-items: end;
+}
+
+.best-time-bar-slot {
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+}
+
+.best-time-bar-fill {
+  width: 100%;
+  border-radius: 3px 3px 0 0;
+  background: color-mix(in srgb, var(--color-focus) 32%, transparent);
+  transition: height 200ms var(--ease-out);
+}
+
+.best-time-bar-fill.peak {
+  background: var(--color-focus);
+}
+
+.best-time-bar-fill.empty {
+  background: var(--bg-tertiary);
+}
+
+.best-time-axis {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
 .best-time-insight {
-  font-size: 0.82rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
-  line-height: 1.4;
+  line-height: 1.5;
 }
 
 /* ===== RESPONSIVE BREAKPOINTS ===== */
@@ -584,13 +657,11 @@
   }
 }
 
-/* ===== CycleWeekPicker (review tab's two-level selector, C1 anatomy) ===== */
+/* ===== CycleWeekPicker (review tab's two-level selector) ===== */
 
-/* The review picker's trigger is this tab's first-class control — taller
-   than the compact 32px Select (round-3 UI feedback). */
 .cwp-trigger {
-  height: 40px;
-  padding: 0 14px;
+  height: 32px;
+  padding: 0 12px;
 }
 
 .cwp-panel {
@@ -600,11 +671,11 @@
 .cwp-search {
   display: flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: 7px;
   margin: 2px 3px 7px;
-  padding: 0.35rem 0.55rem;
+  padding: 6px 9px;
   border: 1px solid var(--border-color);
-  border-radius: 7px;
+  border-radius: var(--radius-xs);
   background: var(--bg-secondary);
   color: var(--text-muted);
 }
@@ -615,7 +686,7 @@
   border: none;
   background: transparent;
   color: var(--text-primary);
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
 }
 
 .cwp-search input:focus {
@@ -623,11 +694,11 @@
 }
 
 .cwp-section-label {
-  padding: 4px 8px 5px;
-  font-size: 0.64rem;
+  padding: 5px 8px 6px;
+  font-size: var(--text-xs);
   font-weight: 600;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--text-muted);
 }
 
@@ -635,13 +706,14 @@
 .cwp-week-row {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 8px;
+  min-height: 34px;
   cursor: pointer;
 }
 
 .cwp-cycle-row .cwp-chevron {
   color: var(--text-muted);
-  transition: transform 120ms ease;
+  transition: transform 120ms var(--ease-out);
   flex-shrink: 0;
 }
 
@@ -658,20 +730,22 @@
 }
 
 .cwp-check {
-  color: var(--color-primary);
+  color: var(--color-focus);
   flex-shrink: 0;
 }
 
 .cwp-week-row {
-  padding-left: 1.6rem;
+  padding-left: 26px;
 }
 
-.cwp-week-row.cwp-disabled {
+.cwp-week-row.cwp-disabled,
+.cwp-cycle-row.cwp-disabled {
   cursor: default;
-  opacity: 0.4; /* C1 disabled state */
+  opacity: 0.4;
 }
 
-.cwp-week-row.cwp-disabled:hover {
+.cwp-week-row.cwp-disabled:hover,
+.cwp-cycle-row.cwp-disabled:hover {
   background: transparent;
 }
 
@@ -691,37 +765,19 @@
 
 .cwp-fixture-commit {
   font-family: var(--font-mono);
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
 }
-
-/* ----- round-3 feedback: accordion weeks, statuses, reserved slots ----- */
 
 .cwp-scroll {
   max-height: 440px;
   overflow-y: auto;
 }
 
-/* Sans meta at body-secondary contrast (round-3: mono + faint dropped). */
 .cwp-meta {
   font-family: inherit;
-  font-size: 0.72rem;
+  font-size: var(--text-xs);
   color: var(--text-secondary);
-}
-
-/* Uniform row heights across both lists. */
-.cwp-cycle-row,
-.cwp-week-row {
-  min-height: 34px;
-}
-
-.cwp-cycle-row.cwp-disabled {
-  cursor: default;
-  opacity: 0.4; /* C1 disabled state */
-}
-
-.cwp-cycle-row.cwp-disabled:hover {
-  background: transparent;
 }
 
 .cwp-weeks-block {
@@ -737,21 +793,21 @@
 }
 
 .cwp-status {
-  font-size: 0.68rem;
-  color: var(--text-secondary); /* ≥4.5:1 on the panel background */
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
   flex-shrink: 0;
 }
 
 .cwp-draft {
-  color: var(--color-primary);
+  color: var(--color-focus);
 }
 
 .cwp-this-week {
-  padding: 0.06rem 0.45rem;
+  padding: 1px 7px;
   border-radius: 999px;
-  border: 1px solid var(--color-primary);
-  color: var(--color-primary);
-  font-size: 0.62rem;
+  border: 1px solid color-mix(in srgb, var(--color-focus) 50%, transparent);
+  color: var(--color-focus);
+  font-size: var(--text-xs);
   font-weight: 600;
   flex-shrink: 0;
 }

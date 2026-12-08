@@ -14,7 +14,7 @@ test.describe('Sidebar Redesign Bugs', () => {
     await expect(planGroupHeader.locator('.lucide-target')).toBeVisible();
   });
 
-  test('Bug 2: Sub-item label left padding aligns with group title text (42px)', async ({ page }) => {
+  test('Bug 2: Sub-item label left padding aligns with group title text (38px)', async ({ page }) => {
     // Expand Focus group to make sub-items visible
     const focusGroupHeader = page.locator('button[title="Focus"]');
     if (!await page.locator('button[title="Day plan"]').isVisible()) {
@@ -23,7 +23,7 @@ test.describe('Sidebar Redesign Bugs', () => {
 
     const subItem = page.locator('button[title="Day plan"]').first();
     const paddingLeft = await subItem.evaluate(el => window.getComputedStyle(el).paddingLeft);
-    expect(paddingLeft).toBe('42px');
+    expect(paddingLeft).toBe('38px');
   });
 
   test('Bug 3: Compact icon rail mode (1024px) hides chevrons, text-only sub-items, and version tag', async ({ page }) => {

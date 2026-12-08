@@ -1,103 +1,99 @@
-/* Habits tracker — header, week/month matrix, suggested chips, 30-day analytics.
-   Tokens only (see docs/design-system.md): semantic --color-xxx / --okr-xxx, neutrals
-   --text-xxx / --bg-xxx, mono for all counts. Amber appears for streaks and for the
-   analytics weak-day banner (the single carve-out, documented). */
+/* Habits tracker — Obsidian Studio v2.
+   Tokens only, zero transition: all, sentence-case headers, flat architectural tiles. */
 
 .habits-container {
-  max-width: 900px;
+  max-width: var(--shell-max-width);
   margin: 0 auto;
-  padding: 1em 0 3em;
+  padding: 0;
 }
 
-@media (max-width: 932px) {
-  .habits-container {
-    padding: 1em 1em 3em;
-  }
-}
-
-/* ===== Header: title, view toggle, CTA ===== */
+/* ===== Header (standalone fallback + shared controls used in FocusHeader) ===== */
 
 .habits-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 1rem;
-  margin-bottom: 1.25rem;
+  gap: 16px;
+  margin-bottom: 16px;
 }
 
 .habits-header-left {
   display: flex;
   align-items: center;
-  gap: 1.25rem;
+  gap: 16px;
   min-width: 0;
 }
 
 .habits-title {
-  font-size: 1.5rem;
-  font-weight: 700;
+  font-size: var(--text-page-title);
+  font-weight: 600;
   color: var(--text-primary);
   margin: 0;
   white-space: nowrap;
 }
 
 .habits-view-toggle {
-  display: flex;
+  display: inline-flex;
   gap: 2px;
   padding: 3px;
-  background: var(--bg-tertiary);
+  background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   border-radius: 8px;
 }
 
 .habits-view-btn {
-  background: none;
+  background: transparent;
   border: none;
-  padding: 0.3rem 0.9rem;
+  padding: 5px 12px;
   border-radius: 6px;
-  font-size: 0.8rem;
-  font-weight: 600;
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
   color: var(--text-muted);
   cursor: pointer;
-  transition: all var(--transition-fast);
+  transition:
+    color var(--transition-fast),
+    background-color var(--transition-fast);
 }
 
 .habits-view-btn:hover {
-  color: var(--text-secondary);
+  color: var(--text-primary);
 }
 
 .habits-view-btn.active {
-  background: var(--bg-secondary);
-  color: var(--color-primary);
-  box-shadow: inset 0 0 0 1px var(--border-color);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .habits-new-btn {
-  padding: 0.5rem 1.1rem;
-  font-size: 0.85rem;
+  height: 34px;
+  padding: 0 14px;
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
 
-/* ===== Add-habit inline form (revealed by the CTA) ===== */
+/* ===== Add-habit inline form ===== */
 
 .add-habit-card {
-  background: var(--bg-secondary);
+  background: var(--bg-card);
   border: 1px solid var(--border-color);
   border-radius: 12px;
-  padding: 1rem;
-  margin-bottom: 1.25rem;
+  padding: 12px 14px;
+  margin-bottom: 16px;
   display: flex;
-  gap: 0.75rem;
+  gap: 10px;
 }
 
 .add-habit-input {
   flex: 1;
   min-width: 0;
-  padding: 0.6rem 0.9rem;
+  padding: 8px 12px;
   border: 1px solid var(--border-color);
   border-radius: 8px;
-  background: var(--bg-primary);
+  background: var(--bg-secondary);
   color: var(--text-primary);
-  font-size: 0.95rem;
+  font-size: var(--text-body);
   font-family: inherit;
   transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
@@ -109,19 +105,19 @@
 }
 
 .add-habit-btn {
-  padding: 0.6rem 1.25rem;
+  padding: 8px 16px;
   border-radius: 8px;
   font-weight: 600;
-  font-size: 0.85rem;
+  font-size: var(--text-sm);
 }
 
 /* ===== Matrix ===== */
 
 .habit-matrix {
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 16px;
-  padding: 1.25rem 1.25rem 0.75rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  padding: 18px 20px 10px;
 }
 
 .habit-matrix-table {
@@ -132,21 +128,20 @@
 .habit-matrix-head,
 .habit-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) repeat(7, 2.5rem) 4.5rem;
-  column-gap: 6px;
+  grid-template-columns: minmax(220px, 1fr) repeat(7, 40px) 76px;
+  column-gap: 10px;
   align-items: center;
 }
 
 .habit-matrix-head {
-  padding-bottom: 0.5rem;
-  border-bottom: 1px solid var(--border-color);
-  margin-bottom: 0.25rem;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 4px;
 }
 
 .habit-matrix-head-cell {
-  font-size: 0.65rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  font-size: var(--text-sm);
+  font-weight: 500;
   color: var(--text-muted);
 }
 
@@ -154,43 +149,41 @@
   text-align: left;
 }
 
-/* Weekday label + day number stacked in one header cell — the date number
-   lives on the same row as the weekday (2026-08-08 feedback). */
 .habit-head-day {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 1px;
+  gap: 2px;
 }
 
 .habit-head-day-label {
-  font-size: 0.62rem;
-  letter-spacing: 0.05em;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
 }
 
 .habit-head-day-num {
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--text-xs);
   color: var(--text-secondary);
 }
 
 .habit-head-day.today .habit-head-day-label,
 .habit-head-day.today .habit-head-day-num {
   color: var(--color-primary);
+  font-weight: 600;
 }
 
 .habit-head-streak {
   text-align: right;
 }
 
-/* Week blocks (month view stacks several): each carries its own header. */
 .habit-matrix-week + .habit-matrix-week {
-  margin-top: 1rem;
+  margin-top: 16px;
 }
 
 .habit-row {
-  padding: 0.55rem 0;
-  border-bottom: 1px solid var(--border-color);
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .habit-matrix-week:last-child .habit-row:last-child {
@@ -200,8 +193,9 @@
 .habit-row-name-cell {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: 10px;
   min-width: 0;
+  padding-right: 8px;
 }
 
 .habit-dot {
@@ -220,8 +214,8 @@
 }
 
 .habit-name {
-  font-size: 0.9rem;
-  font-weight: 700;
+  font-size: var(--text-body);
+  font-weight: 600;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -229,7 +223,7 @@
 }
 
 .habit-sub {
-  font-size: 0.72rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   white-space: nowrap;
 }
@@ -237,7 +231,7 @@
 .habit-row-actions {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 6px;
   margin-left: auto;
   opacity: 0;
   transition: opacity var(--transition-fast);
@@ -248,9 +242,8 @@
   opacity: 1;
 }
 
-/* Status picker — the shared Select (custom-select ticket 05) */
 .habit-row-actions .sel-trigger {
-  max-width: 130px;
+  max-width: 136px;
 }
 
 .habit-delete-btn {
@@ -259,47 +252,50 @@
   justify-content: center;
   background: transparent;
   border: none;
-  color: var(--okr-off-track);
+  color: var(--text-muted);
   cursor: pointer;
-  padding: 0.3rem;
+  padding: 6px;
   border-radius: 6px;
-  transition: background-color var(--transition-fast);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .habit-delete-btn:hover {
+  color: var(--okr-off-track);
   background-color: color-mix(in srgb, var(--okr-off-track) 12%, transparent);
 }
 
 .habit-cell {
-  width: 2.5rem;
-  height: 2.5rem;
+  width: 40px;
+  height: 40px;
   padding: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 10px;
+  border-radius: 9px;
   border: 1px solid var(--border-color);
   background: var(--bg-tertiary);
   color: var(--text-primary);
   cursor: pointer;
-  transition: transform var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
+  transition:
+    transform var(--transition-fast),
+    border-color var(--transition-fast),
+    background-color var(--transition-fast);
 }
 
 .habit-cell.completed {
   background: var(--habit-accent);
   border-color: transparent;
-  color: var(--text-primary); /* near-white glyph on accent fills */
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--habit-accent) 35%, transparent);
+  color: var(--bg-primary);
 }
 
 .habit-cell.completed:hover:not(:disabled) {
-  filter: brightness(1.1);
-  transform: scale(1.05);
+  filter: brightness(1.08);
+  transform: scale(1.03);
 }
 
 .habit-cell.pending:hover:not(:disabled) {
   border-color: var(--habit-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--habit-accent) 18%, transparent);
+  background: color-mix(in srgb, var(--habit-accent) 12%, var(--bg-tertiary));
 }
 
 .habit-cell.today:not(.completed) {
@@ -308,32 +304,33 @@
 
 .habit-cell.future {
   border-style: dashed;
-  opacity: 0.45;
+  border-color: var(--border-subtle);
+  background: transparent;
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
 .habit-cell.future:hover {
-  border-color: var(--border-color);
+  border-color: var(--border-subtle);
 }
 
 .habit-matrix-empty {
-  padding: 2rem 1rem;
+  padding: 28px 16px;
   text-align: center;
-  color: var(--text-muted);
-  font-size: 0.9rem;
-  border-top: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  font-size: var(--text-body);
 }
 
 .habit-streak-cell {
   font-family: var(--font-mono);
-  font-size: 0.78rem;
-  color: var(--color-streak); /* streaks only — amber rule */
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--color-streak);
   text-align: right;
   white-space: nowrap;
 }
 
-/* ===== Derived habit accents (stable per habit id) ===== */
-
+/* Derived habit accents (stable per habit id) */
 .habit-accent-0 { --habit-accent: var(--okr-on-track); }
 .habit-accent-1 { --habit-accent: var(--color-objective); }
 .habit-accent-2 { --habit-accent: var(--accent-emerald); }
@@ -344,53 +341,55 @@
 .habits-bottom-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1.25rem;
-  margin-top: 1.25rem;
+  gap: 16px;
+  margin-top: 16px;
 }
 
 .suggested-habits,
 .habit-analytics {
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 16px;
-  padding: 1.25rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  padding: 20px;
 }
 
 .suggested-title,
 .analytics-title {
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.09em;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  margin-bottom: 1rem;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 14px;
 }
 
 .suggested-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 8px;
 }
 
 .suggested-chip {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  padding: 0.45rem 0.85rem;
-  border-radius: 999px;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 8px;
   border: 1px solid var(--border-color);
   background: var(--bg-tertiary);
   color: var(--text-secondary);
-  font-size: 0.8rem;
+  font-family: inherit;
+  font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
-  transition: all var(--transition-fast);
+  transition:
+    border-color var(--transition-fast),
+    background-color var(--transition-fast),
+    color var(--transition-fast);
 }
 
 .suggested-chip:hover {
   border-color: var(--color-primary);
+  background: var(--bg-hover);
   color: var(--text-primary);
-  box-shadow: 0 0 0 3px var(--border-glow);
 }
 
 .suggested-none,
@@ -399,58 +398,52 @@
 }
 
 .suggested-footer {
-  margin-top: 1rem;
-  font-size: 0.75rem;
-  font-style: italic;
+  margin-top: 14px;
+  font-size: var(--text-sm);
   line-height: 1.5;
 }
 
 .analytics-metric-row {
   display: flex;
   align-items: baseline;
-  gap: 0.75rem;
-  margin-bottom: 1.25rem;
+  gap: 12px;
+  margin-bottom: 16px;
 }
 
 .analytics-metric {
   font-family: var(--font-mono);
-  font-size: 2.1rem;
-  font-weight: 700;
+  font-size: var(--text-kpi);
+  font-weight: 600;
   color: var(--text-primary);
   line-height: 1;
 }
 
 .analytics-trend {
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  font-weight: 600;
+  font-size: var(--text-sm);
+  font-weight: 500;
   color: var(--accent-emerald);
-  background: color-mix(in srgb, var(--accent-emerald) 12%, transparent);
-  padding: 0.15rem 0.5rem;
-  border-radius: 999px;
   white-space: nowrap;
 }
 
 .analytics-trend.negative {
   color: var(--color-risk);
-  background: color-mix(in srgb, var(--color-risk) 12%, transparent);
 }
 
 .analytics-bars {
   display: flex;
   flex-direction: column;
-  gap: 0.7rem;
+  gap: 10px;
 }
 
 .analytics-bar-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
-  column-gap: 0.6rem;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 36px;
+  column-gap: 10px;
   align-items: center;
 }
 
 .analytics-bar-name {
-  font-size: 0.78rem;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -460,7 +453,7 @@
 .analytics-bar-track {
   height: 6px;
   border-radius: 999px;
-  background: var(--bg-tertiary);
+  background: rgba(255, 255, 255, 0.07);
   overflow: hidden;
 }
 
@@ -473,7 +466,7 @@
 
 .analytics-bar-rate {
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
   text-align: right;
 }
@@ -481,28 +474,31 @@
 .analytics-insight {
   display: flex;
   align-items: flex-start;
-  gap: 0.5rem;
-  margin-top: 1.25rem;
-  padding: 0.75rem 0.9rem;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--color-streak) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--color-streak) 35%, transparent);
+  gap: 8px;
+  margin-top: 16px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-streak) 8%, transparent);
+  border-left: 2px solid var(--color-streak);
   color: var(--color-streak);
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
   line-height: 1.45;
+}
+
+.analytics-insight svg {
+  flex-shrink: 0;
+  margin-top: 2px;
 }
 
 .analytics-empty {
   color: var(--text-muted);
-  font-size: 0.85rem;
+  font-size: var(--text-body);
   line-height: 1.5;
 }
 
-/* ===== Responsive (design-system 2a / habits 860px state) ===== */
+/* ===== Responsive (2a / habits 860px state) ===== */
 
 @media (max-width: 900px) {
-  /* Touch-safe: no hover exists on touch devices — row actions (status +
-     delete) are always visible below 900px instead of hover-revealed. */
   .habit-row-actions {
     opacity: 1;
   }
@@ -513,13 +509,13 @@
 
   .habit-matrix-head,
   .habit-row {
-    grid-template-columns: minmax(0, 1fr) repeat(7, 2rem) 3.6rem;
-    column-gap: 4px;
+    grid-template-columns: minmax(0, 1fr) repeat(7, 32px) 60px;
+    column-gap: 5px;
   }
 
   .habit-cell {
-    width: 2rem;
-    height: 2rem;
-    border-radius: 8px;
+    width: 32px;
+    height: 32px;
+    border-radius: 7px;
   }
 }

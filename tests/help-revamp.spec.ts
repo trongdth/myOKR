@@ -22,7 +22,7 @@ test.describe('Help & tour screen revamp — shell parity, quick-jump links & in
   test('renders HELP & TOUR eyebrow, dynamic h1, and .plan-tab-strip tabs with one primary CTA per tab', async ({ page }) => {
     await openHelp(page);
 
-    await expect(page.locator('.help-header .plan-header-eyebrow')).toHaveText('HELP & TOUR');
+    await expect(page.locator('.help-header .plan-header-eyebrow')).toHaveCount(0);
     await expect(page.locator('.help-header-title')).toHaveText('OKR guide');
 
     const tabs = page.locator('.help-tabs .plan-tab');

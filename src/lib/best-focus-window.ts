@@ -28,16 +28,19 @@ interface WindowStats {
   completed: number;
 }
 
-/**
- * BEST TIME TO FOCUS card math (Analytics screen).
- *
- * Sessions started within the last 30 calendar days are grouped into 2-hour
- * windows. A window qualifies with >= MIN_SESSIONS_PER_WINDOW starts; the
- * winner is the highest completion rate, ties broken by most sessions started
- * (volume is the habit signal when everything ties at 100%), then earliest
- * window. `now` is injectable so tests can pin the lookback cutoff.
- */
-export function computeBestFocusWindow(history: DailyRecord[], now: Date = new Date()): BestFocusWindowResult {
+const fmtHour = (h: number) => `${String(h).padStart(2, '0')}:00`;
+
+interface RecentWindowScan {
+  buckets: WindowStats[];
+  totalTimestamped: number;
+  morningStarted: number;
+  morningCompleted: number;
+  afternoonStarted: number;
+  afternoonCompleted: number;
+}
+
+/** Single-pass 30-day lookback scan shared by best-window and histogram views. */
+function scanRecentWindows(history: DailyRecord[], now: Date): RecentWindowScan {
   const cutoff = new Date(now);
   cutoff.setHours(0, 0, 0, 0);
   cutoff.setDate(cutoff.getDate() - (LOOKBACK_DAYS - 1));
@@ -48,7 +51,12 @@ export function computeBestFocusWindow(history: DailyRecord[], now: Date = new D
   lookbackEnd.setDate(lookbackEnd.getDate() + LOOKBACK_DAYS);
   const lookbackEndMs = lookbackEnd.getTime();
 
-  const windows = new Map<string, WindowStats>();
+  const buckets: WindowStats[] = Array.from({ length: 12 }, (_, idx) => ({
+    startH: idx * 2,
+    started: 0,
+    completed: 0,
+  }));
+
   let afternoonStarted = 0;
   let afternoonCompleted = 0;
   let morningStarted = 0;
@@ -62,14 +70,11 @@ export function computeBestFocusWindow(history: DailyRecord[], now: Date = new D
       if (startedMs < cutoffMs || startedMs >= lookbackEndMs) continue;
       totalTimestamped++;
       const hour = new Date(s.startedAt).getHours();
-      const startH = Math.floor(hour / 2) * 2;
-      const endH = startH + 2;
-      const key = `${String(startH).padStart(2, '0')}:00–${String(endH).padStart(2, '0')}:00`;
-
-      const entry = windows.get(key) || { startH, started: 0, completed: 0 };
-      entry.started++;
-      if (s.completed) entry.completed++;
-      windows.set(key, entry);
+      const idx = Math.floor(hour / 2);
+      if (idx >= 0 && idx < 12) {
+        buckets[idx].started++;
+        if (s.completed) buckets[idx].completed++;
+      }
 
       // "Afternoon/evening" = 16:00 onward; anything before is the other bucket.
       if (hour >= 16) {
@@ -82,6 +87,35 @@ export function computeBestFocusWindow(history: DailyRecord[], now: Date = new D
     }
   }
 
+  return {
+    buckets,
+    totalTimestamped,
+    morningStarted,
+    morningCompleted,
+    afternoonStarted,
+    afternoonCompleted,
+  };
+}
+
+/**
+ * BEST TIME TO FOCUS card math (Analytics screen).
+ *
+ * Sessions started within the last 30 calendar days are grouped into 2-hour
+ * windows. A window qualifies with >= MIN_SESSIONS_PER_WINDOW starts; the
+ * winner is the highest completion rate, ties broken by most sessions started
+ * (volume is the habit signal when everything ties at 100%), then earliest
+ * window. `now` is injectable so tests can pin the lookback cutoff.
+ */
+export function computeBestFocusWindow(history: DailyRecord[], now: Date = new Date()): BestFocusWindowResult {
+  const {
+    buckets,
+    totalTimestamped,
+    morningStarted,
+    morningCompleted,
+    afternoonStarted,
+    afternoonCompleted,
+  } = scanRecentWindows(history, now);
+
   if (totalTimestamped < MIN_TOTAL_SESSIONS) {
     return {
       hasData: false,
@@ -93,7 +127,7 @@ export function computeBestFocusWindow(history: DailyRecord[], now: Date = new D
     };
   }
 
-  const qualifying = [...windows.values()].filter(w => w.started >= MIN_SESSIONS_PER_WINDOW);
+  const qualifying = buckets.filter(w => w.started >= MIN_SESSIONS_PER_WINDOW);
   if (qualifying.length === 0) {
     return {
       hasData: true,
@@ -113,8 +147,7 @@ export function computeBestFocusWindow(history: DailyRecord[], now: Date = new D
     return w.startH < best.startH ? w : best;
   });
 
-  const fmt = (h: number) => `${String(h).padStart(2, '0')}:00`;
-  const bestWindow = `${fmt(winner.startH)}–${fmt(winner.startH + 2)}`;
+  const bestWindow = `${fmtHour(winner.startH)}–${fmtHour(winner.startH + 2)}`;
 
   const morningAbandonment = morningStarted > 0 ? (morningStarted - morningCompleted) / morningStarted : 0;
   const afternoonAbandonment = afternoonStarted > 0 ? (afternoonStarted - afternoonCompleted) / afternoonStarted : 0;
@@ -124,7 +157,7 @@ export function computeBestFocusWindow(history: DailyRecord[], now: Date = new D
   const allPerfect = qualifying.every(w => w.completed === w.started);
   let insight: string;
   if (allPerfect) {
-    insight = 'You finish what you start at any hour — this is when you start the most sessions.';
+    insight = 'You finish what you start at any hour; this is when you start the most sessions.';
   } else if (
     winner.startH < 16 &&
     morningAbandonment > 0 &&
@@ -144,4 +177,37 @@ export function computeBestFocusWindow(history: DailyRecord[], now: Date = new D
     sessionCount: winner.started,
     insight,
   };
+}
+
+export interface FocusWindowBucket {
+  startH: number;
+  label: string;
+  rangeLabel: string;
+  started: number;
+  completed: number;
+  isBest: boolean;
+}
+
+/**
+ * 12 two-hour buckets across the 24-hour clock over the same 30-day lookback
+ * window as `computeBestFocusWindow`, used for the Best time to focus mini
+ * distribution histogram.
+ */
+export function computeFocusWindowBuckets(
+  history: DailyRecord[],
+  bestWindow: string,
+  now: Date = new Date(),
+): FocusWindowBucket[] {
+  const { buckets } = scanRecentWindows(history, now);
+  return buckets.map(({ startH, started, completed }) => {
+    const rangeLabel = `${fmtHour(startH)}–${fmtHour(startH + 2)}`;
+    return {
+      startH,
+      label: String(startH).padStart(2, '0'),
+      rangeLabel,
+      started,
+      completed,
+      isBest: bestWindow !== '' && rangeLabel === bestWindow,
+    };
+  });
 }

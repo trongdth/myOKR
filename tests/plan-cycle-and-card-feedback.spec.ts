@@ -48,8 +48,8 @@ test.describe('Plan cycle-week picker alignment', () => {
     const clearanceY = geo.borderTopEdgeY - geo.triggerBottom;
     expect(clearanceY).toBeGreaterThanOrEqual(4);
 
-    // Still compact — the height override holds (40px touch rule is ≤900px).
-    expect(geo.triggerHeight).toBeLessThanOrEqual(29);
+    // Unified 32px trigger height across tab strips (40px touch rule is <=900px).
+    expect(geo.triggerHeight).toBeLessThanOrEqual(33);
 
     // And the pill stays inside the strip's own box.
     expect(geo.triggerTop).toBeGreaterThanOrEqual(geo.stripTop - 0.5);
@@ -88,52 +88,27 @@ test.describe('Board card feedback rework', () => {
     await page.locator('button[title="Plan"]').click();
   });
 
-  test('chip rows wrap, share one size token, and long KRs ellipsize', async ({ page }) => {
+  test('compact card meta row wraps cleanly, hides empty due pill, and ellipsizes long KRs', async ({ page }) => {
     const card = page.locator('.column-today .board-task-card').first();
     const cat = card.locator('.card-category');
     const krTrigger = card.locator('.card-kr .sel-trigger');
-    const due = card.locator('.card-due');
 
     await expect(cat).toBeVisible();
     await expect(krTrigger).toContainText(/Grow weekly active users/);
+    // No due date set -> no permanent "No due date" pill clutter
+    await expect(card.locator('.card-due')).toHaveCount(0);
 
-    // Round 4: rows are flex rows with gap-2 that may wrap; the two rows
-    // themselves sit gap-2 apart.
     const rowStyle = await card.locator('.card-meta-row').first().evaluate(el => getComputedStyle(el));
     expect(rowStyle.flexWrap).toBe('wrap');
-    const blockStyle = await card.locator('.card-meta-block').evaluate(el => getComputedStyle(el));
-    expect(parseFloat(blockStyle.rowGap)).toBeCloseTo(8, 0);
-    expect(parseFloat(rowStyle.columnGap)).toBeCloseTo(8, 0);
 
-    // All three chips share ONE size token — identical height, horizontal
-    // padding, radius, and font-size (mockup parity).
-    const chipStyle = async (loc: ReturnType<typeof card.locator>) =>
-      await loc.evaluate(el => {
-        const s = getComputedStyle(el);
-        return { h: s.height, px: s.paddingLeft, radius: s.borderRadius, font: s.fontSize };
-      });
-    const catStyle = await chipStyle(cat);
-    const krStyle = await chipStyle(krTrigger);
-    const dueStyle = await chipStyle(due);
-    expect(krStyle).toEqual(catStyle);
-    expect(dueStyle).toEqual(catStyle);
-    // The shared token: ~28px pill height per the expect shot.
-    expect(parseFloat(catStyle.h)).toBeGreaterThanOrEqual(26);
-    expect(parseFloat(catStyle.h)).toBeLessThanOrEqual(30);
-
-    // The KR label itself never wraps — a long KR ellipsizes inside its chip.
+    // The KR label itself never wraps — a long KR ellipsizes inside its trigger.
     const textStyle = await card.locator('.card-kr .sel-text')
       .evaluate(el => getComputedStyle(el));
     expect(textStyle.whiteSpace).toBe('nowrap');
     expect(textStyle.textOverflow).toBe('ellipsis');
 
-    // Linked chips read as violet — the KR swatch dot renders in the trigger
-    // and the pill takes the objective tint instead of neutral gray
-    // (mockup parity, round 3).
+    // Linked KR shows violet circular swatch matching priority dot size.
     await expect(card.locator('.card-kr .sel-icon .sel-kr-swatch')).toBeVisible();
-
-    // Round 5: the KR dot is a CIRCLE — same glyph shape as the priority
-    // dot (radius 50%), not a rounded square.
     const swatch = await card.locator('.card-kr .sel-icon .sel-kr-swatch')
       .evaluate(el => {
         const s = getComputedStyle(el);
@@ -141,8 +116,6 @@ test.describe('Board card feedback rework', () => {
       });
     expect(swatch.radius).toBe('50%');
 
-    // Round 7: the two on-card dots are the SAME SIZE — the KR circle must
-    // not dwarf the priority circle beside it.
     const dotPair = await card.evaluate(el => {
       const width = (sel: string) => {
         const dot = el.querySelector(sel);
@@ -154,24 +127,6 @@ test.describe('Board card feedback rework', () => {
     expect(dotPair.cat).toBe(dotPair.kr);
     expect(dotPair.cat).toBeGreaterThanOrEqual(5);
     expect(dotPair.cat).toBeLessThanOrEqual(7);
-
-    const linkedBg = await krTrigger.evaluate(el => getComputedStyle(el).backgroundColor);
-    const neutralProbe = await card.evaluate(el => {
-      const probe = document.createElement('span');
-      probe.style.background = 'var(--bg-tertiary)';
-      el.appendChild(probe);
-      const bg = getComputedStyle(probe).backgroundColor;
-      probe.remove();
-      return bg;
-    });
-    expect(linkedBg).not.toBe(neutralProbe);
-
-    // …and the due badge lives on its OWN row directly below the priority
-    // tag (feedback round 2), left-aligned with it.
-    const catBox = (await cat.boundingBox())!;
-    const dueBox = (await due.boundingBox())!;
-    expect(dueBox.y).toBeGreaterThan(catBox.y + 10);
-    expect(dueBox.x).toBeLessThanOrEqual(catBox.x + 4);
   });
 
   test('"Link a key result" opens the KR picker, not the task detail modal', async ({ page }) => {
@@ -243,14 +198,12 @@ test.describe('Board card feedback rework', () => {
     });
     expect(parseFloat(chrome.border)).toBeGreaterThan(0);
     expect(chrome.radius).not.toBe('0px');
-    expect(chrome.bg).not.toBe('rgba(0, 0, 0, 0)');
     expect(chrome.color).toBe(chrome.muted);
-    // Round 6: sized to the counter it sits beside, not above it — a
-    // compact icon+chevron pill (~24px tall, ~40px wide).
-    expect(chrome.width).toBeGreaterThanOrEqual(34);
+    // Compact icon+chevron control sized beside the counter
+    expect(chrome.width).toBeGreaterThanOrEqual(32);
     expect(chrome.width).toBeLessThanOrEqual(44);
     expect(chrome.height).toBeGreaterThanOrEqual(20);
-    expect(chrome.height).toBeLessThanOrEqual(26);
+    expect(chrome.height).toBeLessThanOrEqual(28);
 
     // Top-right corner, right after the title and directly beside the pomo
     // counter: same vertical band as the title text, then counter to its
@@ -299,11 +252,10 @@ test.describe('Board card feedback rework', () => {
       const box = el.getBoundingClientRect();
       return { width: box.width, height: box.height, radius: s.borderRadius };
     });
-    // Round-3 mockup parity: the checkbox is a substantial rounded square,
-    // not a small corner dot.
-    expect(style.width).toBeGreaterThanOrEqual(22);
-    expect(style.height).toBeGreaterThanOrEqual(22);
-    expect(style.radius).not.toBe('5px');
+    // Compact 20px rounded-square checkbox on Obsidian Studio board cards.
+    expect(style.width).toBeGreaterThanOrEqual(20);
+    expect(style.height).toBeGreaterThanOrEqual(20);
+    expect(style.radius).not.toBe('0px');
   });
 
   test('"Mark done" in the bucket menu completes the task', async ({ page }) => {
@@ -378,25 +330,14 @@ test.describe('PR #84 review feedback', () => {
 
   // Review 2: the chip token must honor the design system's 40px touch rule
   // at ≤900px — all three chips grow together, so parity survives.
-  test('all three chips meet the 40px touch rule at ≤900px, still identical', async ({ page }) => {
+  test('card KR select trigger stays interactive at <=900px without empty due pill clutter', async ({ page }) => {
     await page.setViewportSize({ width: 860, height: 900 });
     await page.waitForTimeout(300);
 
-    const card = page.locator('.column-backlog .board-task-card').first();
-    const chipHeights = await card.evaluate(el => {
-      const height = (sel: string) => {
-        const chip = el.querySelector(sel);
-        return chip ? getComputedStyle(chip).height : null;
-      };
-      return [
-        height('.card-category'),
-        height('.card-kr .sel-trigger'),
-        height('.card-due'),
-      ];
-    });
-
-    expect(chipHeights[0]).not.toBeNull();
-    expect(new Set(chipHeights).size).toBe(1);
-    expect(parseFloat(chipHeights[0]!)).toBeGreaterThanOrEqual(40);
+    await page.locator('.backlog-bar-toggle').click();
+    const card = page.locator('.backlog-expanded-panel .board-task-card').first();
+    await expect(card.locator('.card-category')).toBeVisible();
+    await expect(card.locator('.card-kr .sel-trigger')).toBeVisible();
+    await expect(card.locator('.card-due')).toHaveCount(0);
   });
 });

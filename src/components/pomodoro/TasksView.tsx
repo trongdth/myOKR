@@ -322,7 +322,7 @@ export default function TasksView({
       const pomos = list.reduce((s, t) => s + (t.estimatedPomodoros || 1), 0);
       return {
         key,
-        title: `${title} — ${list.length} ${list.length === 1 ? 'task' : 'tasks'} · ${pomos} ${pomos === 1 ? 'pomodoro' : 'pomodoros'} planned`,
+        title: `${title} · ${list.length} ${list.length === 1 ? 'task' : 'tasks'} · ${pomos} ${pomos === 1 ? 'pomodoro' : 'pomodoros'} planned`,
         tasks: list,
       };
     };
@@ -331,7 +331,7 @@ export default function TasksView({
       TASK_BUCKETS.forEach(b => {
         const bucketTasks = sortOpenTasks.filter(t => (t.bucket || 'backlog') === b);
         if (bucketTasks.length === 0) return;
-        groups.push(withPlanningLine(b, BUCKET_LABELS[b].toUpperCase(), bucketTasks));
+        groups.push(withPlanningLine(b, BUCKET_LABELS[b], bucketTasks));
       });
     } else if (groupBy === 'keyResult') {
       const byKr = new Map<string, PomodoroTask[]>();
@@ -345,13 +345,13 @@ export default function TasksView({
       byKr.forEach((list, key) => {
         if (list.length === 0) return;
         const kr = keyResults.find(k => k.id === key);
-        groups.push(withPlanningLine(key, (kr ? kr.title : 'NO KEY RESULT').toUpperCase(), list));
+        groups.push(withPlanningLine(key, kr ? kr.title : 'No key result', list));
       });
     } else {
       (Object.keys(EISENHOWER_META) as EisenhowerCategory[]).forEach(cat => {
         const catTasks = sortOpenTasks.filter(t => (t.category || 'do') === cat);
         if (catTasks.length === 0) return;
-        groups.push(withPlanningLine(cat, EISENHOWER_META[cat].label.toUpperCase(), catTasks));
+        groups.push(withPlanningLine(cat, EISENHOWER_META[cat].label, catTasks));
       });
     }
     return groups;
@@ -411,23 +411,22 @@ export default function TasksView({
         onSearch={onOpenSearch}
       />
 
-      {/* Serving Objectives Strip (P1) */}
+      {/* Serving Objectives Strip */}
       {servingObjectives.length > 0 && (
         <div className="serving-kr-strip">
-          <span className="serving-label">SERVING</span>
+          <span className="serving-label">Serving</span>
           <div className="serving-kr-list">
-            {servingObjectives.map(({ obj, progress, servedOpenCount }, idx) => {
-              const dotColor = progress <= 50 ? '#ef4444' : progress <= 70 ? '#a855f7' : '#22c55e';
+            {servingObjectives.map(({ obj, progress, servedOpenCount }) => {
+              const toneClass = progress === 0 ? 'is-risk' : progress >= 75 ? 'is-on-track' : 'is-objective';
               return (
                 <div key={obj.id} className="serving-obj-wrapper">
-                  {idx > 0 && <span className="serving-obj-divider" />}
-                  <div className="serving-obj-item">
-                    <span className="serving-obj-dot" style={{ backgroundColor: dotColor }} />
-                    <span className="serving-obj-title">{obj.title}</span>
+                  <div className={`serving-obj-item ${toneClass}`}>
+                    <span className="serving-obj-dot" />
+                    <span className="serving-obj-title" title={obj.title}>{obj.title}</span>
                     <div className="serving-obj-bar">
-                      <div className="serving-obj-fill" style={{ width: `${progress}%`, backgroundColor: dotColor }} />
+                      <div className="serving-obj-fill" style={{ width: `${progress}%` }} />
                     </div>
-                    <span className="serving-obj-progress" style={{ color: dotColor }}>{progress}%</span>
+                    <span className="serving-obj-progress">{progress}%</span>
                     {servedOpenCount === 0 && (
                       <span className="unserved-warning" title="No open tasks in this cycle serve this objective's key results">
                         <span>no tasks</span>
@@ -439,15 +438,13 @@ export default function TasksView({
             })}
           </div>
           <button className="serving-open-objectives" onClick={() => navigateToSection('objectives')}>
-            Open Objectives <ArrowRight size={13} />
+            Open objectives <ArrowRight size={13} />
           </button>
         </div>
       )}
 
-      {/* Quick Add Bar (P1: Priority + Key Result only; new tasks land in Backlog) */}
+      {/* Quick Add Bar (Priority + Key Result only; new tasks land in Backlog) */}
       <form className="quick-add-bar" onSubmit={handleAddTask}>
-        <span className="quick-add-eyebrow">NEW TASK</span>
-
         <input
           type="text"
           className="quick-add-input"
@@ -457,7 +454,7 @@ export default function TasksView({
         />
 
         <div className="quick-add-field">
-          <span className="quick-add-field-label">PRIORITY</span>
+          <span className="quick-add-field-label">Priority</span>
           <Select
             options={PRIORITY_OPTIONS}
             value={newCategory}
@@ -467,7 +464,7 @@ export default function TasksView({
         </div>
 
         <div className="quick-add-field kr-field">
-          <span className="quick-add-field-label">KEY RESULT</span>
+          <span className="quick-add-field-label">Key result</span>
           <Select
             options={krOpts}
             value={newKrId || null}
@@ -500,7 +497,9 @@ export default function TasksView({
             </div>
 
             <div className="column-cards">
-              {tasksByBucket.today.map(task => (
+              {tasksByBucket.today.length === 0 ? (
+                <div className="column-empty">No tasks scheduled for today</div>
+              ) : tasksByBucket.today.map(task => (
                 <BoardTaskCard
                   key={task.id}
                   task={task}
@@ -529,7 +528,9 @@ export default function TasksView({
             </div>
 
             <div className="column-cards">
-              {tasksByBucket.this_week.map(task => (
+              {tasksByBucket.this_week.length === 0 ? (
+                <div className="column-empty">Nothing queued for this week</div>
+              ) : tasksByBucket.this_week.map(task => (
                 <BoardTaskCard
                   key={task.id}
                   task={task}
@@ -674,13 +675,13 @@ export default function TasksView({
                         onChange={e => toggleGroup(group.tasks, e.target.checked)}
                       />
                     </th>
-                    <th className="th-title">TASK</th>
-                    <th className="th-priority">PRIORITY</th>
-                    <th className="th-kr">KEY RESULT</th>
-                    <th className="th-bucket">BUCKET</th>
-                    <th className="th-due">DUE</th>
-                    <th className="th-pomos">POMOS</th>
-                    <th className="th-subtasks">SUBTASKS</th>
+                    <th className="th-title">Task</th>
+                    <th className="th-priority">Priority</th>
+                    <th className="th-kr">Key result</th>
+                    <th className="th-bucket">Bucket</th>
+                    <th className="th-due">Due</th>
+                    <th className="th-pomos">Pomos</th>
+                    <th className="th-subtasks">Subtasks</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -742,7 +743,7 @@ export default function TasksView({
                           {displayedPomoCount(task.completedPomodoros, task.estimatedPomodoros, task.id === activeFocusTaskId)}/{task.estimatedPomodoros || 1}
                         </td>
                         <td className="td-subtasks">
-                          {(task.todos || []).length > 0 ? `${doneSubtasks}/${(task.todos || []).length}` : '—'}
+                          {(task.todos || []).length > 0 ? `${doneSubtasks}/${(task.todos || []).length}` : '-'}
                         </td>
                       </tr>
                     );
@@ -809,7 +810,7 @@ function BoardTaskCard({
   onSetKeyResult: (krId: string | undefined) => void;
 }) {
   const meta = task.category ? EISENHOWER_META[task.category] || null : null;
-  const accentVar = meta?.color ?? '#6b7280';
+  const accentVar = meta?.color ?? 'var(--text-muted)';
   const due = formatDueLabel(task.dueDate);
 
   return (
@@ -880,24 +881,19 @@ function BoardTaskCard({
         </span>
       </div>
 
-      {/* Meta block: priority + KR chip share the first row; the due badge
-          sits on its own row below the priority tag (2026-08-27 feedback). */}
+      {/* Compact metadata line: priority dot + inline KR link + due date (only when set) */}
       <div className="card-meta-block">
         <div className="card-meta-row">
           {meta && (
             <span
               className="card-category"
-              style={{ '--cat-color': meta.color, '--cat-bg': meta.bgColor } as CSSProperties}
+              style={{ '--cat-color': meta.color } as CSSProperties}
             >
               <span className="card-category-dot" />
               {meta.label}
             </span>
           )}
 
-          {/* KR chip inline with the priority tag; clicking it opens the KR
-              picker (never the detail modal). Truncates when the title is
-              long — but only once a KR is linked; the empty prompt shows in
-              full. */}
           <div className={`card-kr${task.keyResultId ? '' : ' is-empty'}`} onClick={e => e.stopPropagation()}>
             <Select
               variant="bare"
@@ -910,14 +906,13 @@ function BoardTaskCard({
               ariaLabel={`Key result for ${task.title}`}
             />
           </div>
-        </div>
 
-        <div className="card-meta-row">
-          {/* Due pill: the due label, or a dashed calendar "No due date" prompt. */}
-          <span className={`card-due${due ? '' : ' is-empty'}${due?.overdue ? ' overdue' : ''}`}>
-            <Calendar size={11} className="card-due-icon" />
-            {due ? due.label : 'No due date'}
-          </span>
+          {due && (
+            <span className={`card-due${due.overdue ? ' overdue' : ''}`}>
+              <Calendar size={12} className="card-due-icon" />
+              {due.label}
+            </span>
+          )}
         </div>
       </div>
     </div>

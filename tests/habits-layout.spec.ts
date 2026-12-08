@@ -19,10 +19,12 @@ test.describe('Habits Tracker Layout and Styles', () => {
     await page.locator('button:has-text("Add Habit")').click();
   };
 
-  test('Habits screen title is styled consistently with other screens and has no redundant heatmap', async ({ page }) => {
-    const title = page.locator('.habits-title');
+  test('Habits screen integrates into Focus shell without duplicate header and has no redundant heatmap', async ({ page }) => {
+    // Embedded in Focus shell: no duplicate .habits-title; controls live in FocusHeader
+    await expect(page.locator('.habits-title')).toHaveCount(0);
+    const title = page.locator('.focus-header-title');
     await expect(title).toBeVisible();
-    await expect(title).toHaveText('Habits');
+    await expect(page.locator('.focus-header .habits-new-btn')).toBeVisible();
 
     const titleStyles = await title.evaluate((el) => {
       const styles = window.getComputedStyle(el);
@@ -32,7 +34,7 @@ test.describe('Habits Tracker Layout and Styles', () => {
       };
     });
 
-    expect(titleStyles.fontSize).toBe('24px'); // 1.5rem (1.5 * 16px)
+    expect(titleStyles.fontSize).toBe('26px'); // var(--text-page-title)
     expect(titleStyles.backgroundImage).toBe('none'); // Gradient background image is removed
 
     // Verify no horizontal overflow in the viewport
@@ -67,13 +69,13 @@ test.describe('Habits Tracker Layout and Styles', () => {
     await addHabit(page, 'Read 20 pages');
     await addHabit(page, 'Walk 8,000 steps');
 
-    // Head: HABIT + Mon..Sun (7) + STREAK
-    await expect(page.locator('.habit-head-habit')).toHaveText('HABIT');
+    // Head: Habit + Mon..Sun (7) + Streak
+    await expect(page.locator('.habit-head-habit')).toHaveText('Habit');
     await expect(page.locator('.habit-head-day')).toHaveCount(7);
     await expect(page.locator('.habit-head-day-label').allTextContents()).resolves.toEqual([
       'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun',
     ]);
-    await expect(page.locator('.habit-head-streak')).toHaveText('STREAK');
+    await expect(page.locator('.habit-head-streak')).toHaveText('Streak');
 
     // One row per habit, creation order
     const rows = page.locator('.habit-row');
