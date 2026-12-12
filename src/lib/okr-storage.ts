@@ -2,6 +2,7 @@
 // Uses @tauri-apps/plugin-store for persistent JSON-based storage
 
 import { getAutomergeDoc, updateAutomergeDoc, sanitizeForAutomerge } from './automerge-storage';
+import { toLocalDateKey } from './pace';
 import { generateId } from './pomodoro-storage';
 import type { PomodoroTask, DailyRecord } from './pomodoro-storage';
 import type { Habit } from './habit-storage';
@@ -372,7 +373,7 @@ export function getEffectiveCurrentValueAsOf(
       const completedLinked = linked.filter(t => 
         t.isCompleted && 
         t.completedAt && 
-        t.completedAt.slice(0, 10) <= endDate
+        toLocalDateKey(t.completedAt) <= endDate
       );
       return completedLinked.length;
     }

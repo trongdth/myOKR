@@ -1,23 +1,26 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Target } from 'lucide-react';
 import {
   loadKeyResults, loadObjectives, loadReviews,
   type KeyResult, type OKRCycle, type Objective, type WeeklyReview,
 } from '../../../lib/okr-storage';
 import { loadHabits, type Habit } from '../../../lib/habit-storage';
-import type { DailyRecord, PomodoroTask } from '../../../lib/pomodoro-storage';
+import { getLocalDateString, type DailyRecord, type PomodoroTask } from '../../../lib/pomodoro-storage';
 import {
-  buildEntitySeries, computeWhyRows, countUnlinkedSessionsLastWeek,
-  getCycleElapsedPercent, getCycleSpan, getPaceStatus, getProjectedLanding,
-  isCycleClosed, krValueAsOf, pctOfTarget, pickWorst,
-  type CycleSpan, type PaceDataContext, type WorstEntity,
+  buildEntitySeries, computeCyclePaceSnapshot, computeWhyRows, countUnlinkedSessionsLastWeek,
+  getPaceStatus, getProjectedLanding, pickWorst,
+  type PaceDataContext, type WorstEntity,
 } from '../../../lib/pace';
-import ObjectiveList, { type KrVM, type ObjectiveVM, type Selection } from './ObjectiveList';
+import ObjectiveList, { type ObjectiveVM, type Selection } from './ObjectiveList';
 import TrajectoryCard from './TrajectoryCard';
 import WhyCard from './WhyCard';
 import RollupCard from './RollupCard';
 import { EmptyState } from '../../shared/EmptyState';
-import { navigateToSection } from '../../../lib/navigation';
+import {
+  consumePendingObjectiveFocus,
+  navigateToSection,
+  peekPendingObjectiveFocus,
+} from '../../../lib/navigation';
 import '../../../styles/objectives-progress.css';
 
 /**
@@ -33,6 +36,7 @@ interface ObjectivesProgressTabProps {
   tasks: PomodoroTask[];
   history: DailyRecord[];
   focusDurationMinutes: number;
+  focusRequestSeq?: number;
 }
 
 /** Rank entities by projected landing and pick the worst — the one shape
@@ -53,17 +57,25 @@ function worstOf(
   })));
 }
 
-export default function ObjectivesProgressTab({ cycle, tasks, history, focusDurationMinutes }: ObjectivesProgressTabProps) {
+export default function ObjectivesProgressTab({
+  cycle,
+  tasks,
+  history,
+  focusDurationMinutes,
+  focusRequestSeq = 0,
+}: ObjectivesProgressTabProps) {
   const [objectives, setObjectives] = useState<Objective[]>([]);
   const [keyResults, setKeyResults] = useState<KeyResult[]>([]);
   const [reviews, setReviews] = useState<WeeklyReview[]>([]);
   const [habits, setHabits] = useState<Habit[]>([]);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [selected, setSelected] = useState<Selection | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   // The default (worst-off KR) selection keeps re-deriving as data loads
   // until the user picks a row themselves — otherwise a mid-load all-zero
   // snapshot would pin the selection to the first row.
   const [selectionTouched, setSelectionTouched] = useState(false);
+  const prevCycleIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -75,9 +87,12 @@ export default function ObjectivesProgressTab({ cycle, tasks, history, focusDura
             setKeyResults(krs);
             setReviews(revs);
             setHabits(habs);
+            setHasLoaded(true);
           }
         })
-        .catch(() => { /* non-fatal: tab renders empty */ });
+        .catch(() => {
+          if (!cancelled) setHasLoaded(true);
+        });
     };
     load();
     window.addEventListener('myokr-data-synced', load);
@@ -87,15 +102,11 @@ export default function ObjectivesProgressTab({ cycle, tasks, history, focusDura
     };
   }, []);
 
-  const todayISO = new Date().toISOString().slice(0, 10);
+  const todayISO = getLocalDateString();
 
   const ctx: PaceDataContext = useMemo(() => ({
     tasks, history, habits, reviews, focusDurationMinutes,
   }), [tasks, history, habits, reviews, focusDurationMinutes]);
-
-  const span: CycleSpan | null = useMemo(() => (cycle ? getCycleSpan(cycle) : null), [cycle]);
-  const markerPct = span ? getCycleElapsedPercent(span, todayISO) : 0;
-  const closed = span ? isCycleClosed(span, todayISO) : false;
 
   const cycleObjectives = useMemo(
     () => objectives.filter(o => cycle && o.cycleId === cycle.id).sort((a, b) => a.order - b.order),
@@ -106,68 +117,63 @@ export default function ObjectivesProgressTab({ cycle, tasks, history, focusDura
     return keyResults.filter(kr => ids.has(kr.objectiveId));
   }, [keyResults, cycleObjectives]);
 
-  // Picking a different cycle resets the view; the default-selection effect
-  // below re-seeds it (worst-off key result).
+  // Reset only on genuine cycle switches (not initial null -> cycle hydration).
   useEffect(() => {
-    setSelected(null);
-    setExpandedId(null);
-    setSelectionTouched(false);
+    const nextId = cycle?.id ?? null;
+    if (prevCycleIdRef.current !== null && prevCycleIdRef.current !== nextId) {
+      setSelected(null);
+      setExpandedId(null);
+      setSelectionTouched(false);
+    }
+    prevCycleIdRef.current = nextId;
   }, [cycle?.id]);
 
-  // View models: current percents + derived pace status per KR and objective.
-  const { objectiveVMs, krPctById, rollupPct, krCount } = useMemo(() => {
-    // Guard explicitly: this memo runs before the render-time early return,
-    // so a null cycle must not rely on the empty-list coupling below.
-    if (!cycle) return { objectiveVMs: [] as ObjectiveVM[], krPctById: new Map<string, number>(), rollupPct: 0, krCount: 0 };
-    const krPctById = new Map<string, number>();
-    const krsByObjective = new Map<string, KrVM[]>();
-    for (const o of cycleObjectives) {
-      const krs = cycleKrs.filter(kr => kr.objectiveId === o.id);
-      krsByObjective.set(o.id, krs.map(kr => {
-        const effective = krValueAsOf(kr, cycle, ctx, todayISO, kr.currentValue);
-        const pct = Math.round(pctOfTarget(effective, kr.targetValue));
-        krPctById.set(kr.id, pct);
-        const status = getPaceStatus(pct, markerPct);
-        return {
-          id: kr.id,
-          objectiveId: o.id,
-          title: kr.title,
-          value: effective,
-          target: kr.targetValue,
-          pct,
-          // Two-state bar per spec: cyan when not behind, amber otherwise;
-          // 0% greys.
-          fill: pct === 0
-            ? 'zero'
-            : (status === 'behind_pace' || status === 'at_risk' ? 'behind-pace' : 'on-pace'),
-        };
-      }));
-    }
-    const objectiveVMs: ObjectiveVM[] = cycleObjectives.map(o => {
-      const krs = krsByObjective.get(o.id) ?? [];
-      const pct = krs.length > 0 ? Math.round(krs.reduce((sum, kr) => sum + kr.pct, 0) / krs.length) : 0;
-      return {
-        id: o.id,
-        title: o.title,
-        krCount: krs.length,
-        pct,
-        status: getPaceStatus(pct, markerPct),
-        zero: pct === 0,
-        krs,
-      };
-    });
-    const rollupPct = objectiveVMs.length > 0
-      ? Math.round(objectiveVMs.reduce((sum, o) => sum + o.pct, 0) / objectiveVMs.length)
-      : 0;
-    const krCount = cycleKrs.length;
-    return { objectiveVMs, krPctById, rollupPct, krCount };
-  }, [cycleObjectives, cycleKrs, cycle, ctx, todayISO, markerPct]);
+  // View models from the shared pace snapshot helper (single source of truth).
+  const snapshot = useMemo(
+    () => computeCyclePaceSnapshot(cycle, cycleObjectives, cycleKrs, ctx, todayISO),
+    [cycle, cycleObjectives, cycleKrs, ctx, todayISO],
+  );
 
-  // Default selection until touched: the worst-off key result (lowest
-  // projected landing), with its objective expanded so the selection is
-  // visible. Re-derives as data arrives — a mid-load all-zero snapshot must
-  // not pin the selection to the first row.
+  const { span, markerPct, closed, krPctById, rollupPct, krCount } = snapshot;
+  const objectiveVMs: ObjectiveVM[] = useMemo(
+    () => snapshot.objectives.map(o => ({
+      id: o.id,
+      title: o.title,
+      krCount: o.krCount,
+      pct: o.pct,
+      status: o.paceStatus,
+      zero: o.zero,
+      krs: o.krs.map(kr => ({
+        id: kr.id,
+        objectiveId: kr.objectiveId,
+        title: kr.title,
+        value: kr.value,
+        target: kr.target,
+        pct: kr.pct,
+        fill: kr.pct === 0
+          ? 'zero'
+          : (kr.paceStatus === 'behind_pace' || kr.paceStatus === 'at_risk' ? 'behind-pace' : 'on-pace'),
+      })),
+    })),
+    [snapshot.objectives],
+  );
+
+  // Unified selection effect: honors any deep-link target from Day plan first
+  // (once data is loaded and the target cycle matches), else picks the worst-off KR.
   useEffect(() => {
+    if (!hasLoaded || !cycle) return;
+    const pending = peekPendingObjectiveFocus();
+    if (pending) {
+      if (pending.cycleId !== cycle.id) return;
+      consumePendingObjectiveFocus();
+      const match = cycleObjectives.find(o => o.id === pending.objectiveId);
+      if (match) {
+        setSelected({ kind: 'objective', id: match.id });
+        setExpandedId(match.id);
+        setSelectionTouched(true);
+        return;
+      }
+    }
     if (selectionTouched || !span || objectiveVMs.length === 0) return;
     const worst = worstOf('kr', cycleKrs.map(kr => ({
       id: kr.id,
@@ -181,7 +187,7 @@ export default function ObjectivesProgressTab({ cycle, tasks, history, focusDura
       setExpandedId(chosen.objectiveId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectionTouched, objectiveVMs, span]);
+  }, [hasLoaded, cycle?.id, cycleObjectives, selectionTouched, objectiveVMs, span, focusRequestSeq]);
 
   // Resolve the selection against current data (ids can vanish mid-session).
   // A KR selection also resolves its parent objective — the trajectory's
@@ -230,19 +236,21 @@ export default function ObjectivesProgressTab({ cycle, tasks, history, focusDura
   // The single diagnostic callout names the worst objective (lowest projected
   // landing); hidden when every objective is On pace or nothing has elapsed.
   const callout = useMemo(() => {
-    if (!span || objectiveVMs.length === 0) return null;
-    const worst = worstOf('objective', objectiveVMs.map(o => ({
+    if (!span || snapshot.objectives.length === 0) return null;
+    const worst = pickWorst(snapshot.objectives.map(o => ({
+      kind: 'objective' as const,
       id: o.id,
       objectiveId: o.id,
-      pct: o.pct,
-    })), markerPct, closed);
+      progressPct: o.pct,
+      landing: o.landing,
+    })));
     if (!worst) return null;
-    const vm = objectiveVMs.find(o => o.id === worst.id);
+    const vm = snapshot.objectives.find(o => o.id === worst.id);
     // Hidden when the worst objective is already Ahead/On pace — nothing
     // needs a diagnosis.
-    if (!vm || vm.status === 'on_pace' || vm.status === 'ahead_of_pace') return null;
+    if (!vm || vm.paceStatus === 'on_pace' || vm.paceStatus === 'ahead_of_pace') return null;
     return { title: vm.title, movedPct: vm.pct, landing: worst.landing };
-  }, [span, objectiveVMs, markerPct, closed]);
+  }, [span, snapshot.objectives]);
 
   const handleObjectiveActivate = (id: string) => {
     setSelectionTouched(true);

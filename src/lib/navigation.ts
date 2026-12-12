@@ -1,7 +1,38 @@
+export interface ObjectiveFocusTarget {
+  cycleId: string;
+  objectiveId: string;
+}
+
+/** Session-scoped deep-link target when clicking an objective on Day plan. */
+let pendingObjectiveFocus: ObjectiveFocusTarget | null = null;
+
+export function clearPendingObjectiveFocus(): void {
+  pendingObjectiveFocus = null;
+}
+
+export function peekPendingObjectiveFocus(): ObjectiveFocusTarget | null {
+  return pendingObjectiveFocus;
+}
+
+export function consumePendingObjectiveFocus(): ObjectiveFocusTarget | null {
+  const target = pendingObjectiveFocus;
+  pendingObjectiveFocus = null;
+  return target;
+}
+
+export function requestObjectiveFocus(cycleId: string, objectiveId: string): void {
+  pendingObjectiveFocus = { cycleId, objectiveId };
+  window.dispatchEvent(new CustomEvent('myokr-objective-focus', { detail: pendingObjectiveFocus }));
+  navigateToSection('objectives-progress');
+}
+
 /** App-wide section navigation: dispatches the event the shell (App.tsx)
  *  listens for. Lives in lib/ because any feature group (Plan, Focus, …)
  *  navigates to any section — it is not owned by the pomodoro group. */
 export function navigateToSection(section: string) {
+  if (section !== 'objectives-progress') {
+    clearPendingObjectiveFocus();
+  }
   window.dispatchEvent(new CustomEvent('myokr-navigate-to-section', { detail: section }));
 }
 

@@ -9,6 +9,7 @@ import type {
 } from './pomodoro-storage';
 import { getLocalDateString, getDaysUntilDue, parseIsoDateParts } from './pomodoro-storage';
 import type { KeyResult, Confidence } from './okr-storage';
+import type { PaceStatus } from './pace';
 
 // ===== CONSTANTS =====
 
@@ -47,6 +48,25 @@ const KR_IMPACT_WEIGHT: Record<Confidence | 'no_kr', number> = {
   not_set: 1,
   no_kr: 0,
 };
+
+// Bounded cycle-pace fallback when a linked KR has Confidence === 'not_set'.
+// Strictly capped at 4 (< manual at_risk 5 < off_track 8), preserving ADR-0021's
+// max(delegate) = 39.2 < 42.0 = min(do) invariant.
+const PACE_FALLBACK_WEIGHT: Record<PaceStatus, number> = {
+  at_risk: 4,
+  behind_pace: 2.5,
+  on_pace: 1,
+  ahead_of_pace: 1,
+};
+
+function normalizeConfidenceKey(confidence: unknown): Confidence {
+  return confidence === 'on_track'
+    || confidence === 'at_risk'
+    || confidence === 'off_track'
+    || confidence === 'not_set'
+    ? confidence
+    : 'not_set';
+}
 
 const BUCKET_BOOST: Record<TaskBucket, number> = {
   today: 10,
@@ -149,6 +169,7 @@ export interface ScoreBreakdown {
   finishProximity: number;         // 0 or 1.5..4.0 when already in progress
   categoryRank: number;            // 0 = Do .. 3 = Delete (tie-breaker)
   confidenceRank: number;          // 0..4 (tie-breaker)
+  paceFallbackStatus: PaceStatus | null; // non-null only when not_set used derived cycle pace
   daysUntilDue: number | null;     // signed local calendar days (<0 overdue, 0 today)
   effectiveDueDays: number | null; // after bounded max-2d lead-time shift (d >= 1)
   dueSummary: DueSummary | null;   // pre-formatted inline label for PlanDayModal & reasons
@@ -189,16 +210,23 @@ export function scoreTask(
   kr: KeyResult | undefined,
   budget: number,
   now: Date = new Date(),
+  paceStatus?: PaceStatus,
 ): ScoreBreakdown {
   const safeBudget = Math.max(1, budget);
   const remaining = remainingPomodoros(task);
 
   const category: EisenhowerCategory = task.category ?? 'decide';
   const bucket: TaskBucket = task.bucket ?? 'backlog';
-  const confKey: Confidence | 'no_kr' = kr ? kr.confidence : 'no_kr';
+  const confKey: Confidence | 'no_kr' = kr ? normalizeConfidenceKey(kr.confidence) : 'no_kr';
 
   const eisenhower = EISENHOWER_WEIGHT[category];
-  const krImpact = KR_IMPACT_WEIGHT[confKey];
+  const validPaceStatus = paceStatus !== undefined
+    && Object.prototype.hasOwnProperty.call(PACE_FALLBACK_WEIGHT, paceStatus)
+    ? paceStatus
+    : undefined;
+  const usedPaceFallback = kr !== undefined && confKey === 'not_set' && validPaceStatus !== undefined;
+  const krImpact = usedPaceFallback ? PACE_FALLBACK_WEIGHT[validPaceStatus] : KR_IMPACT_WEIGHT[confKey];
+  const paceFallbackStatus: PaceStatus | null = usedPaceFallback ? validPaceStatus : null;
   const bucketBoost = BUCKET_BOOST[bucket];
 
   const dueParts = parseIsoDateParts(task.dueDate);
@@ -225,6 +253,7 @@ export function scoreTask(
     finishProximity,
     categoryRank: CATEGORY_RANK[category],
     confidenceRank: CONFIDENCE_RANK[confKey],
+    paceFallbackStatus,
     daysUntilDue,
     effectiveDueDays,
     dueSummary: buildDueSummary(daysUntilDue, dueParts),
@@ -271,6 +300,8 @@ export function getWhyReasons(b: ScoreBreakdown): string[] {
 
   if (b.confidenceRank === 4) reasons.push('KR is off-track');
   else if (b.confidenceRank === 3) reasons.push('KR is at risk');
+  else if (b.paceFallbackStatus === 'at_risk') reasons.push('KR at pace risk');
+  else if (b.paceFallbackStatus === 'behind_pace') reasons.push('KR behind cycle pace');
 
   return reasons;
 }
@@ -284,6 +315,7 @@ export type ScoredTask = PomodoroTask & { _score: ScoreBreakdown };
 export interface RankOptions {
   shuffleTies?: boolean;
   now?: Date;
+  krPaceMap?: ReadonlyMap<string, PaceStatus>;
 }
 
 export function rankTasks(
@@ -307,8 +339,9 @@ export function rankTasks(
     .filter(t => !t.isCompleted && t.category !== 'delete' && !excludeSet.has(t.id))
     .map(t => {
       const kr = t.keyResultId ? krMap.get(t.keyResultId) : undefined;
+      const paceStatus = kr ? opts.krPaceMap?.get(kr.id) : undefined;
       if (opts.shuffleTies) tieKey.set(t.id, Math.random());
-      return { ...t, _score: scoreTask(t, kr, budget, now) };
+      return { ...t, _score: scoreTask(t, kr, budget, now, paceStatus) };
     })
     .sort((a, b) => {
       if (!opts.shuffleTies) return compareScored(a, b);

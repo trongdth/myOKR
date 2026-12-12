@@ -8,6 +8,12 @@ import CycleWeekPicker, { defaultReviewSelection, type CycleWeekSelection } from
 import ConfirmModal from './ConfirmModal';
 import { cycleDisplayName, getActiveCycle, loadCycles, loadReviews, reopenReview, type OKRCycle, type WeeklyReview } from '../lib/okr-storage';
 import { getCycleClosedDate } from '../lib/cycle-windows';
+import { getLocalDateString } from '../lib/pomodoro-storage';
+import {
+  consumePendingObjectiveFocus,
+  peekPendingObjectiveFocus,
+  type ObjectiveFocusTarget,
+} from '../lib/navigation';
 import { useSession } from './session/SessionProvider';
 import '../styles/progress.css';
 
@@ -46,6 +52,7 @@ export default function ProgressApp({ tab }: ProgressAppProps) {
   const [reviewSelection, setReviewSelection] = useState<CycleWeekSelection | null>(null);
   const reviewTouchedRef = useRef(false);
   const [showReopenConfirm, setShowReopenConfirm] = useState(false);
+  const [focusRequestSeq, setFocusRequestSeq] = useState(0);
   const { history, tasks, settings } = useSession();
 
   useEffect(() => {
@@ -86,7 +93,7 @@ export default function ProgressApp({ tab }: ProgressAppProps) {
 
   // Default review selection: newest cycle's most recent finished week, with
   // older-cycle fallback — computed until the user commits their own choice.
-  const todayISO = new Date().toISOString().slice(0, 10);
+  const todayISO = getLocalDateString();
   useEffect(() => {
     if (reviewTouchedRef.current) return;
     const sel = defaultReviewSelection(cycles, todayISO);
@@ -102,15 +109,34 @@ export default function ProgressApp({ tab }: ProgressAppProps) {
     setReviewSelection(sel);
   };
 
-  // Seed the Objectives picker once cycles load, and re-validate whenever
-  // the cycle set reloads (sync event) — a deleted picked cycle must fall
-  // back to the active cycle, never a stale/blank selection.
+  useEffect(() => {
+    const handleObjectiveFocus = (e: Event) => {
+      const detail = (e as CustomEvent<ObjectiveFocusTarget | undefined>).detail;
+      if (detail?.cycleId && cycles.some(c => c.id === detail.cycleId)) {
+        setObjCycleId(detail.cycleId);
+      }
+      setFocusRequestSeq(s => s + 1);
+    };
+    window.addEventListener('myokr-objective-focus', handleObjectiveFocus);
+    return () => window.removeEventListener('myokr-objective-focus', handleObjectiveFocus);
+  }, [cycles]);
+
+  // Seed the Objectives picker once cycles load (honoring any pending deep-link
+  // target first), and re-validate whenever the cycle set reloads (sync event).
   useEffect(() => {
     if (cycles.length === 0) return;
+    const pending = peekPendingObjectiveFocus();
+    if (pending) {
+      if (cycles.some(c => c.id === pending.cycleId)) {
+        if (objCycleId !== pending.cycleId) setObjCycleId(pending.cycleId);
+        return;
+      }
+      consumePendingObjectiveFocus();
+    }
     if (objCycleId == null || !cycles.some(c => c.id === objCycleId)) {
       setObjCycleId(activeCycle?.id ?? cycles[0].id);
     }
-  }, [cycles, activeCycle, objCycleId]);
+  }, [cycles, activeCycle, objCycleId, focusRequestSeq]);
 
   const objCycle = cycles.find(c => c.id === objCycleId) ?? activeCycle;
 
@@ -220,6 +246,7 @@ export default function ProgressApp({ tab }: ProgressAppProps) {
             tasks={tasks}
             history={history}
             focusDurationMinutes={settings.focusDuration}
+            focusRequestSeq={focusRequestSeq}
           />
         )}
         {tab === 'weekly-review' && (

@@ -1,27 +1,24 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Check, ClipboardList, Plus, ChevronRight } from 'lucide-react';
 
 const RING_RADIUS = 46;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 const WEEKDAY_INITIALS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 import {
-  loadTasks,
-  loadSettings,
-  loadHistory,
   getLocalDateString,
   computeFocusStreak,
+  type PomodoroTask,
   type PomodoroSettings,
   type DailyRecord,
 } from '../lib/pomodoro-storage';
 import {
-  loadKeyResults,
-  loadObjectives,
-  getActiveCycle,
+  cycleDisplayName,
   type KeyResult,
   type Objective,
   type OKRCycle,
+  type WeeklyReview,
 } from '../lib/okr-storage';
-import { loadHabits, saveHabits, computeHabitStreaks, type Habit } from '../lib/habit-storage';
+import { saveHabits, computeHabitStreaks, type Habit } from '../lib/habit-storage';
 import {
   buildTodayList,
   loadTodayPlan,
@@ -32,6 +29,19 @@ import {
   getCompletedPomodorosToday,
   type ScoredTask,
 } from '../lib/today-focus';
+import {
+  clampPct,
+  computeCyclePaceSnapshot,
+  PACE_STATUS_CLASS,
+  PACE_STATUS_LABEL,
+} from '../lib/pace';
+import { loadPaceInputs } from '../lib/pace-inputs';
+import {
+  clearPendingObjectiveFocus,
+  navigateToSection,
+  requestObjectiveFocus,
+} from '../lib/navigation';
+import { useSession } from './session/SessionProvider';
 import NowCard from './today/NowCard';
 import UpNextCard from './today/UpNextCard';
 import LoadingState from './shared/LoadingState';
@@ -50,65 +60,146 @@ interface DayPlanBodyProps {
 /** The Day plan tab body — the daily dashboard. Rendered inside the Focus shell
  *  (header + tab strip live in FocusApp); this owns the dashboard data + logic. */
 export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: DayPlanBodyProps) {
+  const {
+    tasks: sessionTasks,
+    history: sessionHistory,
+    settings: sessionSettings,
+    isLoading: sessionLoading,
+  } = useSession();
+
   const [displayed, setDisplayed] = useState<ScoredTask[]>([]);
   const [activeTaskCount, setActiveTaskCount] = useState(0);
+  const [tasks, setTasks] = useState<PomodoroTask[]>([]);
   const [keyResults, setKeyResults] = useState<KeyResult[]>([]);
   const [objectives, setObjectives] = useState<Objective[]>([]);
   const [activeCycle, setActiveCycle] = useState<OKRCycle | null>(null);
   const [habits, setHabits] = useState<Habit[]>([]);
   const [history, setHistory] = useState<DailyRecord[]>([]);
+  const [reviews, setReviews] = useState<WeeklyReview[]>([]);
   const [settings, setSettings] = useState<PomodoroSettings | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const mountedRef = useRef(true);
+  const computeSeqRef = useRef(0);
+  const sessionEpochRef = useRef(0);
+  const sessionLiveRef = useRef({
+    loading: sessionLoading,
+    tasks: sessionTasks,
+    history: sessionHistory,
+    settings: sessionSettings,
+  });
+  sessionLiveRef.current = {
+    loading: sessionLoading,
+    tasks: sessionTasks,
+    history: sessionHistory,
+    settings: sessionSettings,
+  };
+  const prevSessionSyncRef = useRef<{
+    tasks: PomodoroTask[];
+    history: DailyRecord[];
+    settings: PomodoroSettings;
+  } | null>(null);
+  const okrStateRef = useRef({
+    activeCycle,
+    objectives,
+    keyResults,
+    habits,
+    reviews,
+  });
+  okrStateRef.current = { activeCycle, objectives, keyResults, habits, reviews };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Click-to-reorder selection in the UP NEXT list (Prioritize-style: click to
   // select, click another task to place the selected one before it).
   const [selectedUpNextId, setSelectedUpNextId] = useState<string | null>(null);
 
   const compute = useCallback(async (opts: { reset?: boolean; shuffleTies?: boolean } = {}) => {
-    const [tasks, krs, objs, cyc, sett, loadedHabits, loadedHistory] = await Promise.all([
-      loadTasks(),
-      loadKeyResults(),
-      loadObjectives(),
-      getActiveCycle(),
-      loadSettings(),
-      loadHabits(),
-      loadHistory(),
-    ]);
+    const seq = ++computeSeqRef.current;
+    const startSessionEpoch = sessionEpochRef.current;
+    try {
+      const {
+        tasks: loadedTasks,
+        keyResults: krs,
+        objectives: objs,
+        activeCycle: cyc,
+        settings: sett,
+        habits: loadedHabits,
+        history: loadedHistory,
+        reviews: loadedReviews,
+        todayStr: loadedToday,
+        paceSnapshot: loadedSnapshot,
+      } = await loadPaceInputs();
+      if (!mountedRef.current || seq !== computeSeqRef.current) return;
 
-    // Active task count is all uncompleted tasks, matching the Tasks screen
-    // single source of truth for active tasks.
-    setActiveTaskCount(tasks.filter(t => !t.isCompleted).length);
-    setActiveCycle(cyc);
+      // If SessionProvider completed/updated in-place while loadPaceInputs() was
+      // in flight, combine the fresh OKR slices with the newer session slices
+      // without discarding either side.
+      const liveSession = sessionLiveRef.current;
+      const useLiveSession = !liveSession.loading && sessionEpochRef.current !== startSessionEpoch;
+      const effectiveTasks = useLiveSession ? liveSession.tasks : loadedTasks;
+      const effectiveHistory = useLiveSession ? liveSession.history : loadedHistory;
+      const effectiveSettings = useLiveSession ? liveSession.settings : sett;
+      const effectiveSnapshot = useLiveSession
+        ? computeCyclePaceSnapshot(
+            cyc,
+            objs,
+            krs,
+            {
+              tasks: effectiveTasks,
+              history: effectiveHistory,
+              habits: loadedHabits,
+              reviews: loadedReviews,
+              focusDurationMinutes: effectiveSettings.focusDuration,
+            },
+            loadedToday,
+          )
+        : loadedSnapshot;
 
-    // Keep all KRs (not active-cycle-only) so rolled-over tasks linked to a
-    // prior cycle's KR retain their confidence and subtitle (ADR-0012).
-    // The Cycle Objectives panel below scopes via `cycleObjectives`.
-    setKeyResults(krs);
-    setObjectives(objs);
-    setSettings(sett);
-    setHabits(loadedHabits);
-    setHistory(loadedHistory);
+      // Active task count is all uncompleted tasks, matching the Tasks screen
+      // single source of truth for active tasks.
+      setActiveTaskCount(effectiveTasks.filter(t => !t.isCompleted).length);
+      setActiveCycle(cyc);
+      setTasks(effectiveTasks);
 
-    const todayCompleted = getCompletedPomodorosToday(loadedHistory);
+      // Keep all KRs (not active-cycle-only) so rolled-over tasks linked to a
+      // prior cycle's KR retain their confidence and subtitle (ADR-0012).
+      // The Current cycle panel scopes via computeCyclePaceSnapshot.
+      setKeyResults(krs);
+      setObjectives(objs);
+      setSettings(effectiveSettings);
+      setHabits(loadedHabits);
+      setHistory(effectiveHistory);
+      setReviews(loadedReviews);
 
-    if (opts.reset) clearTodayPlan();
-    const savedPlan = opts.reset ? null : loadTodayPlan();
-    const { picked, plan } = buildTodayList(tasks, krs, sett, savedPlan, {
-      ...opts,
-      completedToday: todayCompleted,
-    });
-    saveTodayPlan(plan);
-    setDisplayed(picked);
+      const todayCompleted = getCompletedPomodorosToday(effectiveHistory);
+
+      if (opts.reset) clearTodayPlan();
+      const savedPlan = opts.reset ? null : loadTodayPlan();
+      const { picked, plan } = buildTodayList(effectiveTasks, krs, effectiveSettings, savedPlan, {
+        ...opts,
+        completedToday: todayCompleted,
+        krPaceMap: effectiveSnapshot.krPaceMap,
+      });
+      saveTodayPlan(plan);
+      setDisplayed(picked);
+    } finally {
+      // Only the latest active compute() clears initial loading so a superseded run
+      // never reveals half-hydrated state while a newer compute() is in flight.
+      if (mountedRef.current && seq === computeSeqRef.current) {
+        setIsLoading(false);
+      }
+    }
   }, []);
 
   useEffect(() => {
-    compute()
-      .catch(err => {
-        console.error('Failed to compute today list:', err);
-      })
-      .finally(() => {
-        setIsLoading(false);
-      });
+    compute().catch(err => {
+      console.error('Failed to compute today list:', err);
+    });
   }, [compute]);
 
   useEffect(() => {
@@ -118,8 +209,67 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
       });
     };
     window.addEventListener('myokr-data-synced', handleSync);
-    return () => window.removeEventListener('myokr-data-synced', handleSync);
+    window.addEventListener('myokr-reviews-changed', handleSync);
+    return () => {
+      window.removeEventListener('myokr-data-synced', handleSync);
+      window.removeEventListener('myokr-reviews-changed', handleSync);
+    };
   }, [compute]);
+
+  // Keep Day plan live when SessionProvider completes a Pomodoro in-place
+  // without broadcasting myokr-data-synced.
+  useEffect(() => {
+    if (sessionLoading) return;
+    const prev = prevSessionSyncRef.current;
+    if (!prev) {
+      prevSessionSyncRef.current = {
+        tasks: sessionTasks,
+        history: sessionHistory,
+        settings: sessionSettings,
+      };
+      return;
+    }
+    if (
+      prev.tasks === sessionTasks
+      && prev.history === sessionHistory
+      && prev.settings === sessionSettings
+    ) {
+      return;
+    }
+    prevSessionSyncRef.current = {
+      tasks: sessionTasks,
+      history: sessionHistory,
+      settings: sessionSettings,
+    };
+    sessionEpochRef.current += 1;
+    if (isLoading) return;
+
+    setTasks(sessionTasks);
+    setHistory(sessionHistory);
+    setSettings(sessionSettings);
+    setActiveTaskCount(sessionTasks.filter(t => !t.isCompleted).length);
+
+    const okr = okrStateRef.current;
+    const liveSnapshot = computeCyclePaceSnapshot(
+      okr.activeCycle,
+      okr.objectives,
+      okr.keyResults,
+      {
+        tasks: sessionTasks,
+        history: sessionHistory,
+        habits: okr.habits,
+        reviews: okr.reviews,
+        focusDurationMinutes: sessionSettings.focusDuration,
+      },
+      getLocalDateString(),
+    );
+    const { picked, plan } = buildTodayList(sessionTasks, okr.keyResults, sessionSettings, loadTodayPlan(), {
+      completedToday: getCompletedPomodorosToday(sessionHistory),
+      krPaceMap: liveSnapshot.krPaceMap,
+    });
+    saveTodayPlan(plan);
+    setDisplayed(picked);
+  }, [sessionLoading, isLoading, sessionTasks, sessionHistory, sessionSettings]);
 
   // "Plan day" modal committed — it already saved the plan; reload from it.
   // No reset/shuffle: the accepted order is the plan, exactly as committed.
@@ -136,15 +286,20 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   };
 
   const handleSkip = (taskId: string) => {
-    const plan = loadTodayPlan();
-    if (plan) {
-      saveTodayPlan({
-        ...plan,
-        taskIds: plan.taskIds.filter(id => id !== taskId),
-        skippedIds: [...plan.skippedIds, taskId],
-      });
-    }
-    compute();
+    const today = getLocalDateString();
+    const existing = loadTodayPlan();
+    const baseIds = existing && existing.date === today
+      ? existing.taskIds
+      : displayed.map(t => t.id);
+    const baseSkipped = existing && existing.date === today ? existing.skippedIds : [];
+    saveTodayPlan({
+      date: today,
+      taskIds: baseIds.filter(id => id !== taskId),
+      skippedIds: baseSkipped.includes(taskId) ? baseSkipped : [...baseSkipped, taskId],
+    });
+    compute().catch(err => {
+      console.error('Failed to recompute today list after skip:', err);
+    });
   };
 
   const handlePromoteToNow = (promoteIdx: number) => {
@@ -213,79 +368,70 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   };
 
   const handleNavigateToReview = () => {
-    window.dispatchEvent(
-      new CustomEvent('myokr-navigate-to-section', { detail: 'review' })
-    );
+    navigateToSection('review');
   };
 
   const handleNavigateToHabits = () => {
-    window.dispatchEvent(
-      new CustomEvent('myokr-navigate-to-section', { detail: 'habits' })
-    );
+    navigateToSection('habits');
+  };
+
+  const handleNavigateToObjectives = () => {
+    clearPendingObjectiveFocus();
+    navigateToSection('objectives-progress');
+  };
+
+  const handleOpenObjective = (objectiveId: string) => {
+    if (!activeCycle) {
+      handleNavigateToObjectives();
+      return;
+    }
+    requestObjectiveFocus(activeCycle.id, objectiveId);
   };
 
   const krMap = useMemo(() => new Map(keyResults.map(kr => [kr.id, kr])), [keyResults]);
   const objMap = useMemo(() => new Map(objectives.map(o => [o.id, o])), [objectives]);
 
+  // Today's local date drives same-day computations and pace snapshot above early return.
+  const todayStr = getLocalDateString();
+
   // Focus-day streak — the canonical definition shared with Analytics. A habit
   // tick on a non-focus day must not inflate the streak. See computeFocusStreak.
   const streakInfo = useMemo(() => computeFocusStreak(history), [history]);
 
-  // Generate 7-day history for streak card day-squares ending on today
-  const last7Days = useMemo(
+  // Generate 7-day history for streak card day-squares ending on todayStr
+  const last7Days = useMemo(() => {
+    const [year, month, day] = todayStr.split('-').map(Number);
+    return Array.from({ length: 7 }).map((_, i) => {
+      const d = new Date(year, month - 1, day - (6 - i));
+      const dateStr = getLocalDateString(d);
+      const rec = history.find(r => r.date === dateStr);
+      const count = rec?.completedPomodoros ?? 0;
+      return {
+        dateStr,
+        count,
+        isToday: i === 6,
+        dayInitial: WEEKDAY_INITIALS[d.getDay()],
+      };
+    });
+  }, [history, todayStr]);
+
+  // Active cycle pace snapshot — identical math to Progress -> Objectives.
+  const paceSnapshot = useMemo(
     () =>
-      Array.from({ length: 7 }).map((_, i) => {
-        const d = new Date();
-        d.setDate(d.getDate() - (6 - i));
-        const dateStr = getLocalDateString(d);
-        const rec = history.find(r => r.date === dateStr);
-        const count = rec?.completedPomodoros ?? 0;
-        return {
-          dateStr,
-          count,
-          isToday: i === 6,
-          dayInitial: WEEKDAY_INITIALS[d.getDay()],
-        };
-      }),
-    [history]
-  );
-
-  // Active Cycle & Objectives progress calculation
-  const cycleObjectives = useMemo(
-    () => objectives.filter(o => !activeCycle || o.cycleId === activeCycle.id),
-    [objectives, activeCycle]
-  );
-
-  const objectiveProgresses = useMemo(
-    () =>
-      cycleObjectives.map(obj => {
-        const objKrs = keyResults.filter(kr => kr.objectiveId === obj.id);
-        if (objKrs.length === 0) return { objective: obj, progress: 0, isAtRisk: false };
-
-        const totalPct = objKrs.reduce((acc, kr) => {
-          const pct = kr.targetValue > 0 ? (kr.currentValue / kr.targetValue) * 100 : 0;
-          return acc + Math.min(100, Math.round(pct));
-        }, 0);
-
-        const avgPct = Math.round(totalPct / objKrs.length);
-        const hasAtRiskKr = objKrs.some(
-          kr => kr.confidence === 'at_risk' || kr.confidence === 'off_track'
-        );
-
-        return { objective: obj, progress: avgPct, isAtRisk: hasAtRiskKr || avgPct === 0 };
-      }),
-    [cycleObjectives, keyResults]
-  );
-
-  const overallCycleProgress = useMemo(
-    () =>
-      objectiveProgresses.length > 0
-        ? Math.round(
-            objectiveProgresses.reduce((sum, item) => sum + item.progress, 0) /
-              objectiveProgresses.length
-          )
-        : 0,
-    [objectiveProgresses]
+      computeCyclePaceSnapshot(
+        activeCycle,
+        objectives,
+        keyResults,
+        {
+          tasks,
+          history,
+          habits,
+          reviews,
+          focusDurationMinutes: settings?.focusDuration ?? 25,
+        },
+        todayStr,
+      ),
+    [activeCycle, objectives, keyResults, tasks, history, habits, reviews, settings?.focusDuration, todayStr],
   );
 
   if (isLoading || !settings) return <LoadingState className="today-container" />;
@@ -299,8 +445,6 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   const nowKr = nowTask?.keyResultId ? krMap.get(nowTask.keyResultId) : undefined;
   const nowObj = nowKr ? objMap.get(nowKr.objectiveId) : undefined;
 
-  // Today's local date drives several same-day computations.
-  const todayStr = getLocalDateString();
   const todayRecord = history.find(r => r.date === todayStr);
   const completedToday = todayRecord?.completedPomodoros ?? 0;
   const sessionsLeft = Math.max(0, budget - completedToday);
@@ -308,6 +452,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   const habitsTickedTodayCount = habits.filter(h => h.ticks.includes(todayStr)).length;
 
   const remainingBacklogCount = Math.max(0, activeTaskCount - displayed.length);
+  const cycleLabel = activeCycle ? cycleDisplayName(activeCycle) : 'Current cycle';
 
   return (
     <div className="today-dashboard">
@@ -507,37 +652,74 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
             {/* Column 3: Current cycle */}
             <div className="today-card-panel cycle-panel area-cycle">
               <div className="today-panel-header">
-                <div className="today-panel-title">
-                  {activeCycle ? activeCycle.name : 'Current cycle'}
-                </div>
-                <span className="today-panel-pct">{overallCycleProgress}%</span>
+                <button
+                  type="button"
+                  className="today-panel-title today-cycle-title-btn"
+                  title={cycleLabel}
+                  onClick={handleNavigateToObjectives}
+                >
+                  {cycleLabel}
+                </button>
+                <span className="today-cycle-header-meta">
+                  {activeCycle && paceSnapshot.markerPct > 0 && (
+                    <span className="today-okr-pace-meta">Pace {paceSnapshot.markerPct}%</span>
+                  )}
+                  <span className="today-panel-pct">{paceSnapshot.rollupPct}%</span>
+                </span>
               </div>
 
-              {objectiveProgresses.length === 0 ? (
+              {paceSnapshot.objectives.length === 0 ? (
                 <div className="today-panel-empty">
                   No active objectives in current cycle.
                 </div>
               ) : (
-                <div className="today-okr-list">
-                  {objectiveProgresses.slice(0, 4).map(({ objective, progress, isAtRisk }) => (
-                    <div key={objective.id} className="today-okr-item">
-                      <div className="today-okr-header-line">
-                        <span className="today-okr-title" title={objective.title}>
-                          {objective.title}
-                        </span>
-                        <span className={`today-okr-pct ${isAtRisk ? 'at-risk' : ''}`}>
-                          {progress}%
-                        </span>
-                      </div>
-                      <div className="today-okr-progress-track">
-                        <div
-                          className={`today-okr-progress-fill ${isAtRisk ? 'at-risk' : ''}`}
-                          style={{ width: `${Math.max(2, progress)}%` }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                <>
+                  <div className="today-okr-list">
+                    {paceSnapshot.objectives.slice(0, 4).map(item => {
+                      const statusClass = item.zero ? 'zero' : PACE_STATUS_CLASS[item.paceStatus];
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className="today-okr-item"
+                          aria-label={`${item.title}, ${item.pct}%, ${PACE_STATUS_LABEL[item.paceStatus]}`}
+                          title={`${item.title}: ${item.pct}% (${PACE_STATUS_LABEL[item.paceStatus]})`}
+                          onClick={() => handleOpenObjective(item.id)}
+                        >
+                          <span className="today-okr-header-line">
+                            <span className="today-okr-title">{item.title}</span>
+                            <span className={`today-okr-pct ${statusClass}`}>
+                              {item.pct}%
+                            </span>
+                          </span>
+                          <span className="today-okr-progress-track">
+                            <span
+                              className={`today-okr-progress-fill ${statusClass}`}
+                              style={{ width: `${clampPct(item.pct)}%` }}
+                            />
+                            {paceSnapshot.markerPct > 0 && (
+                              <span
+                                className="today-okr-pace-tick"
+                                style={{
+                                  left: `clamp(0px, calc(${clampPct(paceSnapshot.markerPct)}% - 0.5px), calc(100% - 1px))`,
+                                }}
+                              />
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {paceSnapshot.objectives.length > 4 && (
+                    <button
+                      type="button"
+                      className="today-okr-more-link"
+                      onClick={handleNavigateToObjectives}
+                    >
+                      +{paceSnapshot.objectives.length - 4} more
+                    </button>
+                  )}
+                </>
               )}
 
               <div className="today-review-callout" onClick={handleNavigateToReview}>

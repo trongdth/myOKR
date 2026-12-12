@@ -394,4 +394,227 @@ test.describe('Plan Day OPT-A scoring & deadline math', () => {
     expect(ovfDueBox.width).toBeGreaterThan(20);
     expect(ovfDueBox.x + ovfDueBox.width).toBeLessThanOrEqual(ovfSubBox.x + ovfSubBox.width + 1);
   });
+
+  test('scoreTask, rankTasks, and buildTodayList apply bounded pace fallback strictly for not_set KRs', async ({ page }) => {
+    const res = await page.evaluate(async () => {
+      const tf = await import('/src/lib/today-focus.ts');
+      const settings = {
+        focusDuration: 25,
+        shortBreakDuration: 5,
+        longBreakDuration: 15,
+        pomosBeforeLongBreak: 4,
+        autoStartBreaks: false,
+        autoStartFocus: false,
+        ambientPreset: 'none' as const,
+      };
+      const now = new Date(2026, 11, 10);
+      const mkKr = (id: string, confidence: any) => ({
+        id,
+        objectiveId: 'o1',
+        title: id,
+        targetValue: 10,
+        currentValue: 0,
+        unit: 'p',
+        confidence,
+        completionMode: 'manual' as const,
+        order: 0,
+        createdAt: '2026-12-01',
+        updatedAt: '2026-12-01',
+      });
+      const krs = [
+        mkKr('kr-off', 'off_track'),
+        mkKr('kr-man-risk', 'at_risk'),
+        mkKr('kr-pace-risk', 'not_set'),
+        mkKr('kr-pace-behind', 'not_set'),
+        mkKr('kr-man-on', 'on_track'),
+        mkKr('kr-pace-on', 'not_set'),
+        mkKr('kr-undef', undefined),
+        mkKr('kr-rollover', 'not_set'),
+      ];
+      const krPaceMap = new Map<string, any>([
+        ['kr-off', 'ahead_of_pace'],
+        ['kr-man-risk', 'on_pace'],
+        ['kr-pace-risk', 'at_risk'],
+        ['kr-pace-behind', 'behind_pace'],
+        ['kr-man-on', 'at_risk'], // explicit on_track must win over pace at_risk!
+        ['kr-pace-on', 'on_pace'],
+        ['kr-undef', 'at_risk'],
+      ]);
+      const mkTask = (id: string, keyResultId?: string, extra: Record<string, unknown> = {}) => ({
+        id,
+        title: id,
+        estimatedPomodoros: 2,
+        completedPomodoros: 0,
+        isCompleted: false,
+        category: 'decide' as const,
+        bucket: 'backlog' as const,
+        keyResultId,
+        createdAt: '2026-12-05T00:00:00Z',
+        ...extra,
+      });
+      const tasks = [
+        mkTask('t-off', 'kr-off'),
+        mkTask('t-man-risk', 'kr-man-risk'),
+        mkTask('t-pace-risk', 'kr-pace-risk'),
+        mkTask('t-pace-behind', 'kr-pace-behind'),
+        mkTask('t-man-on', 'kr-man-on'),
+        mkTask('t-pace-on', 'kr-pace-on'),
+        mkTask('t-undef', 'kr-undef'),
+        mkTask('t-rollover', 'kr-rollover'),
+        mkTask('t-no-kr', undefined),
+        mkTask('t-del-pace', 'kr-pace-risk', { category: 'delegate', bucket: 'today', dueDate: '2026-12-10', estimatedPomodoros: 10, completedPomodoros: 9 }),
+        mkTask('t-do-min', undefined, { category: 'do', bucket: 'backlog' }),
+      ];
+
+      const ranked = tf.rankTasks(tasks, krs, settings, [], { now, krPaceMap });
+      const built = tf.buildTodayList(tasks, krs, settings, null, { now, krPaceMap });
+      const byId = Object.fromEntries(ranked.map((t, idx) => [t.id, { rank: idx, score: t._score, reasons: tf.getWhyReasons(t._score) }]));
+      return { byId, builtIds: built.picked.map(t => t.id) };
+    });
+
+    // Strict hierarchy: off_track(8) > manual at_risk(5) > pace at_risk(4) > pace behind(2.5) > manual on_track(2) > pace on_pace(1) > no_kr(0)
+    expect(res.byId['t-off'].score.krImpact).toBe(8);
+    expect(res.byId['t-man-risk'].score.krImpact).toBe(5);
+    expect(res.byId['t-pace-risk'].score.krImpact).toBe(4);
+    expect(res.byId['t-pace-behind'].score.krImpact).toBe(2.5);
+    expect(res.byId['t-man-on'].score.krImpact).toBe(2);
+    expect(res.byId['t-pace-on'].score.krImpact).toBe(1);
+    expect(res.byId['t-rollover'].score.krImpact).toBe(1);
+    expect(res.byId['t-no-kr'].score.krImpact).toBe(0);
+
+    // Explicit manual Confidence overrides krPaceMap; pace fallback leaves confidenceRank = 1
+    expect(res.byId['t-man-on'].score.paceFallbackStatus).toBeNull();
+    expect(res.byId['t-pace-risk'].score.paceFallbackStatus).toBe('at_risk');
+    expect(res.byId['t-pace-risk'].score.confidenceRank).toBe(1);
+    expect(res.byId['t-pace-behind'].score.paceFallbackStatus).toBe('behind_pace');
+
+    // Undefined confidence safely coerces to not_set without NaN
+    expect(Number.isFinite(res.byId['t-undef'].score.total)).toBe(true);
+    expect(res.byId['t-undef'].score.krImpact).toBe(4);
+
+    // Distinct pace wording in getWhyReasons
+    expect(res.byId['t-pace-risk'].reasons).toContain('KR at pace risk');
+    expect(res.byId['t-pace-behind'].reasons).toContain('KR behind cycle pace');
+    expect(res.byId['t-man-risk'].reasons).toContain('KR is at risk');
+    expect(res.byId['t-man-on'].reasons).not.toContain('KR at pace risk');
+
+    // ADR-0021 non-inversion: max delegate (even with pace at_risk) stays strictly < bare do (42)
+    expect(res.byId['t-del-pace'].score.total).toBeLessThan(res.byId['t-do-min'].score.total);
+    expect(res.byId['t-do-min'].score.total).toBe(42);
+
+    // Ranking order check among identical decide/backlog tasks
+    expect(res.byId['t-man-risk'].rank).toBeLessThan(res.byId['t-pace-risk'].rank);
+    expect(res.byId['t-pace-risk'].rank).toBeLessThan(res.byId['t-pace-behind'].rank);
+    expect(res.byId['t-pace-behind'].rank).toBeLessThan(res.byId['t-man-on'].rank);
+    expect(res.byId['t-man-on'].rank).toBeLessThan(res.byId['t-pace-on'].rank);
+    expect(res.builtIds[0]).toBe('t-do-min');
+  });
+
+  test('handles ahead_of_pace, prototype-safe confidence/pace coercion, and 1-3d overdue delegate non-inversion', async ({ page }) => {
+    const res = await page.evaluate(async () => {
+      const tf = await import('/src/lib/today-focus.ts');
+      const settings = {
+        focusDuration: 25,
+        shortBreakDuration: 5,
+        longBreakDuration: 15,
+        pomosBeforeLongBreak: 4,
+        autoStartBreaks: false,
+        autoStartFocus: false,
+        ambientPreset: 'none' as const,
+      };
+      const now = new Date(2026, 11, 10);
+      const mkKr = (id: string, confidence: any) => ({
+        id,
+        objectiveId: 'o1',
+        title: id,
+        targetValue: 10,
+        currentValue: 0,
+        unit: 'p',
+        confidence,
+        completionMode: 'manual' as const,
+        order: 0,
+        createdAt: '2026-12-01',
+        updatedAt: '2026-12-01',
+      });
+      const krs = [
+        mkKr('kr-ahead', 'not_set'),
+        mkKr('kr-proto', 'toString'),
+        mkKr('kr-nokr-str', 'no_kr'),
+        mkKr('kr-bogus', 'bogus_status'),
+        mkKr('kr-bad-pace', 'not_set'),
+        mkKr('kr-off', 'off_track'),
+      ];
+      const krPaceMap = new Map<string, any>([
+        ['kr-ahead', 'ahead_of_pace'],
+        ['kr-proto', 'at_risk'],
+        ['kr-nokr-str', 'behind_pace'],
+        ['kr-bogus', 'at_risk'],
+        ['kr-bad-pace', 'not_a_real_pace_status'],
+      ]);
+      const mkTask = (id: string, keyResultId?: string, extra: Record<string, unknown> = {}) => ({
+        id,
+        title: id,
+        estimatedPomodoros: 2,
+        completedPomodoros: 0,
+        isCompleted: false,
+        category: 'decide' as const,
+        bucket: 'backlog' as const,
+        keyResultId,
+        createdAt: '2026-12-05T00:00:00Z',
+        ...extra,
+      });
+
+      const tasks = [
+        mkTask('t-ahead', 'kr-ahead'),
+        mkTask('t-proto', 'kr-proto'),
+        mkTask('t-nokr-str', 'kr-nokr-str'),
+        mkTask('t-bogus', 'kr-bogus'),
+        mkTask('t-bad-pace', 'kr-bad-pace'),
+        // Worst-case 2-day overdue delegate (bucket today, 1 slice left -> effectiveDueDays = -2 -> max urgency!)
+        // Wait: test both off_track (8) and not_set+at_risk (4), with in-progress proximity boost (9/10).
+        mkTask('t-del-off-overdue', 'kr-off', {
+          category: 'delegate',
+          bucket: 'today',
+          dueDate: '2026-12-08',
+          estimatedPomodoros: 10,
+          completedPomodoros: 9,
+        }),
+        mkTask('t-del-pace-overdue', 'kr-proto', {
+          category: 'delegate',
+          bucket: 'today',
+          dueDate: '2026-12-08',
+          estimatedPomodoros: 10,
+          completedPomodoros: 9,
+        }),
+        mkTask('t-do-min', undefined, { category: 'do', bucket: 'backlog' }),
+      ];
+
+      const ranked = tf.rankTasks(tasks, krs, settings, [], { now, krPaceMap });
+      return Object.fromEntries(
+        ranked.map(t => [t.id, { score: t._score, reasons: tf.getWhyReasons(t._score) }]),
+      );
+    });
+
+    // ahead_of_pace uses weight 1 and produces no risk/behind reason
+    expect(res['t-ahead'].score.krImpact).toBe(1);
+    expect(res['t-ahead'].score.paceFallbackStatus).toBe('ahead_of_pace');
+    expect(res['t-ahead'].reasons).not.toContain('KR at pace risk');
+    expect(res['t-ahead'].reasons).not.toContain('KR behind cycle pace');
+
+    // Invalid confidence strings coerce cleanly to not_set (absorbing pace weights without NaN)
+    expect(res['t-proto'].score.krImpact).toBe(4);
+    expect(res['t-proto'].score.paceFallbackStatus).toBe('at_risk');
+    expect(res['t-nokr-str'].score.krImpact).toBe(2.5);
+    expect(res['t-bogus'].score.krImpact).toBe(4);
+    expect(Number.isFinite(res['t-proto'].score.total)).toBe(true);
+
+    // Invalid paceStatus in krPaceMap is ignored cleanly
+    expect(res['t-bad-pace'].score.krImpact).toBe(1);
+    expect(res['t-bad-pace'].score.paceFallbackStatus).toBeNull();
+    expect(Number.isFinite(res['t-bad-pace'].score.total)).toBe(true);
+
+    // ADR-0021 non-inversion even for 2-day overdue today+momentum delegates
+    expect(res['t-del-off-overdue'].score.total).toBeLessThan(res['t-do-min'].score.total);
+    expect(res['t-del-pace-overdue'].score.total).toBeLessThan(res['t-do-min'].score.total);
+  });
 });
