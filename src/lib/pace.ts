@@ -26,6 +26,7 @@ export interface PaceKeyResult {
   currentValue: number;
   completionMode: PaceCompletionMode;
   createdAt: string;
+  updatedAt?: string;
   habitId?: string;
 }
 
@@ -100,6 +101,21 @@ export function diffDays(a: string, b: string): number {
 
 export function addDaysStr(dateStr: string, days: number): string {
   return new Date(toUtc(dateStr) + days * DAY_MS).toISOString().slice(0, 10);
+}
+
+/**
+ * Normalize an ISO timestamp (`YYYY-MM-DDTHH:mm:ssZ`) to its local calendar
+ * `YYYY-MM-DD`, while preserving bare `YYYY-MM-DD` date strings verbatim.
+ */
+export function toLocalDateKey(iso: string): string {
+  if (!iso) return '';
+  if (!iso.includes('T')) return iso.slice(0, 10);
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
 }
 
 export function clampPct(n: number): number {
@@ -204,6 +220,12 @@ function linkedTaskIds(kr: PaceKeyResult, ctx: PaceDataContext): Set<string> {
   return new Set(ctx.tasks.filter(t => t.keyResultId === kr.id).map(t => t.id));
 }
 
+export interface KrValueOptions {
+  /** When true, a newer mid-week manual KR edit (post-review) overrides the
+   *  last completed review entry unless a matching reopened draft exists. */
+  liveManual?: boolean;
+}
+
 /**
  * Best-known value for a KR as of `endDate` (inclusive). Derived modes
  * compute from attributed activity; manual modes fall back to the latest
@@ -218,6 +240,7 @@ export function krValueAsOf(
   ctx: PaceDataContext,
   endDate: string,
   manualFallback: number,
+  opts: KrValueOptions = {},
 ): number {
   const mode = kr.completionMode ?? 'manual';
   if (mode === 'habit') {
@@ -239,9 +262,12 @@ export function krValueAsOf(
     return Math.round((count * ctx.focusDurationMinutes / 60) * 100) / 100;
   }
   if (mode === 'completed_tasks') {
-    return ctx.tasks.filter(t => t.keyResultId === kr.id && t.isCompleted && t.completedAt && t.completedAt.slice(0, 10) <= endDate).length;
+    return ctx.tasks.filter(
+      t => t.keyResultId === kr.id && t.isCompleted && t.completedAt && toLocalDateKey(t.completedAt) <= endDate,
+    ).length;
   }
-  // Manual: latest completed review entry wins; fallback otherwise.
+  // Manual: latest completed review entry wins; on live open-cycle reads, honor
+  // a newer mid-week manual edit unless it came from syncing a reopened draft.
   let latest: PaceReview | null = null;
   for (const r of ctx.reviews) {
     if (!r.completedAt || r.weekStartDate > endDate) continue;
@@ -249,6 +275,25 @@ export function krValueAsOf(
     if (!latest || r.weekStartDate > latest.weekStartDate) latest = r;
   }
   if (latest) {
+    if (opts.liveManual && kr.updatedAt && latest.completedAt) {
+      const krMs = Date.parse(kr.updatedAt);
+      const revMs = Date.parse(latest.completedAt);
+      const krDay = toLocalDateKey(kr.updatedAt);
+      const hasMatchingNewerDraft = ctx.reviews.some(
+        r => !r.completedAt
+          && r.weekStartDate > latest!.weekStartDate
+          && r.entries.some(e => e.keyResultId === kr.id && e.currentValue === manualFallback),
+      );
+      if (
+        Number.isFinite(krMs)
+        && Number.isFinite(revMs)
+        && krMs > revMs
+        && (!krDay || krDay <= endDate)
+        && !hasMatchingNewerDraft
+      ) {
+        return manualFallback;
+      }
+    }
     const entry = latest.entries.find(e => e.keyResultId === kr.id);
     if (entry) return entry.currentValue;
   }
@@ -283,7 +328,7 @@ export function krWeekHasActivity(
   if (mode === 'completed_tasks') {
     return ctx.tasks.some(t => {
       if (t.keyResultId !== kr.id || !t.isCompleted || !t.completedAt) return false;
-      const day = t.completedAt.slice(0, 10);
+      const day = toLocalDateKey(t.completedAt);
       return day >= monday && day <= sunday;
     });
   }
@@ -333,7 +378,10 @@ function seriesForKr(kr: PaceKeyResult, cycle: PaceCycle, span: CycleSpan, ctx: 
       live: isLiveWeek,
     });
   }
-  const currentValue = krValueAsOf(kr, cycle, ctx, todayISO > span.end ? span.end : todayISO, kr.currentValue);
+  const cycleClosed = isCycleClosed(span, todayISO);
+  const currentValue = krValueAsOf(kr, cycle, ctx, cycleClosed ? span.end : todayISO, kr.currentValue, {
+    liveManual: !cycleClosed,
+  });
   return { points, currentValue, currentPct: pctOfTarget(currentValue, kr.targetValue) };
 }
 
@@ -358,7 +406,7 @@ function seriesForObjectives(
     if (monday > todayISO) break;
     const isLiveWeek = todayISO >= monday && todayISO <= sunday;
     const asOf = isLiveWeek ? todayISO : sunday;
-    const eligible = krSeries.filter(({ kr }) => kr.createdAt.slice(0, 10) <= sunday);
+    const eligible = krSeries.filter(({ kr }) => toLocalDateKey(kr.createdAt) <= sunday);
     if (eligible.length === 0) continue;
     const weekHasData = eligible.some(({ kr }) => krWeekHasActivity(kr, cycle, ctx, monday, sunday));
     if (!weekHasData) continue;
@@ -370,7 +418,9 @@ function seriesForObjectives(
     const memberValues = eligible.map(({ kr, series }) => {
       const inWeek = series.points.find(p => p.weekIndex === weekIndex);
       if (inWeek) return inWeek.value;
-      return krValueAsOf(kr, cycle, ctx, asOf, isLiveWeek ? kr.currentValue : 0);
+      return krValueAsOf(kr, cycle, ctx, asOf, isLiveWeek ? kr.currentValue : 0, {
+        liveManual: isLiveWeek,
+      });
     });
 
     const pct = Math.round(
@@ -443,7 +493,7 @@ export function computeWhyRows(
 
   if (entity.kind === 'kr') {
     const kr = entity.kr;
-    const current = krValueAsOf(kr, cycle, ctx, asOf, kr.currentValue);
+    const current = krValueAsOf(kr, cycle, ctx, asOf, kr.currentValue, { liveManual: !cycleClosed });
     const needed = Math.round(kr.targetValue / totalWeeks);
     const actual = Math.round(current / elapsedWeeks);
     return {
@@ -455,7 +505,10 @@ export function computeWhyRows(
   }
   // Objective: percentage points.
   const pctNow = entity.krs.length > 0
-    ? entity.krs.reduce((sum, kr) => sum + pctOfTarget(krValueAsOf(kr, cycle, ctx, asOf, kr.currentValue), kr.targetValue), 0) / entity.krs.length
+    ? entity.krs.reduce(
+        (sum, kr) => sum + pctOfTarget(krValueAsOf(kr, cycle, ctx, asOf, kr.currentValue, { liveManual: !cycleClosed }), kr.targetValue),
+        0,
+      ) / entity.krs.length
     : 0;
   const needed = Math.round(100 / totalWeeks);
   const actual = Math.round(pctNow / elapsedWeeks);
@@ -529,4 +582,133 @@ export function pickWorst(ranked: RankedEntity[]): WorstEntity | null {
     }
   }
   return worst;
+}
+
+// ===== Shared Cycle Pace Snapshot (Day plan + Objectives tab) =====
+
+export interface KrPaceSummary {
+  id: string;
+  objectiveId: string;
+  title: string;
+  value: number;
+  target: number;
+  pct: number;
+  paceStatus: PaceStatus;
+}
+
+export interface ObjectivePaceSummary {
+  id: string;
+  title: string;
+  krCount: number;
+  pct: number;
+  paceStatus: PaceStatus;
+  zero: boolean;
+  landing: number | null;
+  krs: KrPaceSummary[];
+}
+
+export interface CyclePaceSnapshot {
+  span: CycleSpan | null;
+  markerPct: number;
+  closed: boolean;
+  rollupPct: number;
+  krCount: number;
+  objectives: ObjectivePaceSummary[];
+  krPctById: Map<string, number>;
+  /** Active-cycle KR pace statuses for ranking fallback; empty on Day 1 or closed cycles. */
+  krPaceMap: Map<string, PaceStatus>;
+}
+
+export function computeCyclePaceSnapshot(
+  cycle: PaceCycle | null,
+  objectives: readonly PaceObjective[],
+  keyResults: readonly PaceKeyResult[],
+  ctx: PaceDataContext,
+  todayISO: string,
+): CyclePaceSnapshot {
+  const krPctById = new Map<string, number>();
+  const krPaceMap = new Map<string, PaceStatus>();
+  if (!cycle) {
+    return {
+      span: null,
+      markerPct: 0,
+      closed: false,
+      rollupPct: 0,
+      krCount: 0,
+      objectives: [],
+      krPctById,
+      krPaceMap,
+    };
+  }
+
+  const span = getCycleSpan(cycle);
+  const markerPct = span ? getCycleElapsedPercent(span, todayISO) : 0;
+  const closed = span ? isCycleClosed(span, todayISO) : false;
+  const asOf = span && todayISO > span.end ? span.end : todayISO;
+
+  const cycleObjectives = objectives
+    .filter(o => o.cycleId === cycle.id)
+    .sort((a, b) => a.order - b.order);
+
+  const objectiveIds = new Set(cycleObjectives.map(o => o.id));
+  const krsByObj = new Map<string, PaceKeyResult[]>();
+  for (const kr of keyResults) {
+    if (!objectiveIds.has(kr.objectiveId)) continue;
+    const list = krsByObj.get(kr.objectiveId);
+    if (list) list.push(kr);
+    else krsByObj.set(kr.objectiveId, [kr]);
+  }
+
+  let krCount = 0;
+  const objectiveSummaries: ObjectivePaceSummary[] = cycleObjectives.map(o => {
+    const objKrs = krsByObj.get(o.id) ?? [];
+    krCount += objKrs.length;
+
+    const krs: KrPaceSummary[] = objKrs.map(kr => {
+      const value = krValueAsOf(kr, cycle, ctx, asOf, kr.currentValue, { liveManual: !closed });
+      const pct = Math.round(pctOfTarget(value, kr.targetValue));
+      krPctById.set(kr.id, pct);
+      const paceStatus = getPaceStatus(pct, markerPct);
+      if (markerPct > 0 && !closed && kr.targetValue > 0) {
+        krPaceMap.set(kr.id, paceStatus);
+      }
+      return {
+        id: kr.id,
+        objectiveId: o.id,
+        title: kr.title,
+        value,
+        target: kr.targetValue,
+        pct,
+        paceStatus,
+      };
+    });
+
+    const pct = krs.length > 0 ? Math.round(krs.reduce((sum, kr) => sum + kr.pct, 0) / krs.length) : 0;
+    const paceStatus = getPaceStatus(pct, markerPct);
+    return {
+      id: o.id,
+      title: o.title,
+      krCount: krs.length,
+      pct,
+      paceStatus,
+      zero: pct === 0,
+      landing: getProjectedLanding(pct, markerPct, closed),
+      krs,
+    };
+  });
+
+  const rollupPct = objectiveSummaries.length > 0
+    ? Math.round(objectiveSummaries.reduce((sum, o) => sum + o.pct, 0) / objectiveSummaries.length)
+    : 0;
+
+  return {
+    span,
+    markerPct,
+    closed,
+    rollupPct,
+    krCount,
+    objectives: objectiveSummaries,
+    krPctById,
+    krPaceMap,
+  };
 }

@@ -2,6 +2,7 @@ import { useState, useEffect, type ReactNode } from 'react';
 import { navigateToSection } from '../../lib/navigation';
 import { Select } from '../shared/Select';
 import { getExclusiveCycleMondays } from '../../lib/cycle-windows';
+import { getLocalDateString } from '../../lib/pomodoro-storage';
 import { cycleDisplayName, type OKRCycle } from '../../lib/okr-storage';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -103,7 +104,7 @@ export default function ProgressTabStrip({
   const cycleMondays = activeCycle ? getExclusiveCycleMondays(activeCycle) : [];
   const totalWeeks = Math.max(cycleMondays.length, 1);
   const weeks = Array.from({ length: cycleMondays.length }, (_, i) => i + 1);
-  const todayISO = new Date().toISOString().slice(0, 10);
+  const todayISO = getLocalDateString();
   const currentWeek = Math.max(1,
     cycleMondays.findIndex(monday => {
       const end = new Date(`${monday}T00:00:00Z`);
