@@ -137,6 +137,32 @@ test.describe('Habits screen never waits on a save (rule 3 regression)', () => {
 
     await expect(page.locator('.add-habit-input')).toHaveCount(0, { timeout: 1000 });
     await expect(page.locator('.habit-row', { hasText: 'Walk' })).toBeVisible();
+    // The save really is still stuck: the form closed without it.
+    expect((await loadHabits(page)).map(h => h.name)).not.toContain('Walk');
     await page.evaluate(() => (window as unknown as QueueHooks).__getQueueInfoForTesting().setIsUpdating(false));
+  });
+});
+
+// Show habit hands focus to a habit toggle: a held Enter must not tick it twice,
+// while a held Tab must still move focus (the guard is for activation keys only).
+test.describe('habit toggles and held keys', () => {
+  test('a held Enter ticks once; a held Tab keeps moving focus', async ({ page }) => {
+    await open(page);
+    const row = page.locator('.today-habit-item', { hasText: 'Read' });
+    await row.focus();
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter'); // auto-repeat
+    await page.keyboard.up('Enter');
+    await expect(row.locator('.today-habit-check-box')).toHaveClass(/checked/);
+    await expect(row.locator('.today-habit-check-box')).not.toHaveClass(/unchecked/);
+
+    // Hold Tab from the control just before the habit: the first press lands on
+    // the habit, and the auto-repeat that follows must carry focus past it.
+    await page.locator('.area-habits .today-icon-btn').focus();
+    await page.keyboard.down('Tab');
+    await expect(row).toBeFocused();
+    await page.keyboard.down('Tab'); // auto-repeat, delivered to the habit
+    await page.keyboard.up('Tab');
+    await expect(row).not.toBeFocused();
   });
 });

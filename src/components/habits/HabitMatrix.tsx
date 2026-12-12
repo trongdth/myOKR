@@ -1,4 +1,5 @@
 import { Check, Trash2 } from 'lucide-react';
+import { ignoreHeldActivation } from '../../lib/a11y';
 import {
   buildHabitWeekMatrix,
   getMondayOf,
@@ -135,10 +136,10 @@ export default function HabitMatrix({
                     className={`habit-cell ${cell.state}${cell.date === todayStr ? ' today' : ''}`}
                     title={cell.date}
                     disabled={cell.state === 'future'}
-                    onKeyDown={e => {
-                      // Show habit can land focus here: a held Enter must not tick it.
-                      if (e.repeat) e.preventDefault();
-                    }}
+                    aria-label={`${row.name}, ${cell.date}`}
+                    aria-pressed={cell.state === 'completed'}
+                    // Show habit can land focus here: a held Enter must not tick it.
+                    onKeyDown={ignoreHeldActivation}
                     onClick={() => onToggleTick(row.habitId, cell.date)}
                   >
                     {cell.state === 'completed' && <Check size={16} strokeWidth={3} aria-hidden="true" />}

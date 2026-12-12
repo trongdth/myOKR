@@ -13,6 +13,7 @@ import {
 import { loadKeyResults, getEffectiveCurrentValue, loadObjectives, loadCycles } from '../lib/okr-storage';
 import { updateAutomergeDoc } from '../lib/automerge-storage';
 import { consumePendingHabitFocus } from '../lib/navigation';
+import { preferredScrollBehavior } from '../lib/a11y';
 import { generateId, getLocalDateString, loadTasks, loadSettings } from '../lib/pomodoro-storage';
 import ConfirmModal from './ConfirmModal';
 import LoadingState from './shared/LoadingState';
@@ -75,7 +76,7 @@ export default function HabitsApp({
     setHighlightHabitId(habitId);
     requestAnimationFrame(() => {
       const row = document.querySelector<HTMLElement>(`.habit-row[data-habit-id="${CSS.escape(habitId)}"]`);
-      row?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      row?.scrollIntoView({ block: 'center', behavior: preferredScrollBehavior() });
       const target = row?.querySelector<HTMLElement>('.habit-cell.today') ?? row?.querySelector<HTMLElement>('button');
       target?.focus({ preventScroll: true });
     });

@@ -53,11 +53,13 @@ import { loadSlot, loadSnoozes, saveSlot, saveSnoozes } from '../lib/drift-nudge
 import {
   clampPct,
   computeCyclePaceSnapshot,
+  toLocalDateKey,
   PACE_STATUS_CLASS,
   PACE_STATUS_LABEL,
 } from '../lib/pace';
 import { loadPaceInputs } from '../lib/pace-inputs';
 import { updateAutomergeDoc } from '../lib/automerge-storage';
+import { ignoreHeldActivation, preferredScrollBehavior } from '../lib/a11y';
 import {
   clearPendingObjectiveFocus,
   navigateToSection,
@@ -107,14 +109,15 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     activeTaskId: sessionActiveTaskId,
     sessionType,
     isRunning: sessionRunning,
-    timeLeft,
-    totalSeconds,
+    sessionStartedAt,
     addTask,
   } = useSession();
-  // The task being focused right now, running or paused mid-session. A Session
-  // selection whose focus never started does not count as acting on its key
-  // result (it can sit there for days).
-  const sessionFocusTaskId = sessionActiveTaskId && sessionType === 'focus' && (sessionRunning || timeLeft < totalSeconds)
+  // The task being focused on: running now, or paused after being started
+  // today. A pause left from an earlier day, or a selection that never
+  // started, does not count as acting on its key result (either can sit in
+  // the restored timer state for days).
+  const focusStartedToday = !!sessionStartedAt && toLocalDateKey(sessionStartedAt) === getLocalDateString();
+  const sessionFocusTaskId = sessionActiveTaskId && sessionType === 'focus' && (sessionRunning || focusStartedToday)
     ? sessionActiveTaskId
     : null;
 
@@ -727,7 +730,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     setHighlightHabitId(habitId);
     requestAnimationFrame(() => {
       const row = document.querySelector<HTMLElement>(`.today-habit-item[data-habit-id="${CSS.escape(habitId)}"]`);
-      row?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      row?.scrollIntoView({ block: 'center', behavior: preferredScrollBehavior() });
       row?.focus({ preventScroll: true }); // a plain focus() would cut the smooth scroll short
     });
   };
@@ -745,13 +748,47 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     });
   };
 
+  /**
+   * A write failed but may still have reached the live doc: the queue applies
+   * the change before writing to disk, and the next successful write saves it.
+   * Retry with a no-op change (the failed write set requiresFullSave, so this
+   * is a full save) and say so if that fails too.
+   */
+  const retrySave = (label: string, failMessage: string) => {
+    updateAutomergeDoc(`Retry saving ${label}`, () => {}).catch(err => {
+      console.error(`Retrying the save of ${label} failed:`, err);
+      announce(failMessage, null);
+    });
+  };
+
+  /** Nothing was saved: give the slot back so the nudge can be used again. */
+  const giveSlotBack = (slotBefore: SlotState, message: string) => {
+    setSlotState(slotBefore);
+    saveSlot(slotBefore);
+    slotActedRef.current = null;
+    announce(message, null);
+    // The strip comes back: put focus on its first action, not the page body.
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('.drift-nudge .drift-nudge-btn')?.focus());
+  };
+
   const handleDriftMoveToCycle = (taskId: string, taskTitle: string) => {
     if (!shownNudge || !claimSlotAction(shownNudge)) return;
+    const krId = shownNudge.krId;
+    const slotBefore = slotState;
     closeSlotAfterRescue(shownNudge.dateISO);
     announce(`Moved "${taskTitle}" to this cycle.`, 'any');
-    // In place (rule 11); assignTaskKeyResults fires myokr-data-synced itself.
-    assignTaskKeyResults({ [taskId]: shownNudge.krId }).catch(err => {
+    // In place (rule 11); on success assignTaskKeyResults fires myokr-data-synced itself.
+    assignTaskKeyResults({ [taskId]: krId }).catch(async err => {
       console.error('Failed to move the task to this cycle:', err);
+      const moved = (await loadTasks()).find(t => t.id === taskId)?.keyResultId === krId;
+      if (!moved) {
+        giveSlotBack(slotBefore, `Couldn't move "${taskTitle}". Try again.`);
+        return;
+      }
+      // In the live doc but not on disk: refresh the views (the helper's own
+      // event never fired) and retry the save.
+      window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+      retrySave('the moved task', `Moved "${taskTitle}", but it is not saved to disk yet.`);
     });
   };
 
@@ -786,7 +823,8 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     setDriftBusy(true);
     const slotBefore = slotState;
     closeSlotAfterRescue(nudge.dateISO);
-    announce(`Added "${title}" to today${over ? ", over today's budget" : ''}.`, 'start');
+    const where = ids.length === 0 ? 'today' : 'Up next';
+    announce(`Added "${title}" to ${where}${over ? ", over today's budget" : ''}.`, 'start');
     const finish = () => {
       queueForToday(task.id);
       window.dispatchEvent(new CustomEvent('myokr-data-synced'));
@@ -799,21 +837,12 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
         // saved with the next write). If it is there, finish the rescue rather
         // than invite a duplicate.
         const stored = (await loadTasks()).some(t => t.id === task.id);
-        if (stored) {
-          // In the live doc but not on disk: a no-op write retries as a full
-          // save (the failed write set requiresFullSave). Finish either way.
-          updateAutomergeDoc('Retry saving the starter task', () => {}).catch(retryErr => {
-            console.error('Retrying the starter task save failed:', retryErr);
-            announce(`Added "${title}", but it is not saved to disk yet.`, null);
-          });
-          finish();
+        if (!stored) {
+          giveSlotBack(slotBefore, `Couldn't save "${title}". Try again.`);
           return;
         }
-        // Nothing was saved: give the slot back so the nudge can be used again.
-        setSlotState(slotBefore);
-        saveSlot(slotBefore);
-        slotActedRef.current = null;
-        announce(`Couldn't save "${title}". Try again.`, null);
+        retrySave('the starter task', `Added "${title}", but it is not saved to disk yet.`);
+        finish();
       })
       .finally(() => setDriftBusy(false));
   };
@@ -862,6 +891,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
 
       {/* RFC 0002 shared prompt slot: one prompt per day, above everything,
           including the empty plan. */}
+      {slotConfirm && <div className="drift-nudge-confirm">{slotConfirm}</div>}
       {shownNudge ? (
         <DriftNudgeStrip
           key={`${shownNudge.dateISO}:${shownNudge.krId}`}
@@ -882,8 +912,6 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
           onAddStarterTask={handleDriftStarterTask}
           onNotToday={handleDriftNotToday}
         />
-      ) : slotConfirm ? (
-        <div className="drift-nudge-confirm">{slotConfirm}</div>
       ) : null}
 
       {/* Empty State fallback when no tasks exist */}
@@ -1052,9 +1080,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
                         key={habit.id}
                         data-habit-id={habit.id}
                         // Show habit focuses this toggle: a held Enter must not tick it.
-                        onKeyDown={e => {
-                          if (e.repeat) e.preventDefault();
-                        }}
+                        onKeyDown={ignoreHeldActivation}
                         className={`today-habit-item ${!isTicked ? 'active-pending' : ''}${
                           highlightHabitId === habit.id ? ' drift-highlight' : ''
                         }`}

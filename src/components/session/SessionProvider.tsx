@@ -69,6 +69,8 @@ export interface SessionContextValue {
   activeTaskId: string | null;
   activeTask: PomodoroTask | null;
   activeFocusTaskId: string | null; // decision A — task currently being focused
+  /** When the current session was started (null until started; cleared on reset or completion). */
+  sessionStartedAt: string | null;
   isLoading: boolean;
   pulse: boolean;
   // derived display
@@ -792,6 +794,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const value: SessionContextValue = {
     settings, tasks, history,
     sessionType, timeLeft, isRunning, completedPomos, activeTaskId, activeTask, activeFocusTaskId,
+    sessionStartedAt: sessionStartRef.current,
     isLoading, pulse,
     totalSeconds, progress, minutes, seconds,
     toggleTimer, startTimer, resetTimer, switchSession,

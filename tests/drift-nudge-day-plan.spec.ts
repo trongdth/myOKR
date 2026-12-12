@@ -100,7 +100,7 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     await input.fill('Outline essay 1');
     await input.press('Enter');
 
-    await expect(page.locator('.drift-nudge-confirm')).toContainText('Added "Outline essay 1" to today.');
+    await expect(page.locator('.drift-nudge-confirm')).toContainText('Added "Outline essay 1" to Up next.');
     await expect(strip(page)).toHaveCount(0);
     await expect(page.locator('.today-now-title')).toHaveText('Plan the week');
     await expect(page.locator('.today-upnext-title').last()).toHaveText('Outline essay 1');
@@ -261,7 +261,7 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     await expect(input).toHaveValue('Outline essay 1');
 
     await input.press('Enter');
-    await expect(page.locator('.drift-nudge-confirm')).toContainText('Added "Outline essay 1" to today.');
+    await expect(page.locator('.drift-nudge-confirm')).toContainText('Added "Outline essay 1" to Up next.');
     await expect.poll(async () => (await storedTasks(page)).find(t => t.title === 'Outline essay 1')?.keyResultId).toBe('kr-essays');
   });
 
@@ -288,6 +288,39 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     const titles = (await storedTasks(page)).map(t => t.title).sort();
     expect(titles).toEqual(['Outline essay 1', 'Plan the week ahead']);
   });
+
+  // A focus on a linked task counts as acting on its key result only while it
+  // runs or was started today: a pause left from yesterday, or a selection
+  // that never started, must not hide the key result.
+  for (const c of [
+    { name: 'paused since yesterday', startedAt: '2026-06-16T09:00:00.000Z', timeLeft: 754, shows: true },
+    { name: 'paused today', startedAt: '2026-06-17T09:00:00.000Z', timeLeft: 754, shows: false },
+    { name: 'selected, never started', startedAt: null, timeLeft: 754, shows: true },
+  ]) {
+    test(`a Session focus ${c.name} ${c.shows ? 'does not hide' : 'hides'} its key result`, async ({ page }) => {
+      const busy = [1, 2, 3, 4, 5].map(i => openTask(`t-busy-${i}`, `Busy ${i}`, { estimatedPomodoros: 3 }));
+      const essay = openTask('t-essay', 'Draft essay 2', { category: 'decide', bucket: 'backlog', keyResultId: 'kr-essays' });
+      await page.clock.setFixedTime(JUN_17);
+      await page.addInitScript(() => {
+        window.localStorage.setItem('myokr_walkthrough_state', '"seen"');
+      });
+      await page.goto('/');
+      await page.waitForLoadState('networkidle');
+      await seed(page, { tasks: [...busy, essay] });
+      await page.evaluate((timer) => {
+        window.localStorage.setItem('myokr_timer_state', JSON.stringify(timer));
+      }, {
+        sessionType: 'focus', timeLeft: c.timeLeft, isRunning: false, lastUpdated: c.startedAt ?? AT,
+        activeTaskId: 't-essay', completedPomos: 0, sessionStartedAt: c.startedAt,
+      });
+      await page.reload();
+      await page.waitForLoadState('networkidle');
+      await expect(page.locator('.today-now-title')).toBeVisible();
+
+      if (c.shows) await expect(strip(page).locator('.drift-nudge-title')).toHaveText('Write four essays');
+      else await expect(strip(page)).toHaveCount(0);
+    });
+  }
 
   const MEDITATE_SEED = (tasks: Array<Record<string, unknown>>): Seed => ({
     tasks,
