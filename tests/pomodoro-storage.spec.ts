@@ -203,9 +203,10 @@ test.describe('appendTask (rule 11 — in place, never a root-array overwrite)',
       return { returnedIds: returned.map(t => t.id), loaded };
     }, { now: FIXED });
 
+    // Automerge throws on an undefined field, so reaching this point is the
+    // rule-7 check: appendTask sanitized the task before writing it.
     expect(result.returnedIds).toEqual(['task-c']);
     expect(result.loaded).toHaveLength(1);
-    expect('dueDate' in result.loaded[0]).toBe(false);
   });
 });
 

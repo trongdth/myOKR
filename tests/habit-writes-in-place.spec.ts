@@ -11,6 +11,9 @@ const NOW = new Date('2026-05-20T12:00:00.000Z'); // Wednesday
 const TODAY = '2026-05-20';
 type HabitDoc = { habits: Array<{ id: string; name: string }> };
 
+// 12:00Z must be the same local date as TODAY wherever the suite runs.
+test.use({ timezoneId: 'UTC' });
+
 async function seed(page: Page): Promise<number[]> {
   return page.evaluate(async (now) => {
     const habit = await import('/src/lib/habit-storage.ts');

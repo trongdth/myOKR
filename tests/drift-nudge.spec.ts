@@ -46,6 +46,11 @@ function task(overrides: Partial<DriftTask> = {}): DriftTask {
   };
 }
 
+/** An ISO timestamp at local noon, so "today" holds in every timezone. */
+function localNoon(y: number, m: number, d: number): string {
+  return new Date(y, m - 1, d, 12).toISOString();
+}
+
 interface Setup {
   cycle?: PaceCycle;
   cycles?: PaceCycle[];
@@ -107,7 +112,7 @@ test.describe('gate', () => {
     });
   });
 
-  test('no nudge before the Pace marker reaches 25% (Jun 7 is 22%)', () => {
+  test('Jun 7 is too early (6 days into the month, marker 22%); Jun 8 qualifies', () => {
     expect(selectDriftNudge(setup('2026-06-07'))).toBeNull();
     expect(selectDriftNudge(setup('2026-06-08'))).not.toBeNull();
   });
@@ -140,7 +145,8 @@ test.describe('candidates', () => {
     const tasks = [task({ id: 't-done', isCompleted: true, completedAt: '2026-06-03T10:00:00Z' })];
     expect(selectDriftNudge(setup('2026-06-10', { tasks }))).toBeNull();
     // A binary key result (target 1) is never a whole unit behind before the cycle ends.
-    expect(selectDriftNudge(setup('2026-06-24', { krs: [kr({ targetValue: 1, unit: 'launch' })] }))).toBeNull();
+    // Jun 21 (74%, outside the final week): 0.74 of a launch behind.
+    expect(selectDriftNudge(setup('2026-06-21', { krs: [kr({ targetValue: 1, unit: 'launch' })] }))).toBeNull();
   });
 
   test('a key result created less than 7 days ago is not nudged', () => {
@@ -189,9 +195,9 @@ test.describe('acted on today', () => {
   });
 
   test('a linked task completed today hides it; one completed yesterday does not', () => {
-    const today = task({ id: 't-today', isCompleted: true, completedAt: '2026-06-17T05:00:00Z' });
+    const today = task({ id: 't-today', isCompleted: true, completedAt: localNoon(2026, 6, 17) });
     expect(selectDriftNudge(setup('2026-06-17', { tasks: [today] }))).toBeNull();
-    const yesterday = task({ id: 't-y', isCompleted: true, completedAt: '2026-06-16T05:00:00Z' });
+    const yesterday = task({ id: 't-y', isCompleted: true, completedAt: localNoon(2026, 6, 16) });
     expect(selectDriftNudge(setup('2026-06-17', { tasks: [yesterday] }))?.krId).toBe('kr-essays');
   });
 
@@ -245,6 +251,31 @@ test.describe('rescue', () => {
     const own = task({ id: 't-own', title: 'Essay 4' });
     const s = setup('2026-06-10', { cycles: [MAY, JUNE], objectives: [WRITE, mayWrite], krs: [kr(), mayKr], tasks: [rolled, own] });
     expect(selectDriftNudge(s)?.rescue).toEqual({ kind: 'add_to_today', taskId: 't-own', taskTitle: 'Essay 4' });
+  });
+
+  test('moving a task with logged focus work would carry that work over, so it is not offered for focus key results', () => {
+    const mayWrite: DriftObjective = { id: 'o-write-may', cycleId: 'c-may', title: 'Write more', createdAt: '2026-05-01T00:00:00Z', order: 0 };
+    const focusKr = (id: string, objectiveId: string, createdAt: string) =>
+      kr({ id, objectiveId, createdAt, completionMode: 'focus_pomodoros', unit: 'pomodoros', targetValue: 20 });
+    const worked = task({ id: 't-may', title: 'Essay 3', keyResultId: 'kr-essays-may', completedPomodoros: 2 });
+    const fresh = task({ id: 't-may', title: 'Essay 3', keyResultId: 'kr-essays-may' });
+    const at = (t: DriftTask, history: DriftHistoryDay[] = []) => setup('2026-06-10', {
+      cycles: [MAY, JUNE], objectives: [WRITE, mayWrite],
+      krs: [focusKr('kr-essays', 'o-write', '2026-06-01T00:00:00Z'), focusKr('kr-essays-may', 'o-write-may', '2026-05-01T00:00:00Z')],
+      tasks: [t], history,
+    });
+    expect(selectDriftNudge(at(worked))?.rescue).toEqual({ kind: 'starter_task' });
+    const mayFocus: DriftHistoryDay[] = [{ date: '2026-05-20', sessions: [{ type: 'focus', completed: true, taskId: 't-may' }] }];
+    expect(selectDriftNudge(at(fresh, mayFocus))?.rescue).toEqual({ kind: 'starter_task' });
+    expect(selectDriftNudge(at(fresh))?.rescue).toEqual({ kind: 'move_to_cycle', taskId: 't-may', taskTitle: 'Essay 3' });
+  });
+
+  test('for a completed-tasks key result an open task carries no counted work, so it can always move', () => {
+    const mayWrite: DriftObjective = { id: 'o-write-may', cycleId: 'c-may', title: 'Write more', createdAt: '2026-05-01T00:00:00Z', order: 0 };
+    const mayKr = kr({ id: 'kr-essays-may', objectiveId: 'o-write-may', createdAt: '2026-05-01T00:00:00Z' });
+    const worked = task({ id: 't-may', title: 'Essay 3', keyResultId: 'kr-essays-may', completedPomodoros: 2 });
+    const s = setup('2026-06-10', { cycles: [MAY, JUNE], objectives: [WRITE, mayWrite], krs: [kr(), mayKr], tasks: [worked] });
+    expect(selectDriftNudge(s)?.rescue).toEqual({ kind: 'move_to_cycle', taskId: 't-may', taskTitle: 'Essay 3' });
   });
 
   test('the newest earlier cycle\'s rolled-over task is offered first, whatever the Day plan rank', () => {

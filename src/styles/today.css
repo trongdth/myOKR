@@ -960,6 +960,7 @@
   font-size: var(--text-sm);
   line-height: 1.45;
   color: var(--text-secondary);
+  overflow-wrap: anywhere; /* quoted task titles can be long unbroken URLs */
 }
 
 .drift-nudge-actions,
@@ -1031,16 +1032,13 @@
 }
 
 .drift-nudge-confirm {
+  overflow-wrap: anywhere;
   padding: 12px 20px;
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
   border-radius: 14px;
   font-size: var(--text-sm);
   color: var(--text-secondary);
-}
-
-.drift-nudge-confirm:focus {
-  outline: none;
 }
 
 /* Visually hidden, still announced. */

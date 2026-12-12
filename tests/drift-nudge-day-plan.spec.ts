@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import * as Automerge from '@automerge/automerge';
 
 // RFC 0002 on the Day plan: the shared prompt slot shows one drift nudge per
 // day with a one-click rescue. June 2026 opens Monday Jun 1 and closes Sunday
@@ -82,6 +83,8 @@ async function storedTasks(page: Page) {
 
 const strip = (page: Page) => page.locator('.drift-nudge');
 
+test.use({ timezoneId: 'UTC' });
+
 test.describe('RFC 0002 drift nudge on Day plan', () => {
   test('a starter task joins Up next, keeps NOW, and the slot stays empty for the day', async ({ page }) => {
     await open(page, { tasks: [PLAN_WEEK] });
@@ -123,6 +126,22 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     await expect(page.locator('.drift-nudge-confirm')).toContainText('Added "Draft essay 2" to Up next, over today\'s budget.');
     await expect(page.locator('.today-upnext-title').last()).toHaveText('Draft essay 2');
     await expect(page.locator('.today-now-title')).toHaveText(now ?? '');
+    await expect(page.locator('.today-btn-start')).toBeFocused();
+    await expect(page.locator('.today-live-region')).toHaveText('Added "Draft essay 2" to Up next, over today\'s budget.');
+  });
+
+  test('Escape closes the starter form and gives focus back to its button', async ({ page }) => {
+    await open(page, { tasks: [PLAN_WEEK] });
+    const button = strip(page).getByRole('button', { name: 'Add starter task' });
+    await button.click();
+    const input = strip(page).getByPlaceholder('First step for Write four essays');
+    await input.fill('Half a thought');
+    await input.press('Escape');
+
+    await expect(input).toHaveCount(0);
+    await expect(button).toBeFocused();
+    await button.click();
+    await expect(strip(page).getByPlaceholder('First step for Write four essays')).toHaveValue('');
   });
 
   test('Not today empties the slot until tomorrow and snoozes the key result 1, then 3 days', async ({ page }) => {
@@ -138,6 +157,24 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     await expect(strip(page)).toBeVisible();
     await strip(page).getByRole('button', { name: 'Not today' }).click();
     await expect(page.locator('.drift-nudge-confirm')).toContainText('Write four essays is hidden until Sun, 21 Jun.');
+
+    // The third dismissal in a row pauses the whole slot for a week, and says so.
+    await reloadAt(page, new Date('2026-06-21T12:00:00.000Z'));
+    await strip(page).getByRole('button', { name: 'Not today' }).click();
+    await expect(page.locator('.drift-nudge-confirm')).toContainText('Nudges pause until Sun, 28 Jun.');
+  });
+
+  test('the slot holds one prompt a day: after Not today a second lagging key result waits until tomorrow', async ({ page }) => {
+    const posts = { ...ESSAYS, id: 'kr-posts', title: 'Publish 10 posts', unit: 'posts', targetValue: 10, order: 1 };
+    await open(page, { tasks: [PLAN_WEEK], krs: [ESSAYS, posts] });
+    await expect(strip(page).locator('.drift-nudge-title')).toHaveText('Write four essays');
+    await strip(page).getByRole('button', { name: 'Not today' }).click();
+
+    await reloadAt(page, JUN_17);
+    await expect(strip(page)).toHaveCount(0); // Publish 10 posts qualifies, but not today
+
+    await reloadAt(page, JUN_18);
+    await expect(strip(page).locator('.drift-nudge-title')).toHaveText('Write four essays');
   });
 
   test('skipping the key result\'s only task does not bring the strip back', async ({ page }) => {
@@ -151,6 +188,7 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
   });
 
   test('a lapsed habit key result points at its row in Habits and writes nothing', async ({ page }) => {
+    await page.setViewportSize({ width: 860, height: 640 }); // single column: Habits starts below the fold
     const ticks = ['01', '02', '03', '04', '05', '06', '07', '08'].map(d => `2026-06-${d}`);
     await open(page, {
       tasks: [PLAN_WEEK],
@@ -164,7 +202,9 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     const row = page.locator('.today-habit-item[data-habit-id="h-med"]');
     await expect(row).toHaveClass(/drift-highlight/);
     await expect(row).toBeInViewport();
+    await expect(row).toBeFocused();
     await expect(strip(page)).toHaveCount(0);
+    await page.waitForTimeout(300); // give a stray write time to land before checking none did
     const habits = await page.evaluate(async () => (await import('/src/lib/habit-storage.ts')).loadHabits());
     expect(habits[0].ticks).toEqual(ticks);
   });
@@ -192,6 +232,54 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     await strip(page).getByRole('button', { name: 'Add task' }).click();
 
     await expect(page.locator('.today-now-title')).toHaveText('Outline essay 1');
+  });
+
+  test('the starter form keeps its key result when a sync would otherwise change the strip', async ({ page }) => {
+    await open(page, { tasks: [PLAN_WEEK] });
+    await strip(page).getByRole('button', { name: 'Add starter task' }).click();
+    const input = strip(page).getByPlaceholder('First step for Write four essays');
+    await input.fill('Outline essay 1');
+
+    // A sync brings in a linked task that joins today's plan: the key result now
+    // counts as acted on, but the open form must not vanish with the typed title.
+    await page.evaluate(async (at) => {
+      const pomo = await import('/src/lib/pomodoro-storage.ts');
+      await pomo.appendTask({
+        id: 't-phone', title: 'Essay from phone', estimatedPomodoros: 1, completedPomodoros: 0, isCompleted: false,
+        category: 'do', bucket: 'today', keyResultId: 'kr-essays', createdAt: at,
+      });
+      window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+    }, AT);
+    await expect(page.locator('.today-upnext-title', { hasText: 'Essay from phone' })).toBeVisible();
+    await expect(input).toHaveValue('Outline essay 1');
+
+    await input.press('Enter');
+    await expect(page.locator('.drift-nudge-confirm')).toContainText('Added "Outline essay 1" to today.');
+    await expect.poll(async () => (await storedTasks(page)).find(t => t.title === 'Outline essay 1')?.keyResultId).toBe('kr-essays');
+  });
+
+  test('a starter task from the strip keeps an edit another device made to the task list', async ({ page }) => {
+    await open(page, { tasks: [PLAN_WEEK] });
+    const base = await page.evaluate(async () =>
+      Array.from(await (await import('/src/lib/automerge-storage.ts')).getAutomergeBinary()));
+    let remote = Automerge.load<{ tasks: Array<{ id: string; title: string }> }>(new Uint8Array(base));
+    remote = Automerge.change(remote, d => {
+      const t = d.tasks.find(x => x.id === 't-plan');
+      if (t) t.title = 'Plan the week ahead';
+    });
+    const remoteBytes = Array.from(Automerge.save(remote));
+
+    await strip(page).getByRole('button', { name: 'Add starter task' }).click();
+    await strip(page).getByPlaceholder('First step for Write four essays').fill('Outline essay 1');
+    await strip(page).getByRole('button', { name: 'Add task' }).click();
+    await expect.poll(async () => (await storedTasks(page)).some(t => t.title === 'Outline essay 1')).toBe(true);
+
+    await page.evaluate(async (bytes) => {
+      await (window as unknown as { __mergeExternalBinary: (b: Uint8Array) => Promise<Uint8Array> })
+        .__mergeExternalBinary(new Uint8Array(bytes));
+    }, remoteBytes);
+    const titles = (await storedTasks(page)).map(t => t.title).sort();
+    expect(titles).toEqual(['Outline essay 1', 'Plan the week ahead']);
   });
 
   const MEDITATE_SEED = (tasks: Array<Record<string, unknown>>): Seed => ({

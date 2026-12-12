@@ -14,6 +14,8 @@ interface DriftNudgeStripProps {
   onMoveToCycle: (taskId: string, taskTitle: string) => void;
   onAddStarterTask: (title: string) => void;
   onNotToday: () => void;
+  /** The starter form opened or closed: the parent locks this nudge while it is open. */
+  onFormOpenChange: (open: boolean) => void;
 }
 
 /** The rescue question that follows the forward-looking summary. */
@@ -44,16 +46,28 @@ const PRIMARY_LABEL: Record<DriftNudge['rescue']['kind'], string> = {
  * Start focus stays the single primary action on Day plan.
  */
 export default function DriftNudgeStrip({
-  nudge, busy, onShowHabit, onAddToToday, onMoveToCycle, onAddStarterTask, onNotToday,
+  nudge, busy, onShowHabit, onAddToToday, onMoveToCycle, onAddStarterTask, onNotToday, onFormOpenChange,
 }: DriftNudgeStripProps) {
   const titleId = useId();
   const [formOpen, setFormOpen] = useState(false);
   const [title, setTitle] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+  const primaryRef = useRef<HTMLButtonElement>(null);
+  const wasOpenRef = useRef(false);
 
+  // Opening focuses the input; closing (Escape, Cancel) hands focus back to the
+  // button that opened the form, so it never drops to the page body.
   useEffect(() => {
     if (formOpen) inputRef.current?.focus();
+    else if (wasOpenRef.current) primaryRef.current?.focus();
+    wasOpenRef.current = formOpen;
   }, [formOpen]);
+
+  const setForm = (open: boolean) => {
+    setFormOpen(open);
+    if (!open) setTitle('');
+    onFormOpenChange(open);
+  };
 
   const statusClass = nudge.zero ? 'zero' : PACE_STATUS_CLASS[nudge.paceStatus];
   const trimmed = title.trim();
@@ -63,7 +77,7 @@ export default function DriftNudgeStrip({
     if (r.kind === 'show_habit') onShowHabit(r.habitId, r.habitName);
     else if (r.kind === 'add_to_today') onAddToToday(r.taskId, r.taskTitle);
     else if (r.kind === 'move_to_cycle') onMoveToCycle(r.taskId, r.taskTitle);
-    else setFormOpen(true);
+    else setForm(true);
   };
 
   const submit = (e: FormEvent) => {
@@ -98,8 +112,7 @@ export default function DriftNudgeStrip({
             onKeyDown={e => {
               if (e.key === 'Escape') {
                 e.preventDefault();
-                setFormOpen(false);
-                setTitle('');
+                setForm(false);
               }
             }}
           />
@@ -107,17 +120,14 @@ export default function DriftNudgeStrip({
           <button
             type="button"
             className="drift-nudge-btn"
-            onClick={() => {
-              setFormOpen(false);
-              setTitle('');
-            }}
+            onClick={() => setForm(false)}
           >
             Cancel
           </button>
         </form>
       ) : (
         <div className="drift-nudge-actions">
-          <button type="button" className="drift-nudge-btn" onClick={runPrimary} disabled={busy}>
+          <button ref={primaryRef} type="button" className="drift-nudge-btn" onClick={runPrimary} disabled={busy}>
             {PRIMARY_LABEL[nudge.rescue.kind]}
           </button>
           <button type="button" className="drift-nudge-btn" onClick={onNotToday} disabled={busy}>

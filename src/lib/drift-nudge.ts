@@ -160,16 +160,15 @@ function weeksLeft(span: CycleSpan, todayISO: string): number {
   return Math.max(totalWeeks - Math.floor(elapsedDays / 7), 1);
 }
 
-function singular(unit: string): string {
-  if (/ss$/i.test(unit)) return unit;
-  return /s$/i.test(unit) && unit.length > 1 ? unit.slice(0, -1) : unit;
-}
-
+/**
+ * "4 essays". No singular form is needed: a nudged key result is at least one
+ * whole unit behind, so before the cycle closes at least 2 units remain.
+ */
 function formatAmount(n: number, unit: string | undefined): string {
   const u = (unit ?? '').trim();
   if (!u) return String(n);
   if (u === '%') return `${n}%`;
-  return `${n} ${n === 1 ? singular(u) : u}`;
+  return `${n} ${u}`;
 }
 
 function summaryFor(kr: DriftKeyResult, value: number, span: CycleSpan, todayISO: string): string {
@@ -243,6 +242,12 @@ function actedOnToday(input: DriftNudgeInput, linkedIds: Set<string>, rolledIds:
   return !!day && day.sessions.some(s => s.type === 'focus' && s.completed && !!s.taskId && linkedIds.has(s.taskId));
 }
 
+/** The task already has focus work: a completed pomodoro or a completed focus session. */
+function hasLoggedFocus(input: DriftNudgeInput, task: DriftTask): boolean {
+  if (task.completedPomodoros > 0) return true;
+  return input.history.some(day => day.sessions.some(s => s.type === 'focus' && s.completed && s.taskId === task.id));
+}
+
 function rescueFor(input: DriftNudgeInput, kr: DriftKeyResult, rolledGroups: string[][]): DriftRescue {
   const byId = new Map(input.tasks.map(t => [t.id, t]));
   const inPlan = new Set(input.plan.taskIds);
@@ -261,8 +266,12 @@ function rescueFor(input: DriftNudgeInput, kr: DriftKeyResult, rolledGroups: str
   // A rolled-over task often sits in today's plan already: moving it still helps,
   // because only then does its work count for this cycle's key result. The
   // newest earlier cycle goes first; Day plan rank breaks ties within a cycle.
+  // Focus key results count a task's whole session history, so moving a task
+  // that already has focus work would carry that work over and lower the
+  // closed cycle's result: only work-free tasks move for them.
+  const movable = (t: DriftTask) => kr.completionMode === 'completed_tasks' || !hasLoggedFocus(input, t);
   for (const group of rolledGroups) {
-    const rolled = pick(t => group.includes(t.id));
+    const rolled = pick(t => group.includes(t.id) && movable(t));
     if (rolled) return { kind: 'move_to_cycle', taskId: rolled.id, taskTitle: rolled.title };
   }
   return { kind: 'starter_task' };
