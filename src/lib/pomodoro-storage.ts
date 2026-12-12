@@ -531,14 +531,14 @@ export async function assignTaskKeyResults(assignments: Record<string, string>):
   await updateAutomergeDoc('Assign tasks to key results', (d) => {
     const tasks = Array.isArray(d.tasks) ? d.tasks : [];
     for (const [taskId, keyResultId] of Object.entries(assignments)) {
-      const idx = tasks.findIndex(t => t && t.id === taskId);
-      if (idx >= 0) {
-        const next = { ...tasks[idx] };
+      // Change the one field on the stored task: assigning a copied object
+      // back would orphan another device's concurrent edits to it on merge.
+      const task = tasks.find(t => t && t.id === taskId);
+      if (task) {
         // An empty id is "Leave unlinked" — drop the field rather than
         // persisting '' as a dangling key result reference.
-        if (keyResultId) next.keyResultId = keyResultId;
-        else delete next.keyResultId;
-        tasks[idx] = sanitizeForAutomerge(next);
+        if (keyResultId) task.keyResultId = keyResultId;
+        else delete task.keyResultId;
       }
     }
   });

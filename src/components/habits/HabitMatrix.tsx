@@ -135,6 +135,10 @@ export default function HabitMatrix({
                     className={`habit-cell ${cell.state}${cell.date === todayStr ? ' today' : ''}`}
                     title={cell.date}
                     disabled={cell.state === 'future'}
+                    onKeyDown={e => {
+                      // Show habit can land focus here: a held Enter must not tick it.
+                      if (e.repeat) e.preventDefault();
+                    }}
                     onClick={() => onToggleTick(row.habitId, cell.date)}
                   >
                     {cell.state === 'completed' && <Check size={16} strokeWidth={3} aria-hidden="true" />}

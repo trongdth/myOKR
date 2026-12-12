@@ -57,6 +57,7 @@ import {
   PACE_STATUS_LABEL,
 } from '../lib/pace';
 import { loadPaceInputs } from '../lib/pace-inputs';
+import { updateAutomergeDoc } from '../lib/automerge-storage';
 import {
   clearPendingObjectiveFocus,
   navigateToSection,
@@ -799,6 +800,12 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
         // than invite a duplicate.
         const stored = (await loadTasks()).some(t => t.id === task.id);
         if (stored) {
+          // In the live doc but not on disk: a no-op write retries as a full
+          // save (the failed write set requiresFullSave). Finish either way.
+          updateAutomergeDoc('Retry saving the starter task', () => {}).catch(retryErr => {
+            console.error('Retrying the starter task save failed:', retryErr);
+            announce(`Added "${title}", but it is not saved to disk yet.`, null);
+          });
           finish();
           return;
         }
@@ -1044,6 +1051,10 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
                       <button
                         key={habit.id}
                         data-habit-id={habit.id}
+                        // Show habit focuses this toggle: a held Enter must not tick it.
+                        onKeyDown={e => {
+                          if (e.repeat) e.preventDefault();
+                        }}
                         className={`today-habit-item ${!isTicked ? 'active-pending' : ''}${
                           highlightHabitId === habit.id ? ' drift-highlight' : ''
                         }`}

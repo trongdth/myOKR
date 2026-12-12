@@ -365,6 +365,42 @@ test.describe('resolveSessionEndedAt', () => {
   });
 });
 
+test('assignTaskKeyResults changes only the link: another device\'s edit to the same task survives the merge', async ({ page }) => {
+  // Regression (rule 11): the helper used to assign a copied task object back
+  // into the list, which orphans concurrent in-place edits to that task.
+  await page.addInitScript(() => {
+    window.localStorage.setItem('myokr_walkthrough_state', '"seen"');
+  });
+  await page.goto('/');
+  await page.waitForLoadState('networkidle');
+  const base = await page.evaluate(async ({ now }) => {
+    const pomo = await import('/src/lib/pomodoro-storage.ts');
+    const store = await import('/src/lib/automerge-storage.ts');
+    await pomo.saveTasks([
+      { id: 't-may', title: 'Essay 3', keyResultId: 'kr-may', isCompleted: false, completedPomodoros: 0, estimatedPomodoros: 2, createdAt: now },
+    ]);
+    return Array.from(await store.getAutomergeBinary());
+  }, { now: FIXED });
+
+  let remote = Automerge.load<{ tasks: Array<{ id: string; title: string }> }>(new Uint8Array(base));
+  remote = Automerge.change(remote, d => {
+    const t = d.tasks.find(x => x.id === 't-may');
+    if (t) t.title = 'Essay 3: final draft';
+  });
+  const remoteBytes = Array.from(Automerge.save(remote));
+
+  const loaded = await page.evaluate(async (bytes) => {
+    const pomo = await import('/src/lib/pomodoro-storage.ts');
+    await pomo.assignTaskKeyResults({ 't-may': 'kr-jun' });
+    await (window as unknown as { __mergeExternalBinary: (b: Uint8Array) => Promise<Uint8Array> })
+      .__mergeExternalBinary(new Uint8Array(bytes));
+    return pomo.loadTasks();
+  }, remoteBytes);
+
+  expect(loaded).toHaveLength(1);
+  expect(loaded[0]).toMatchObject({ title: 'Essay 3: final draft', keyResultId: 'kr-jun' });
+});
+
 test('assignTaskKeyResults: an empty id unlinks — the field leaves the task', async ({ page }) => {
   await page.goto('/');
   await page.waitForLoadState('networkidle');

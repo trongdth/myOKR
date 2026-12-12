@@ -122,3 +122,21 @@ test.describe('habit writes keep edits from another device (rule 11 regression)'
     expect(habits.map(h => h.name)).toEqual(['Read 20 pages', 'Walk']);
   });
 });
+
+// Regression (rule 3): the Habits screen awaited each save before closing the
+// add form, so a slow or stuck persistence queue left the form hanging open.
+test.describe('Habits screen never waits on a save (rule 3 regression)', () => {
+  test('adding a habit closes the form at once, even while the save queue is stuck', async ({ page }) => {
+    await open(page, 'habits');
+    type QueueHooks = { __getQueueInfoForTesting: () => { setIsUpdating: (v: boolean) => void } };
+    await page.evaluate(() => (window as unknown as QueueHooks).__getQueueInfoForTesting().setIsUpdating(true));
+
+    await page.locator('.habits-new-btn').click();
+    await page.locator('.add-habit-input').fill('Walk');
+    await page.locator('button:has-text("Add Habit")').click();
+
+    await expect(page.locator('.add-habit-input')).toHaveCount(0, { timeout: 1000 });
+    await expect(page.locator('.habit-row', { hasText: 'Walk' })).toBeVisible();
+    await page.evaluate(() => (window as unknown as QueueHooks).__getQueueInfoForTesting().setIsUpdating(false));
+  });
+});
