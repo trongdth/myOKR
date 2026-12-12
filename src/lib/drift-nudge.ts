@@ -256,14 +256,16 @@ function rescueFor(input: DriftNudgeInput, kr: DriftKeyResult, rolledIds: string
   const pick = (eligible: (t: DriftTask) => boolean): DriftTask | undefined => {
     for (const id of input.rankedOpenTaskIds) {
       const t = byId.get(id);
-      if (t && !t.isCompleted && !NOT_FOR_TODAY.has(t.category ?? '') && !inPlan.has(t.id) && !skipped.has(t.id) && eligible(t)) {
+      if (t && !t.isCompleted && !NOT_FOR_TODAY.has(t.category ?? '') && !skipped.has(t.id) && eligible(t)) {
         return t;
       }
     }
     return undefined;
   };
-  const own = pick(t => t.keyResultId === kr.id);
+  const own = pick(t => t.keyResultId === kr.id && !inPlan.has(t.id));
   if (own) return { kind: 'add_to_today', taskId: own.id, taskTitle: own.title };
+  // A rolled-over task often sits in today's plan already: moving it still helps,
+  // because only then does its work count for this cycle's key result.
   const rolled = pick(t => rolledIds.includes(t.id));
   if (rolled) return { kind: 'move_to_cycle', taskId: rolled.id, taskTitle: rolled.title };
   return { kind: 'starter_task' };
@@ -512,4 +514,16 @@ export function parseSlot(raw: string | null): SlotState {
   } catch {
     return EMPTY_SLOT;
   }
+}
+
+// ===== Copy helpers =====
+
+const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** 'Thu, Jun 18' for a local 'YYYY-MM-DD' date (locale-independent). */
+export function formatDayLabel(dateISO: string): string {
+  const [y, m, d] = dateISO.split('-').map(Number);
+  const date = new Date(y, m - 1, d);
+  return `${WEEKDAY_SHORT[date.getDay()]}, ${MONTH_SHORT[m - 1]} ${d}`;
 }

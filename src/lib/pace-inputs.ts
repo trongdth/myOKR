@@ -1,6 +1,7 @@
 import { loadHabits, type Habit } from './habit-storage';
 import {
   getActiveCycle,
+  loadCycles,
   loadKeyResults,
   loadObjectives,
   loadReviews,
@@ -25,6 +26,8 @@ export interface PaceInputsSnapshot {
   keyResults: KeyResult[];
   objectives: Objective[];
   activeCycle: OKRCycle | null;
+  /** Every cycle: the drift nudge looks up rolled-over work in earlier ones. */
+  cycles: OKRCycle[];
   settings: PomodoroSettings;
   habits: Habit[];
   history: DailyRecord[];
@@ -38,11 +41,12 @@ export interface PaceInputsSnapshot {
  * Plan day modal so both surfaces compute identical `krPaceMap` rankings.
  */
 export async function loadPaceInputs(): Promise<PaceInputsSnapshot> {
-  const [tasks, keyResults, objectives, activeCycle, settings, habits, history, reviews] = await Promise.all([
+  const [tasks, keyResults, objectives, activeCycle, cycles, settings, habits, history, reviews] = await Promise.all([
     loadTasks(),
     loadKeyResults(),
     loadObjectives(),
     getActiveCycle(),
+    loadCycles(),
     loadSettings(),
     loadHabits(),
     loadHistory(),
@@ -67,6 +71,7 @@ export async function loadPaceInputs(): Promise<PaceInputsSnapshot> {
     keyResults,
     objectives,
     activeCycle,
+    cycles,
     settings,
     habits,
     history,

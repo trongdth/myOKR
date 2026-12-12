@@ -893,3 +893,179 @@
     justify-content: flex-end;
   }
 }
+
+/* ===== RFC 0002: shared prompt slot / drift nudge =====
+   A flat hairline surface. No colored edge: it would sit next to the Up next
+   category stripes and read as a priority. Pace status is a text label in its
+   semantic token, grey at 0% (ADR-0020). Ghost buttons only: Start focus stays
+   the one primary action on Day plan. */
+.drift-nudge {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  padding: 14px 20px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  min-width: 0;
+}
+
+.drift-nudge-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.drift-nudge-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.drift-nudge-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.drift-nudge-status {
+  flex: none;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.drift-nudge-status.behind-pace {
+  color: var(--color-pace-behind);
+}
+
+.drift-nudge-status.at-risk {
+  color: var(--color-risk);
+}
+
+.drift-nudge-status.zero {
+  color: var(--text-muted);
+}
+
+.drift-nudge-summary {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.drift-nudge-actions,
+.drift-nudge-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.drift-nudge-form {
+  flex: 1 1 360px;
+}
+
+.drift-nudge-input {
+  flex: 1 1 200px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--text-body);
+}
+
+.drift-nudge-input:focus {
+  outline: none;
+  border-color: var(--color-focus-border);
+  box-shadow: 0 0 0 3px var(--color-focus-soft);
+}
+
+.drift-nudge-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-body);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.drift-nudge-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.drift-nudge-btn:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.drift-nudge-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.drift-nudge-confirm {
+  padding: 12px 20px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.drift-nudge-confirm:focus {
+  outline: none;
+}
+
+/* Visually hidden, still announced. */
+.today-live-region {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* "Show habit" points at the row: the focus tint, not a status color. */
+.today-habit-item.drift-highlight {
+  background: var(--color-focus-soft);
+  box-shadow: 0 0 0 2px var(--color-focus-border);
+}
+
+@media (max-width: 900px) {
+  .drift-nudge-actions,
+  .drift-nudge-form {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}

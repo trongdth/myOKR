@@ -230,6 +230,9 @@ test.describe('rescue', () => {
     const rolled = task({ id: 't-may', title: 'Essay 3', keyResultId: 'kr-essays-may' });
     const s = setup('2026-06-10', { cycles: [MAY, JUNE], objectives: [WRITE, mayWrite], krs: [kr(), mayKr], tasks: [rolled] });
     expect(selectDriftNudge(s)?.rescue).toEqual({ kind: 'move_to_cycle', taskId: 't-may', taskTitle: 'Essay 3' });
+    // Rolled-over tasks usually sit in today's plan already; moving still helps.
+    expect(selectDriftNudge({ ...s, plan: { taskIds: ['t-may'], skippedIds: [] } })?.rescue)
+      .toEqual({ kind: 'move_to_cycle', taskId: 't-may', taskTitle: 'Essay 3' });
     // A rolled-over task the user skipped today is respected too.
     expect(selectDriftNudge({ ...s, plan: { taskIds: [], skippedIds: ['t-may'] }, rankedOpenTaskIds: [] })).toBeNull();
   });

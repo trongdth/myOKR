@@ -1,0 +1,196 @@
+import { test, expect, type Page } from '@playwright/test';
+
+// RFC 0002 on the Day plan: the shared prompt slot shows one drift nudge per
+// day with a one-click rescue. June 2026 opens Monday Jun 1 and closes Sunday
+// Jun 28; on Wednesday Jun 17 the Pace marker is 59%.
+
+const JUN_17 = new Date('2026-06-17T12:00:00.000Z');
+const JUN_18 = new Date('2026-06-18T12:00:00.000Z');
+const AT = '2026-06-01T00:00:00.000Z';
+
+type Seed = {
+  tasks?: Array<Record<string, unknown>>;
+  krs?: Array<Record<string, unknown>>;
+  habits?: Array<Record<string, unknown>>;
+  withMay?: boolean;
+};
+
+const ESSAYS = {
+  id: 'kr-essays', objectiveId: 'o-write', title: 'Write four essays', targetValue: 4, currentValue: 0,
+  unit: 'essays', confidence: 'not_set', completionMode: 'completed_tasks', order: 0, createdAt: AT, updatedAt: AT,
+};
+
+function openTask(id: string, title: string, extra: Record<string, unknown> = {}) {
+  return {
+    id, title, estimatedPomodoros: 2, completedPomodoros: 0, isCompleted: false,
+    category: 'do', bucket: 'today', createdAt: AT, todos: [], comments: [], ...extra,
+  };
+}
+
+const PLAN_WEEK = openTask('t-plan', 'Plan the week');
+
+async function seed(page: Page, s: Seed) {
+  await page.evaluate(async ({ s, at, essays }) => {
+    const okr = await import('/src/lib/okr-storage.ts');
+    const pomo = await import('/src/lib/pomodoro-storage.ts');
+    const habit = await import('/src/lib/habit-storage.ts');
+    const may = '2026-05-01T00:00:00.000Z';
+    await okr.saveCycles([
+      ...(s.withMay ? [{ id: 'c-may', name: 'May 2026', month: 4, year: 2026, isActive: false, createdAt: may }] : []),
+      { id: 'c-jun', name: 'June 2026', month: 5, year: 2026, isActive: true, createdAt: at },
+    ] as never);
+    await okr.saveObjectives([
+      ...(s.withMay ? [{ id: 'o-write-may', cycleId: 'c-may', title: 'Write more', order: 0, createdAt: may }] : []),
+      { id: 'o-write', cycleId: 'c-jun', title: 'Write more', order: 0, createdAt: at },
+    ] as never);
+    await okr.saveKeyResults([
+      ...(s.withMay ? [{ ...essays, id: 'kr-essays-may', objectiveId: 'o-write-may', createdAt: may, updatedAt: may }] : []),
+      ...(s.krs ?? [essays]),
+    ] as never);
+    await okr.saveReviews([]);
+    await habit.saveHabits((s.habits ?? []) as never);
+    await pomo.saveTasks((s.tasks ?? []) as never);
+    await pomo.saveHistory([]);
+    for (const key of ['myokr_today_plan', 'myokr_drift_nudge_dismissed', 'myokr_day_plan_prompt']) {
+      window.localStorage.removeItem(key);
+    }
+  }, { s, at: AT, essays: ESSAYS });
+}
+
+async function open(page: Page, s: Seed, when = JUN_17) {
+  await page.clock.setFixedTime(when);
+  await page.addInitScript(() => {
+    window.localStorage.setItem('myokr_walkthrough_state', '"seen"');
+  });
+  await page.goto('/');
+  await page.waitForLoadState('networkidle');
+  await seed(page, s);
+  await page.reload();
+  await page.waitForLoadState('networkidle');
+}
+
+async function reloadAt(page: Page, when: Date) {
+  await page.clock.setFixedTime(when);
+  await page.reload();
+  await page.waitForLoadState('networkidle');
+  await expect(page.locator('.today-dashboard')).toBeVisible();
+}
+
+async function storedTasks(page: Page) {
+  return page.evaluate(async () => (await import('/src/lib/pomodoro-storage.ts')).loadTasks());
+}
+
+const strip = (page: Page) => page.locator('.drift-nudge');
+
+test.describe('RFC 0002 drift nudge on Day plan', () => {
+  test('a starter task joins Up next, keeps NOW, and the slot stays empty for the day', async ({ page }) => {
+    await open(page, { tasks: [PLAN_WEEK] });
+    await expect(strip(page).locator('.drift-nudge-title')).toHaveText('Write four essays');
+    await expect(strip(page).locator('.drift-nudge-status')).toHaveText('At risk');
+    await expect(strip(page).locator('.drift-nudge-summary'))
+      .toContainText('4 essays to go, 2 weeks left. Add a starter task for today?');
+
+    await strip(page).getByRole('button', { name: 'Add starter task' }).click();
+    const input = strip(page).getByPlaceholder('First step for Write four essays');
+    await expect(input).toBeFocused();
+    await expect(strip(page).getByRole('button', { name: 'Add task' })).toBeDisabled();
+    await input.fill('Outline essay 1');
+    await input.press('Enter');
+
+    await expect(page.locator('.drift-nudge-confirm')).toContainText('Added "Outline essay 1" to today.');
+    await expect(strip(page)).toHaveCount(0);
+    await expect(page.locator('.today-now-title')).toHaveText('Plan the week');
+    await expect(page.locator('.today-upnext-title').last()).toHaveText('Outline essay 1');
+    expect((await storedTasks(page)).find(t => t.title === 'Outline essay 1')).toMatchObject({
+      keyResultId: 'kr-essays', estimatedPomodoros: 1, category: 'do', bucket: 'today', isCompleted: false,
+    });
+
+    await reloadAt(page, JUN_17);
+    await expect(page.locator('.today-upnext-title').last()).toHaveText('Outline essay 1');
+    await expect(strip(page)).toHaveCount(0);
+  });
+
+  test('Add to today puts the linked task last in Up next and says when it goes over budget', async ({ page }) => {
+    // Four 3-pomodoro Do tasks fill the 13-pomodoro budget; the Decide essay overflows.
+    const busy = [1, 2, 3, 4, 5].map(i => openTask(`t-busy-${i}`, `Busy ${i}`, { estimatedPomodoros: 3 }));
+    const essay = openTask('t-essay', 'Draft essay 2', { category: 'decide', bucket: 'backlog', keyResultId: 'kr-essays' });
+    await open(page, { tasks: [...busy, essay] });
+    await expect(strip(page).locator('.drift-nudge-summary')).toContainText('Add "Draft essay 2" to today?');
+    const now = await page.locator('.today-now-title').textContent();
+
+    await strip(page).getByRole('button', { name: 'Add to today' }).click();
+
+    await expect(page.locator('.drift-nudge-confirm')).toContainText('Added "Draft essay 2" to Up next, over today\'s budget.');
+    await expect(page.locator('.today-upnext-title').last()).toHaveText('Draft essay 2');
+    await expect(page.locator('.today-now-title')).toHaveText(now ?? '');
+  });
+
+  test('Not today empties the slot until tomorrow and snoozes the key result 1, then 3 days', async ({ page }) => {
+    await open(page, { tasks: [PLAN_WEEK] });
+    await strip(page).getByRole('button', { name: 'Not today' }).click();
+    await expect(page.locator('.drift-nudge-confirm')).toContainText('Write four essays is hidden until Thu, Jun 18.');
+    await expect(strip(page)).toHaveCount(0);
+
+    await reloadAt(page, JUN_17);
+    await expect(strip(page)).toHaveCount(0);
+
+    await reloadAt(page, JUN_18);
+    await expect(strip(page)).toBeVisible();
+    await strip(page).getByRole('button', { name: 'Not today' }).click();
+    await expect(page.locator('.drift-nudge-confirm')).toContainText('Write four essays is hidden until Sun, Jun 21.');
+  });
+
+  test('skipping the key result\'s only task does not bring the strip back', async ({ page }) => {
+    await open(page, { tasks: [openTask('t-essay', 'Draft essay 2', { keyResultId: 'kr-essays' })] });
+    await expect(page.locator('.today-now-title')).toHaveText('Draft essay 2');
+    await expect(strip(page)).toHaveCount(0); // queued today: already acted on
+
+    await page.locator('.today-btn-skip').click();
+    await expect(page.getByText('No tasks in your daily plan')).toBeVisible();
+    await expect(strip(page)).toHaveCount(0);
+  });
+
+  test('a lapsed habit key result points at its row in Habits and writes nothing', async ({ page }) => {
+    const ticks = ['01', '02', '03', '04', '05', '06', '07', '08'].map(d => `2026-06-${d}`);
+    await open(page, {
+      tasks: [PLAN_WEEK],
+      krs: [{ ...ESSAYS, id: 'kr-med', title: 'Meditate 20 days', unit: 'ticks', targetValue: 20, completionMode: 'habit', habitId: 'h-med' }],
+      habits: [{ id: 'h-med', name: 'Meditate', status: 'in_progress', ticks, createdAt: AT, updatedAt: AT }],
+    });
+    await expect(strip(page).locator('.drift-nudge-summary')).toContainText('12 ticks to go, 2 weeks left.');
+
+    await strip(page).getByRole('button', { name: 'Show habit' }).click();
+
+    const row = page.locator('.today-habit-item[data-habit-id="h-med"]');
+    await expect(row).toHaveClass(/drift-highlight/);
+    await expect(row).toBeInViewport();
+    await expect(strip(page)).toHaveCount(0);
+    const habits = await page.evaluate(async () => (await import('/src/lib/habit-storage.ts')).loadHabits());
+    expect(habits[0].ticks).toEqual(ticks);
+  });
+
+  test('a task still linked to last cycle\'s key result can be moved to this cycle', async ({ page }) => {
+    const rolled = openTask('t-may', 'Essay 3', { keyResultId: 'kr-essays-may', category: 'decide', bucket: 'backlog' });
+    await open(page, { tasks: [PLAN_WEEK, rolled], withMay: true });
+    await expect(strip(page).locator('.drift-nudge-summary')).toContainText('"Essay 3" still counts for last cycle.');
+
+    await strip(page).getByRole('button', { name: 'Move to this cycle' }).click();
+
+    await expect(page.locator('.drift-nudge-confirm')).toContainText('Moved "Essay 3" to this cycle.');
+    await expect.poll(async () => (await storedTasks(page)).find(t => t.id === 't-may')?.keyResultId).toBe('kr-essays');
+  });
+
+  test('the strip shows above an empty plan, and a starter task becomes NOW', async ({ page }) => {
+    await open(page, { tasks: [] });
+    await expect(page.getByText('No tasks in your daily plan')).toBeVisible();
+    const stripBox = await strip(page).boundingBox();
+    const emptyBox = await page.locator('.today-empty-wrap').boundingBox();
+    expect(stripBox && emptyBox && stripBox.y < emptyBox.y).toBe(true);
+
+    await strip(page).getByRole('button', { name: 'Add starter task' }).click();
+    await strip(page).getByPlaceholder('First step for Write four essays').fill('Outline essay 1');
+    await strip(page).getByRole('button', { name: 'Add task' }).click();
+
+    await expect(page.locator('.today-now-title')).toHaveText('Outline essay 1');
+  });
+});
