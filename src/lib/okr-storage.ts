@@ -266,6 +266,9 @@ export function cloneCycleStructure(
       order: kr.order,
       createdAt: now,
       updatedAt: now,
+      // Keep habit KRs linked to their habit (mobile's clone copies the whole
+      // KR); added only when present so no undefined key enters the doc (rule 7).
+      ...(kr.habitId ? { habitId: kr.habitId } : {}),
     }));
 
   return { cycle, objectives, keyResults };

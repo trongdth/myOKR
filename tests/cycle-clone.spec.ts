@@ -78,3 +78,46 @@ test.describe('Clone cycle', () => {
     await expect(page.locator('.sel-panel .sel-row', { hasText: 'June 2026' })).toHaveCount(0);
   });
 });
+
+// Regression: cloneCycleStructure built each cloned key result field by field
+// and left out habitId, so every cloned habit KR lost its habit and sat at 0%
+// for the whole new cycle (mobile's cloneActiveCycle copies the whole KR map,
+// so only desktop had the bug). The link must carry over; a KR without a habit
+// must not gain an undefined habitId key (rule 7).
+test('cloning a cycle keeps each habit key result linked to its habit', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.localStorage.setItem('myokr_walkthrough_state', '"seen"');
+  });
+  await page.goto('/');
+  await page.waitForLoadState('networkidle');
+
+  const cloned = await page.evaluate(async () => {
+    const okr = await import('/src/lib/okr-storage.ts');
+    const at = '2026-05-01T00:00:00.000Z';
+    const source = { id: 'c-may', name: 'May 2026', month: 4, year: 2026, isActive: true, createdAt: at };
+    const objectives = [{ id: 'o-health', cycleId: 'c-may', title: 'Health', order: 0, createdAt: at }];
+    const keyResults = [
+      {
+        id: 'kr-meditate', objectiveId: 'o-health', title: 'Meditate 20 days', targetValue: 20, currentValue: 12,
+        unit: 'ticks', confidence: 'on_track', completionMode: 'habit', habitId: 'h-meditate', order: 0,
+        createdAt: at, updatedAt: at,
+      },
+      {
+        id: 'kr-weigh', objectiveId: 'o-health', title: 'Weigh in weekly', targetValue: 4, currentValue: 2,
+        unit: 'times', confidence: 'not_set', completionMode: 'manual', order: 1, createdAt: at, updatedAt: at,
+      },
+    ];
+    const result = okr.cloneCycleStructure(source as never, objectives as never, keyResults as never, 5, 2026);
+    return result.keyResults.map(kr => ({
+      title: kr.title,
+      habitId: kr.habitId ?? null,
+      hasHabitKey: Object.prototype.hasOwnProperty.call(kr, 'habitId'),
+      currentValue: kr.currentValue,
+    }));
+  });
+
+  expect(cloned).toEqual([
+    { title: 'Meditate 20 days', habitId: 'h-meditate', hasHabitKey: true, currentValue: 0 },
+    { title: 'Weigh in weekly', habitId: null, hasHabitKey: false, currentValue: 0 },
+  ]);
+});

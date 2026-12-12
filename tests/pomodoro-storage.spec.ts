@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import * as Automerge from '@automerge/automerge';
 
 // Option C: a pomodoro session is the unit of work — completing the last
 // estimated pomodoro finishes the task (flips isCompleted). Tested as a pure
@@ -125,6 +126,68 @@ test.describe('completePomodoroForTask', () => {
     expect(result.loaded).toHaveLength(2);
     expect(result.loaded.find(t => t.id === 'task-active')?.completedPomodoros).toBe(1);
     expect(result.loaded.find(t => t.id === 'task-new')?.title).toBe('Newly Added Task');
+  });
+});
+
+test.describe('appendTask (rule 11 — in place, never a root-array overwrite)', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.clock.setFixedTime(new Date(FIXED));
+    await page.addInitScript(() => {
+      window.localStorage.setItem('myokr_walkthrough_state', '"seen"');
+    });
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+  });
+
+  test('keeps an edit another device made to the same task list', async ({ page }) => {
+    // Seed one task and capture the doc as the other device last saw it.
+    const base = await page.evaluate(async ({ now }) => {
+      const pomo = await import('/src/lib/pomodoro-storage.ts');
+      const store = await import('/src/lib/automerge-storage.ts');
+      await pomo.saveTasks([
+        { id: 'task-a', title: 'Draft essay', estimatedPomodoros: 2, completedPomodoros: 0, isCompleted: false, createdAt: now },
+      ]);
+      return Array.from(await store.getAutomergeBinary());
+    }, { now: FIXED });
+
+    // The other device renames task-a in place, without seeing the append below.
+    let remote = Automerge.load<{ tasks: Array<{ id: string; title: string }> }>(new Uint8Array(base));
+    remote = Automerge.change(remote, d => {
+      const t = d.tasks.find(x => x.id === 'task-a');
+      if (t) t.title = 'Draft essay 1';
+    });
+    const remoteBytes = Array.from(Automerge.save(remote));
+
+    const loaded = await page.evaluate(async ({ now, remoteBytes }) => {
+      const pomo = await import('/src/lib/pomodoro-storage.ts');
+      await pomo.appendTask({
+        id: 'task-b', title: 'First step for essays', estimatedPomodoros: 1, completedPomodoros: 0,
+        isCompleted: false, createdAt: now, category: 'do', bucket: 'today', keyResultId: 'kr-1',
+      });
+      await (window as unknown as { __mergeExternalBinary: (b: Uint8Array) => Promise<Uint8Array> })
+        .__mergeExternalBinary(new Uint8Array(remoteBytes));
+      return pomo.loadTasks();
+    }, { now: FIXED, remoteBytes });
+
+    expect(loaded.map(t => t.id).sort()).toEqual(['task-a', 'task-b']);
+    expect(loaded.find(t => t.id === 'task-a')?.title).toBe('Draft essay 1');
+  });
+
+  test('returns the stored task list and never writes undefined fields (rule 7)', async ({ page }) => {
+    const result = await page.evaluate(async ({ now }) => {
+      const pomo = await import('/src/lib/pomodoro-storage.ts');
+      await pomo.saveTasks([]);
+      const returned = await pomo.appendTask({
+        id: 'task-c', title: 'Starter', estimatedPomodoros: 1, completedPomodoros: 0,
+        isCompleted: false, createdAt: now, dueDate: undefined,
+      });
+      const loaded = await pomo.loadTasks();
+      return { returnedIds: returned.map(t => t.id), loaded };
+    }, { now: FIXED });
+
+    expect(result.returnedIds).toEqual(['task-c']);
+    expect(result.loaded).toHaveLength(1);
+    expect('dueDate' in result.loaded[0]).toBe(false);
   });
 });
 

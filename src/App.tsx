@@ -229,7 +229,11 @@ export default function App() {
       import('./lib/dropbox-service').then(({ syncWithDropbox }) => {
         syncWithDropbox(creds.dropbox_client_id!, creds.dropbox_refresh_token!).then(() => {
           const now = new Date().toLocaleString();
-          localStorage.setItem('last_sync_time', now);
+          try {
+            localStorage.setItem('last_sync_time', now);
+          } catch {
+            // Non-fatal pref write (rule 8): the synced data must still reach the views.
+          }
           window.dispatchEvent(new CustomEvent('myokr-data-synced'));
         }).catch(handleSyncError);
       }).catch(handleSyncError);

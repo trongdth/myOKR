@@ -18,7 +18,7 @@ import {
   type OKRCycle,
   type WeeklyReview,
 } from '../lib/okr-storage';
-import { saveHabits, computeHabitStreaks, type Habit } from '../lib/habit-storage';
+import { setHabitTick, computeHabitStreaks, type Habit } from '../lib/habit-storage';
 import {
   buildTodayList,
   loadTodayPlan,
@@ -342,28 +342,27 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     }
   };
 
+  // The click decides the target state from what the user sees, then sets it
+  // idempotently in place (rule 11): never `d.habits = [...]` from this view's
+  // possibly stale array, which would orphan another device's edits on merge.
   const handleToggleHabitToday = (habitId: string) => {
     const todayStr = getLocalDateString();
-    const updated = habits.map(h => {
-      if (h.id === habitId) {
-        const ticks = h.ticks.includes(todayStr)
-          ? h.ticks.filter(t => t !== todayStr)
-          : [...h.ticks, todayStr].sort();
-        return {
-          ...h,
-          ticks,
-          updatedAt: new Date().toISOString(),
-        };
+    const habit = habits.find(h => h.id === habitId);
+    if (!habit) return;
+    const ticked = !habit.ticks.includes(todayStr);
+    setHabits(prev => prev.map(h => (h.id === habitId
+      ? {
+        ...h,
+        ticks: ticked ? [...h.ticks, todayStr].sort() : h.ticks.filter(t => t !== todayStr),
+        updatedAt: new Date().toISOString(),
       }
-      return h;
-    });
-    setHabits(updated);
-    saveHabits(updated)
+      : h)));
+    setHabitTick(habitId, todayStr, ticked)
       .then(() => {
         window.dispatchEvent(new CustomEvent('myokr-data-synced'));
       })
       .catch(err => {
-        console.error('Failed to save habits:', err);
+        console.error('Failed to save habit tick:', err);
       });
   };
 

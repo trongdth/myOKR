@@ -545,6 +545,29 @@ export async function assignTaskKeyResults(assignments: Record<string, string>):
   notifyDataChanged();
 }
 
+/**
+ * Append one task IN PLACE (persistence rule 11): push it onto the existing
+ * `d.tasks` list inside updateAutomergeDoc. Never a root-array overwrite, which
+ * would orphan edits that another device or a queued write made to the same
+ * list. The list is created only when absent, and an id already present is not
+ * added twice. Returns the stored task list so callers can set state from it.
+ *
+ * Deliberately does NOT dispatch myokr-data-synced: the drift nudge must queue
+ * the new id into TodayPlan first (buildTodayList drops plan ids it cannot find
+ * in `tasks`), so the caller fires the event once, after both writes.
+ */
+export async function appendTask(task: PomodoroTask): Promise<PomodoroTask[]> {
+  let updatedTasks: PomodoroTask[] = [];
+  await updateAutomergeDoc('Append task', (d) => {
+    if (!Array.isArray(d.tasks)) d.tasks = [];
+    if (!d.tasks.some(t => t && t.id === task.id)) {
+      d.tasks.push(sanitizeForAutomerge(task));
+    }
+    updatedTasks = d.tasks.map(normalizeTask).filter((t): t is PomodoroTask => t !== null);
+  });
+  return updatedTasks;
+}
+
 // ===== HISTORY =====
 export async function loadHistory(): Promise<DailyRecord[]> {
   try {

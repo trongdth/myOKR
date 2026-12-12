@@ -3,7 +3,9 @@ import { Plus, TrendingUp } from 'lucide-react';
 import '../styles/habits.css';
 import {
   loadHabits,
-  saveHabits,
+  addHabit,
+  setHabitTick,
+  setHabitStatus,
   buildHabitAnalytics,
   type Habit,
   type HabitStatus,
@@ -87,9 +89,9 @@ export default function HabitsApp({
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    const updated = [...habits, newHabit];
-    setHabits(updated);
-    await saveHabits(updated);
+    // Rule 11: append in place; never overwrite `d.habits` from this view's array.
+    setHabits(prev => [...prev, newHabit]);
+    setHabits(await addHabit(newHabit));
     window.dispatchEvent(new CustomEvent('myokr-data-synced'));
   };
 
@@ -104,38 +106,28 @@ export default function HabitsApp({
     setView(next);
   };
 
+  // The click decides the target state from what the user sees, then sets it
+  // idempotently in place (rule 11).
   const handleToggleTick = async (habitId: string, dateStr: string) => {
-    const updated = habits.map(h => {
-      if (h.id === habitId) {
-        const ticks = h.ticks.includes(dateStr)
-          ? h.ticks.filter(t => t !== dateStr)
-          : [...h.ticks, dateStr].sort();
-        return {
-          ...h,
-          ticks,
-          updatedAt: new Date().toISOString()
-        };
+    const habit = habits.find(h => h.id === habitId);
+    if (!habit) return;
+    const ticked = !habit.ticks.includes(dateStr);
+    setHabits(prev => prev.map(h => (h.id === habitId
+      ? {
+        ...h,
+        ticks: ticked ? [...h.ticks, dateStr].sort() : h.ticks.filter(t => t !== dateStr),
+        updatedAt: new Date().toISOString(),
       }
-      return h;
-    });
-    setHabits(updated);
-    await saveHabits(updated);
+      : h)));
+    setHabits(await setHabitTick(habitId, dateStr, ticked));
     window.dispatchEvent(new CustomEvent('myokr-data-synced'));
   };
 
   const handleUpdateStatus = async (habitId: string, status: HabitStatus) => {
-    const updated = habits.map(h => {
-      if (h.id === habitId) {
-        return {
-          ...h,
-          status,
-          updatedAt: new Date().toISOString()
-        };
-      }
-      return h;
-    });
-    setHabits(updated);
-    await saveHabits(updated);
+    setHabits(prev => prev.map(h => (h.id === habitId
+      ? { ...h, status, updatedAt: new Date().toISOString() }
+      : h)));
+    setHabits(await setHabitStatus(habitId, status));
     window.dispatchEvent(new CustomEvent('myokr-data-synced'));
   };
 

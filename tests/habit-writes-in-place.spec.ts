@@ -1,0 +1,121 @@
+import { test, expect, type Page } from '@playwright/test';
+import * as Automerge from '@automerge/automerge';
+
+// Regression (persistence rule 11): the Day plan Habits panel and the Habits
+// screen used to save habits with a root-array overwrite (`d.habits = [...]`).
+// On merge, that orphans any in-place edit another device made to the same
+// list. Each test edits a habit "on the phone" from the same base, makes one
+// UI write here, merges, and expects BOTH changes to survive.
+
+const NOW = new Date('2026-05-20T12:00:00.000Z'); // Wednesday
+const TODAY = '2026-05-20';
+type HabitDoc = { habits: Array<{ id: string; name: string }> };
+
+async function seed(page: Page): Promise<number[]> {
+  return page.evaluate(async (now) => {
+    const habit = await import('/src/lib/habit-storage.ts');
+    const pomo = await import('/src/lib/pomodoro-storage.ts');
+    const store = await import('/src/lib/automerge-storage.ts');
+    await habit.saveHabits([
+      { id: 'h-read', name: 'Read', status: 'in_progress', ticks: ['2026-05-18'], createdAt: now, updatedAt: now },
+    ]);
+    // An open task keeps the Day plan dashboard (and its Habits panel) on screen.
+    await pomo.saveTasks([
+      { id: 't-1', title: 'Write draft', estimatedPomodoros: 2, completedPomodoros: 0, isCompleted: false, category: 'do', bucket: 'today', createdAt: now },
+    ]);
+    window.localStorage.removeItem('myokr_today_plan');
+    return Array.from(await store.getAutomergeBinary());
+  }, NOW.toISOString());
+}
+
+function renamedOnPhone(base: number[]): number[] {
+  let remote = Automerge.load<HabitDoc>(new Uint8Array(base));
+  remote = Automerge.change(remote, d => {
+    const h = d.habits.find(x => x.id === 'h-read');
+    if (h) h.name = 'Read 20 pages';
+  });
+  return Array.from(Automerge.save(remote));
+}
+
+async function loadHabits(page: Page) {
+  return page.evaluate(async () => {
+    const habit = await import('/src/lib/habit-storage.ts');
+    return habit.loadHabits();
+  });
+}
+
+async function mergeAndLoad(page: Page, remoteBytes: number[]) {
+  await page.evaluate(async (bytes) => {
+    await (window as unknown as { __mergeExternalBinary: (b: Uint8Array) => Promise<Uint8Array> })
+      .__mergeExternalBinary(new Uint8Array(bytes));
+  }, remoteBytes);
+  return loadHabits(page);
+}
+
+async function open(page: Page, section?: string) {
+  await page.clock.setFixedTime(NOW);
+  await page.addInitScript((s) => {
+    window.localStorage.setItem('myokr_walkthrough_state', '"seen"');
+    if (s) window.localStorage.setItem('myokr_active_section', s);
+  }, section ?? '');
+  await page.goto('/');
+  await page.waitForLoadState('networkidle');
+  const base = await seed(page);
+  await page.reload();
+  await page.waitForLoadState('networkidle');
+  return base;
+}
+
+test.describe('habit writes keep edits from another device (rule 11 regression)', () => {
+  test('Day plan Habits panel: ticking today keeps a rename made on the phone', async ({ page }) => {
+    const base = await open(page);
+    const remote = renamedOnPhone(base);
+
+    await page.locator('.today-habit-item', { hasText: 'Read' }).click();
+    await expect.poll(async () => (await loadHabits(page))[0]?.ticks).toContain(TODAY);
+
+    const habits = await mergeAndLoad(page, remote);
+    expect(habits).toHaveLength(1);
+    expect(habits[0].name).toBe('Read 20 pages');
+    expect(habits[0].ticks).toEqual(['2026-05-18', TODAY]);
+  });
+
+  test('Habits screen: ticking a cell keeps a rename made on the phone', async ({ page }) => {
+    const base = await open(page, 'habits');
+    const remote = renamedOnPhone(base);
+
+    await page.locator('.habit-row', { hasText: 'Read' }).locator('.habit-cell.today').click();
+    await expect.poll(async () => (await loadHabits(page))[0]?.ticks).toContain(TODAY);
+
+    const habits = await mergeAndLoad(page, remote);
+    expect(habits[0].name).toBe('Read 20 pages');
+    expect(habits[0].ticks).toEqual(['2026-05-18', TODAY]);
+  });
+
+  test('Habits screen: changing status keeps a rename made on the phone', async ({ page }) => {
+    const base = await open(page, 'habits');
+    const remote = renamedOnPhone(base);
+
+    const row = page.locator('.habit-row', { hasText: 'Read' });
+    await row.hover();
+    await row.locator('[aria-label^="Status of"]').click();
+    await page.locator('.sel-panel .sel-row', { hasText: 'Formed' }).click();
+    await expect.poll(async () => (await loadHabits(page))[0]?.status).toBe('formed');
+
+    const habits = await mergeAndLoad(page, remote);
+    expect(habits[0]).toMatchObject({ name: 'Read 20 pages', status: 'formed' });
+  });
+
+  test('Habits screen: adding a habit keeps a rename made on the phone', async ({ page }) => {
+    const base = await open(page, 'habits');
+    const remote = renamedOnPhone(base);
+
+    await page.locator('.habits-new-btn').click();
+    await page.locator('.add-habit-input').fill('Walk');
+    await page.locator('button:has-text("Add Habit")').click();
+    await expect.poll(async () => (await loadHabits(page)).map(h => h.name)).toContain('Walk');
+
+    const habits = await mergeAndLoad(page, remote);
+    expect(habits.map(h => h.name)).toEqual(['Read 20 pages', 'Walk']);
+  });
+});
