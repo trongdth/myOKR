@@ -12,7 +12,7 @@ import SessionWidget from './components/session/SessionWidget';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { loadWalkthroughState, saveWalkthroughState, shouldShowWalkthrough, type WalkthroughState } from './lib/okr-storage';
 import { flushAutomergeQueue } from './lib/automerge-storage';
-import { resolveSettingsTabTarget, requestSettingsTab } from './lib/navigation';
+import { resolveSettingsTabTarget, requestSettingsTab, clearPendingObjectiveFocus } from './lib/navigation';
 import { Target, BarChart2, Settings as SettingsIcon, ChevronRight, ChevronDown, HelpCircle, Clock } from 'lucide-react';
 import { LogoMark } from './components/shared/LogoMark';
 
@@ -264,6 +264,7 @@ export default function App() {
     localStorage.setItem('myokr_active_section', id);
     setSidebarOpen(false);
     if (id !== 'session') setRequestedTaskId(null);
+    if (id !== 'objectives-progress') clearPendingObjectiveFocus();
     if (id === 'day-plan') setTodayKey(k => k + 1);
 
     const parentGroup = NAV_GROUPS.find(g => g.items.some(item => item.id === id));

@@ -1,9 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { RefreshCw, X, Info, GripVertical, Star, MoreVertical, ClipboardList } from 'lucide-react';
 import {
-  loadTasks,
-  loadSettings,
-  loadHistory,
   getLocalDateString,
   EISENHOWER_META,
   displayedPomoCount,
@@ -11,10 +8,9 @@ import {
   type PomodoroTask,
   type PomodoroSettings,
 } from '../../lib/pomodoro-storage';
-import {
-  loadKeyResults,
-  type KeyResult,
-} from '../../lib/okr-storage';
+import { type KeyResult } from '../../lib/okr-storage';
+import { type PaceStatus } from '../../lib/pace';
+import { loadPaceInputs } from '../../lib/pace-inputs';
 import {
   rankTasks,
   splitByCapacity,
@@ -63,6 +59,7 @@ interface PlanDayData {
   krs: KeyResult[];
   settings: PomodoroSettings;
   completedToday: number;
+  krPaceMap: ReadonlyMap<string, PaceStatus>;
 }
 
 /** Category meta with the storage-default fallback in one place. */
@@ -103,7 +100,7 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
     // "Plan day" has always meant recompute from scratch. Opening is
     // deterministic (momentum/createdAt tie-breaks, like the dashboard's
     // initial fill); only the explicit Re-rank action reshuffles ties.
-    const ranked = rankTasks(d.tasks, d.krs, d.settings, [], opts);
+    const ranked = rankTasks(d.tasks, d.krs, d.settings, [], { ...opts, krPaceMap: d.krPaceMap });
     const budget = getDailyPomodoroBudget(d.settings);
     const shareCap = getEffectiveTaskShare(budget, d.completedToday);
     const split = splitByCapacity(ranked, budget, shareCap, d.completedToday);
@@ -120,12 +117,7 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
     let cancelled = false;
     (async () => {
       try {
-        const [tasks, krs, sett, history] = await Promise.all([
-          loadTasks(),
-          loadKeyResults(),
-          loadSettings(),
-          loadHistory(),
-        ]);
+        const { tasks, keyResults: krs, settings: sett, history, paceSnapshot } = await loadPaceInputs();
         if (cancelled) return;
         // Keep all KRs (not active-cycle-only) so rolled-over tasks linked to a
         // prior cycle's KR retain their confidence and title (ADR-0012).
@@ -134,6 +126,7 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
           krs,
           settings: sett,
           completedToday: getCompletedPomodorosToday(history),
+          krPaceMap: paceSnapshot.krPaceMap,
         };
         setData(snapshot);
         applyFreshRanking(snapshot);
