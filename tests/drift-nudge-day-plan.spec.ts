@@ -171,7 +171,13 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     await strip(page).getByRole('button', { name: 'Not today' }).click();
 
     await reloadAt(page, JUN_17);
+    await expect(page.locator('.today-now-title')).toHaveText('Plan the week');
     await expect(strip(page)).toHaveCount(0); // Publish 10 posts qualifies, but not today
+
+    // Control: without the slot's record for today, Publish 10 posts does show.
+    await page.evaluate(() => window.localStorage.removeItem('myokr_day_plan_prompt'));
+    await reloadAt(page, JUN_17);
+    await expect(strip(page).locator('.drift-nudge-title')).toHaveText('Publish 10 posts');
 
     await reloadAt(page, JUN_18);
     await expect(strip(page).locator('.drift-nudge-title')).toHaveText('Write four essays');
@@ -204,7 +210,7 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     await expect(row).toBeInViewport();
     await expect(row).toBeFocused();
     await expect(strip(page)).toHaveCount(0);
-    await page.waitForTimeout(300); // give a stray write time to land before checking none did
+    await page.evaluate(() => (window as unknown as { __flushAutomergeQueue: () => Promise<void> }).__flushAutomergeQueue());
     const habits = await page.evaluate(async () => (await import('/src/lib/habit-storage.ts')).loadHabits());
     expect(habits[0].ticks).toEqual(ticks);
   });
@@ -232,6 +238,7 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     await strip(page).getByRole('button', { name: 'Add task' }).click();
 
     await expect(page.locator('.today-now-title')).toHaveText('Outline essay 1');
+    await expect(page.locator('.today-btn-start')).toBeFocused();
   });
 
   test('the starter form keeps its key result when a sync would otherwise change the strip', async ({ page }) => {
@@ -298,7 +305,9 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     await strip(page).getByRole('button', { name: 'Show habit' }).click();
 
     await expect(page.locator('.habits-container')).toBeVisible();
-    await expect(page.locator('.habit-row', { hasText: 'Meditate' })).toBeVisible();
+    const row = page.locator('.habit-row[data-habit-id="h-med"]').first();
+    await expect(row).toHaveClass(/drift-highlight/);
+    await expect(row.locator('.habit-cell.today')).toBeFocused();
   });
 
   test('when the pinned key result is acted on elsewhere, the slot stays empty for the day', async ({ page }) => {
@@ -311,6 +320,9 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     await row.click(); // unticked again: still done for today
     await expect(row.locator('.today-habit-check-box')).toHaveClass(/unchecked/);
     await expect(strip(page)).toHaveCount(0);
+    await page.evaluate(() => (window as unknown as { __flushAutomergeQueue: () => Promise<void> }).__flushAutomergeQueue());
+    expect(await page.evaluate(() => JSON.parse(window.localStorage.getItem('myokr_day_plan_prompt') ?? '{}').outcome))
+      .toBe('handled');
 
     await reloadAt(page, JUN_17);
     await expect(strip(page)).toHaveCount(0);

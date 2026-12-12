@@ -12,6 +12,7 @@ import {
 } from '../lib/habit-storage';
 import { loadKeyResults, getEffectiveCurrentValue, loadObjectives, loadCycles } from '../lib/okr-storage';
 import { updateAutomergeDoc } from '../lib/automerge-storage';
+import { consumePendingHabitFocus } from '../lib/navigation';
 import { generateId, getLocalDateString, loadTasks, loadSettings } from '../lib/pomodoro-storage';
 import ConfirmModal from './ConfirmModal';
 import LoadingState from './shared/LoadingState';
@@ -63,6 +64,24 @@ export default function HabitsApp({
     }
     init();
   }, []);
+
+  // Day plan's Show habit sent us here (an empty plan has no Habits panel):
+  // point at that habit's row and focus its today cell, ready to tick.
+  const [highlightHabitId, setHighlightHabitId] = useState<string | null>(null);
+  useEffect(() => {
+    if (isLoading) return;
+    const habitId = consumePendingHabitFocus();
+    if (!habitId) return;
+    setHighlightHabitId(habitId);
+    requestAnimationFrame(() => {
+      const row = document.querySelector<HTMLElement>(`.habit-row[data-habit-id="${CSS.escape(habitId)}"]`);
+      row?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      const target = row?.querySelector<HTMLElement>('.habit-cell.today') ?? row?.querySelector<HTMLElement>('button');
+      target?.focus({ preventScroll: true });
+    });
+    const t = setTimeout(() => setHighlightHabitId(null), 5000);
+    return () => clearTimeout(t);
+  }, [isLoading]);
 
   // Listen to background sync and reload data dynamically
   useEffect(() => {
@@ -268,6 +287,7 @@ export default function HabitsApp({
         onToggleTick={handleToggleTick}
         onUpdateStatus={handleUpdateStatus}
         onDelete={handleDeleteHabit}
+        highlightHabitId={highlightHabitId}
       />
 
       <div className="habits-bottom-grid">

@@ -267,9 +267,16 @@ function rescueFor(input: DriftNudgeInput, kr: DriftKeyResult, rolledGroups: str
   // because only then does its work count for this cycle's key result. The
   // newest earlier cycle goes first; Day plan rank breaks ties within a cycle.
   // Focus key results count a task's whole session history, so moving a task
-  // that already has focus work would carry that work over and lower the
-  // closed cycle's result: only work-free tasks move for them.
-  const movable = (t: DriftTask) => kr.completionMode === 'completed_tasks' || !hasLoggedFocus(input, t);
+  // that already has focus work would carry that work over: into this key
+  // result, and out of the closed cycle's. Either side counting focus is
+  // enough to keep a worked task where it is.
+  const countsFocus = (mode: string | undefined) => mode === 'focus_hours' || mode === 'focus_pomodoros';
+  const krById = new Map(input.keyResults.map(k => [k.id, k]));
+  const movable = (t: DriftTask) => {
+    if (!hasLoggedFocus(input, t)) return true;
+    const from = t.keyResultId ? krById.get(t.keyResultId) : undefined;
+    return !countsFocus(kr.completionMode) && !countsFocus(from?.completionMode);
+  };
   for (const group of rolledGroups) {
     const rolled = pick(t => group.includes(t.id) && movable(t));
     if (rolled) return { kind: 'move_to_cycle', taskId: rolled.id, taskTitle: rolled.title };

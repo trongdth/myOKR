@@ -60,6 +60,7 @@ import { loadPaceInputs } from '../lib/pace-inputs';
 import {
   clearPendingObjectiveFocus,
   navigateToSection,
+  requestHabitFocus,
   requestObjectiveFocus,
 } from '../lib/navigation';
 import { useSession } from './session/SessionProvider';
@@ -102,9 +103,19 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     history: sessionHistory,
     settings: sessionSettings,
     isLoading: sessionLoading,
-    activeFocusTaskId: sessionFocusTaskId,
+    activeTaskId: sessionActiveTaskId,
+    sessionType,
+    isRunning: sessionRunning,
+    timeLeft,
+    totalSeconds,
     addTask,
   } = useSession();
+  // The task being focused right now, running or paused mid-session. A Session
+  // selection whose focus never started does not count as acting on its key
+  // result (it can sit there for days).
+  const sessionFocusTaskId = sessionActiveTaskId && sessionType === 'focus' && (sessionRunning || timeLeft < totalSeconds)
+    ? sessionActiveTaskId
+    : null;
 
   const [displayed, setDisplayed] = useState<ScoredTask[]>([]);
   const [activeTaskCount, setActiveTaskCount] = useState(0);
@@ -511,6 +522,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     if (key === todayKeyRef.current) return false;
     todayKeyRef.current = key;
     setTodayKey(key);
+    setLockedNudge(null); // a starter form opened yesterday must not hold today's slot
     setSlotState(loadSlot());
     setSnoozes(loadSnoozes());
     compute().catch(err => {
@@ -705,9 +717,9 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     if (!shownNudge || !claimSlotAction(shownNudge)) return;
     closeSlotAfterRescue(shownNudge.dateISO);
     if (displayed.length === 0) {
-      // An empty plan shows no Habits panel: open the Habits screen instead.
-      announce(`Opened Habits for ${habitName}.`, null);
-      navigateToSection('habits');
+      // An empty plan shows no Habits panel: the Habits screen points at the
+      // row instead (this view unmounts, so no confirmation here).
+      requestHabitFocus(habitId);
       return;
     }
     announce(`${habitName} is highlighted in Habits.`, null);
@@ -725,7 +737,8 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     const over = overBudget(ids.includes(taskId) ? ids : [...ids, taskId]);
     queueForToday(taskId);
     closeSlotAfterRescue(shownNudge.dateISO);
-    announce(`Added "${taskTitle}" to Up next${over ? ", over today's budget" : ''}.`, 'start');
+    const where = ids.length === 0 ? 'today' : 'Up next';
+    announce(`Added "${taskTitle}" to ${where}${over ? ", over today's budget" : ''}.`, 'start');
     compute().catch(err => {
       console.error('Failed to recompute today list after a drift rescue:', err);
     });
@@ -743,7 +756,13 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
 
   const handleDriftStarterTask = (title: string) => {
     const nudge = shownNudge; // the key result the form locked when it opened
-    if (!nudge || !keyResults.some(kr => kr.id === nudge.krId) || !claimSlotAction(nudge)) return;
+    if (!nudge) return;
+    if (!keyResults.some(kr => kr.id === nudge.krId)) {
+      setLockedNudge(null);
+      announce('That key result no longer exists.', 'any');
+      return;
+    }
+    if (!claimSlotAction(nudge)) return;
     setLockedNudge(null);
     const task: PomodoroTask = {
       id: generateId(),
@@ -764,6 +783,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     // buildTodayList drops plan ids it cannot find in `tasks`: store the task
     // (session state follows), queue its id, then fire one sync event.
     setDriftBusy(true);
+    const slotBefore = slotState;
     closeSlotAfterRescue(nudge.dateISO);
     announce(`Added "${title}" to today${over ? ", over today's budget" : ''}.`, 'start');
     const finish = () => {
@@ -778,8 +798,15 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
         // saved with the next write). If it is there, finish the rescue rather
         // than invite a duplicate.
         const stored = (await loadTasks()).some(t => t.id === task.id);
-        if (stored) finish();
-        else announce(`Couldn't save "${title}".`, null);
+        if (stored) {
+          finish();
+          return;
+        }
+        // Nothing was saved: give the slot back so the nudge can be used again.
+        setSlotState(slotBefore);
+        saveSlot(slotBefore);
+        slotActedRef.current = null;
+        announce(`Couldn't save "${title}". Try again.`, null);
       })
       .finally(() => setDriftBusy(false));
   };
@@ -833,7 +860,15 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
           key={`${shownNudge.dateISO}:${shownNudge.krId}`}
           nudge={shownNudge}
           busy={driftBusy}
-          onFormOpenChange={open => setLockedNudge(open ? shownNudge : null)}
+          onFormOpenChange={open => {
+            setLockedNudge(open ? shownNudge : null);
+            if (!open && !driftNudge) {
+              // Only the lock kept the strip on screen: it unmounts now, so focus
+              // needs a stable target rather than the page body.
+              pendingFocusRef.current = 'any';
+              requestAnimationFrame(tryPendingFocus);
+            }
+          }}
           onShowHabit={handleDriftShowHabit}
           onAddToToday={handleDriftAddToToday}
           onMoveToCycle={handleDriftMoveToCycle}

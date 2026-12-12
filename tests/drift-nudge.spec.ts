@@ -270,6 +270,15 @@ test.describe('rescue', () => {
     expect(selectDriftNudge(at(fresh))?.rescue).toEqual({ kind: 'move_to_cycle', taskId: 't-may', taskTitle: 'Essay 3' });
   });
 
+  test('the old key result\'s mode counts too: worked tasks never leave a focus key result', () => {
+    // May's key result counts focus; June's clone was switched to completed tasks.
+    const mayWrite: DriftObjective = { id: 'o-write-may', cycleId: 'c-may', title: 'Write more', createdAt: '2026-05-01T00:00:00Z', order: 0 };
+    const mayFocusKr = kr({ id: 'kr-essays-may', objectiveId: 'o-write-may', createdAt: '2026-05-01T00:00:00Z', completionMode: 'focus_pomodoros', unit: 'pomodoros', targetValue: 20 });
+    const worked = task({ id: 't-may', title: 'Essay 3', keyResultId: 'kr-essays-may', completedPomodoros: 3 });
+    const s = setup('2026-06-10', { cycles: [MAY, JUNE], objectives: [WRITE, mayWrite], krs: [kr(), mayFocusKr], tasks: [worked] });
+    expect(selectDriftNudge(s)?.rescue).toEqual({ kind: 'starter_task' });
+  });
+
   test('for a completed-tasks key result an open task carries no counted work, so it can always move', () => {
     const mayWrite: DriftObjective = { id: 'o-write-may', cycleId: 'c-may', title: 'Write more', createdAt: '2026-05-01T00:00:00Z', order: 0 };
     const mayKr = kr({ id: 'kr-essays-may', objectiveId: 'o-write-may', createdAt: '2026-05-01T00:00:00Z' });
@@ -468,6 +477,22 @@ test.describe('prompt slot day record', () => {
     expect(slotStatus(s, '2026-06-11')).toEqual({ kind: 'closed' });
     expect(slotStatus(s, '2026-06-12')).toEqual({ kind: 'open' });
     expect(parseSlot(JSON.stringify(s))).toEqual(s);
+  });
+
+  test('a handled day also breaks the dismissal streak, and in the backoff a handled showing still waits a week', () => {
+    let s = EMPTY_SLOT;
+    s = recordDismissed(recordShown(s, '2026-06-10', 'drift', 'kr-a'), '2026-06-10');
+    s = recordHandled(recordShown(s, '2026-06-11', 'drift', 'kr-a'), '2026-06-11');
+    s = recordShown(s, '2026-06-12', 'drift', 'kr-a');
+    expect(s.dismissStreak).toBe(0);
+
+    let b = EMPTY_SLOT;
+    for (const day of ['2026-06-10', '2026-06-11', '2026-06-12']) {
+      b = recordDismissed(recordShown(b, day, 'drift', 'kr-a'), day);
+    }
+    b = recordHandled(recordShown(b, '2026-06-19', 'drift', 'kr-a'), '2026-06-19');
+    expect(slotStatus(b, '2026-06-25')).toEqual({ kind: 'closed' });
+    expect(slotStatus(b, '2026-06-26')).toEqual({ kind: 'open' });
   });
 
   test('a malformed slot record reads as empty', () => {
