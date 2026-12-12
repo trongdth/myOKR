@@ -60,7 +60,7 @@ flowchart TD
        - a linked task is the active `Session` task.
    - **Habit key results** qualify only when they are behind on the days that can count in the cycle month **and** have no tick yesterday or the day before.
    - **Budget:** once today's Pomodoro budget is used up, only habit nudges show.
-   - **Ranking:** lowest projected landing first (`worstOf` in `pace.ts`). In the last 7 days of the span, 0% key results are dropped and the smallest remaining gap ranks first, so a nearly done key result gets the nudge.
+   - **Ranking:** lowest projected landing first (`pickWorst` over `getProjectedLanding`, both in `pace.ts`; habit key results project against their countable-days marker). In the last 7 days of the span, 0% key results are dropped and the smallest remaining gap ranks first, so a nearly done key result gets the nudge.
 3. **Rescue actions (`src/components/today/DriftNudgeStrip.tsx`), in this order of precedence:**
    1. **Habit key result: `Show habit`.** Scrolls to and highlights the habit's row in the Day plan `Habits` panel. It writes nothing; the user ticks the habit themselves.
    2. **Open linked task in this cycle, not in today's plan: `Add to today`.** The task must not be completed, skipped today, or categorized `delete` or `delegate`. It goes at the end of `Up next`, even past the daily budget, and never replaces the `NOW` task. When the plan is empty it becomes the `NOW` task. The confirmation says when the task goes over today's budget.
@@ -114,7 +114,7 @@ flowchart TD
 ## 7. Build steps
 
 1. **Persistence fixes and helpers:** `appendTask`, `addHabit`, `setHabitTick`, `setHabitStatus`; move the `Habits` panel and Habits screen onto them; keep `habitId` on clone; fire the sync event when an upload fails after a merge. Each fix gets a regression test proven red on the old code.
-2. **Pure selector and stores (`src/lib/drift-nudge.ts`):** `selectDriftNudge`, the snooze and slot stores, and `worstOf` moved into `pace.ts`. Pure-Node unit tests pin every rule above with fixed dates.
+2. **Pure selector and stores (`src/lib/drift-nudge.ts`):** `selectDriftNudge` and the pure snooze and slot store functions; thin `localStorage` adapters live in `src/lib/drift-nudge-store.ts`. Pure-Node unit tests pin every rule above with fixed dates.
 3. **Slot and strip UI:** `DriftNudgeStrip`, `today.css`, and `SessionProvider.addTask`.
 4. **Day plan wiring:** the slot above the empty state, the four rescues, `Not today`, the midnight recompute; Playwright E2E tests with a pinned clock; regenerated darwin and linux visual baselines.
 5. **Docs:** a drift strip section in `docs/design-system.md` and `Drift nudge` in `CONTEXT.md`.
