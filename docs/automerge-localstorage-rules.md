@@ -34,6 +34,8 @@ never user data. Current keys:
 | `myokr_active_section`                                         | App.tsx                             | last visited section                                                                                           |
 | `myokr_timer_state`                                            | pomodoro-storage                    | live Pomodoro timer state (the `AppState.timerState` field is a migration leftover — live persistence is here) |
 | `myokr_today_plan`                                             | today-focus                         | today's locked plan, self-expires by date                                                                      |
+| `myokr_day_plan_prompt`                                        | drift-nudge-store                   | the Day plan prompt slot's record of today's prompt and its weekly backoff (RFC 0002)                         |
+| `myokr_drift_nudge_dismissed`                                  | drift-nudge-store                   | the per-key-result "Not today" snooze ladder, pruned only on write (RFC 0002)                                  |
 | `myokr_force_sync_overwrite`                                   | automerge-storage / dropbox-service | see "Compaction contract" below                                                                                |
 | `dropbox_client_id`, `dropbox_refresh_token`, `last_sync_time` | SyncApp / App.tsx                   | Dropbox credentials + status                                                                                   |
 | `mock_fs_*`                                                    | src/mocks/fs.ts                     | **tests only** — base64 file contents standing in for Tauri fs                                                 |
@@ -130,7 +132,10 @@ When mutating a single item (e.g. completing a pomodoro on an active task, toggl
 - A bug fix in this layer needs a regression test proven **red on the old
   code, green on the new** (stash the fix, run, restore). Existing coverage:
   `tests/data-corruption.spec.ts` (rules 4–5), `tests/automerge-queue.spec.ts`
-  (rules 1–2, 10), `tests/pomodoro-storage.spec.ts` (rule 11), `tests/migration.spec.ts`, `tests/walkthrough.spec.ts`
+  (rules 1–2, 10), `tests/pomodoro-storage.spec.ts`, `tests/habit-storage.spec.ts` and
+  `tests/habit-writes-in-place.spec.ts` (rule 11, including merges with another
+  device's edits), `tests/sync-upload-failure.spec.ts` (a failed upload after a
+  merge still reloads views), `tests/migration.spec.ts`, `tests/walkthrough.spec.ts`
   (rule 3).
 - Playwright specs run in Node, so they can `import * as Automerge from
 '@automerge/automerge'` directly to build fixture binaries and decode what

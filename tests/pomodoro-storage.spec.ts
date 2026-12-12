@@ -173,6 +173,24 @@ test.describe('appendTask (rule 11 — in place, never a root-array overwrite)',
     expect(loaded.find(t => t.id === 'task-a')?.title).toBe('Draft essay 1');
   });
 
+  test('survives a pomodoro completion queued in the same moment', async ({ page }) => {
+    const loaded = await page.evaluate(async ({ now }) => {
+      const pomo = await import('/src/lib/pomodoro-storage.ts');
+      await pomo.saveTasks([
+        { id: 'task-active', title: 'Active', estimatedPomodoros: 3, completedPomodoros: 0, isCompleted: false, createdAt: now },
+      ]);
+      // A timer completion and a rescue click can both be queued before either lands.
+      await Promise.all([
+        pomo.completePomodoroForTask('task-active', now),
+        pomo.appendTask({ id: 'task-new', title: 'Starter', estimatedPomodoros: 1, completedPomodoros: 0, isCompleted: false, createdAt: now }),
+      ]);
+      return pomo.loadTasks();
+    }, { now: FIXED });
+
+    expect(loaded.map(t => t.id).sort()).toEqual(['task-active', 'task-new']);
+    expect(loaded.find(t => t.id === 'task-active')?.completedPomodoros).toBe(1);
+  });
+
   test('returns the stored task list and never writes undefined fields (rule 7)', async ({ page }) => {
     const result = await page.evaluate(async ({ now }) => {
       const pomo = await import('/src/lib/pomodoro-storage.ts');

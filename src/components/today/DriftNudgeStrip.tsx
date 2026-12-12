@@ -25,7 +25,7 @@ function questionFor(nudge: DriftNudge): string {
     case 'add_to_today':
       return `Add "${r.taskTitle}" to today?`;
     case 'move_to_cycle':
-      return `"${r.taskTitle}" still counts for last cycle. Move it to this cycle?`;
+      return `"${r.taskTitle}" still counts for an earlier cycle. Move it to this cycle?`;
     case 'starter_task':
       return 'Add a starter task for today?';
   }

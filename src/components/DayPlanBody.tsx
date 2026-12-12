@@ -38,6 +38,7 @@ import {
   applySnooze,
   formatDayLabel,
   recordDismissed,
+  recordHandled,
   recordRescued,
   recordShown,
   selectDriftNudge,
@@ -573,6 +574,18 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     saveSlot(next);
   }, [driftNudge, slotState]);
 
+  // The pinned key result got acted on elsewhere, or stopped qualifying: the
+  // slot is done for the day, even if that later reverses (a habit unticked,
+  // another Session task picked). Nothing else takes its place.
+  useEffect(() => {
+    if (isLoading || !settings || driftNudge) return;
+    const slot = slotStatus(slotState, todayStr);
+    if (slot.kind !== 'pinned' || slot.promptId !== DRIFT_PROMPT) return;
+    const next = recordHandled(slotState, todayStr);
+    setSlotState(next);
+    saveSlot(next);
+  }, [isLoading, settings, driftNudge, slotState, todayStr]);
+
   useEffect(() => {
     if (!slotConfirm) return;
     const t = setTimeout(() => {
@@ -656,6 +669,12 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   const handleDriftShowHabit = (habitId: string, habitName: string) => {
     if (!driftNudge || !claimSlotAction(driftNudge)) return;
     closeSlotAfterRescue(driftNudge.dateISO);
+    if (displayed.length === 0) {
+      // An empty plan shows no Habits panel: open the Habits screen instead.
+      announce(`Opened Habits for ${habitName}.`, false);
+      navigateToSection('habits');
+      return;
+    }
     announce(`${habitName} is highlighted in Habits.`, false);
     setHighlightHabitId(habitId);
     requestAnimationFrame(() => {

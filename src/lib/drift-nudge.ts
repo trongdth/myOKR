@@ -8,8 +8,8 @@
  */
 import {
   addDaysStr,
-  clampPct,
   diffDays,
+  getCycleElapsedPercent,
   getPaceStatus,
   getProjectedLanding,
   pickWorst,
@@ -112,13 +112,13 @@ export interface DriftNudge {
 // ===== Rules =====
 
 /** No nudge before the Pace marker reaches this percentage. */
-export const GATE_MARKER_PCT = 25;
+const GATE_MARKER_PCT = 25;
 /** Days that must pass since the 1st of the cycle month (the span can start up to 6 days earlier). */
-export const GATE_DAYS = 7;
+const GATE_DAYS = 7;
 /** A key result younger than this is never nudged. */
-export const MIN_KR_AGE_DAYS = 7;
+const MIN_KR_AGE_DAYS = 7;
 /** An On track score from a review completed within this many days is respected. */
-export const ON_TRACK_RESPECT_DAYS = 14;
+const ON_TRACK_RESPECT_DAYS = 14;
 
 export function snoozeKey(cycleId: string, keyResultId: string): string {
   return `${cycleId}:${keyResultId}`;
@@ -149,7 +149,7 @@ function pad2(n: number): string {
 }
 
 /** 'YYYY-MM-01' of the cycle's calendar month: the day the cycle becomes active. */
-export function firstOfCycleMonth(cycle: DriftCycle): string {
+function firstOfCycleMonth(cycle: DriftCycle): string {
   return `${cycle.year}-${pad2(cycle.month + 1)}-01`;
 }
 
@@ -185,12 +185,7 @@ function summaryFor(kr: DriftKeyResult, value: number, span: CycleSpan, todayISO
  */
 function countableMarkerPct(span: CycleSpan, cycle: DriftCycle, todayISO: string): number {
   const first = firstOfCycleMonth(cycle);
-  const start = first > span.start ? first : span.start;
-  if (todayISO <= start) return 0;
-  if (todayISO >= span.end) return 100;
-  const total = diffDays(start, span.end);
-  if (total <= 0) return 100;
-  return clampPct(Math.round((diffDays(start, todayISO) / total) * 100));
+  return getCycleElapsedPercent({ ...span, start: first > span.start ? first : span.start }, todayISO);
 }
 
 /** No tick yesterday and none the day before: the habit has lapsed. */
@@ -207,11 +202,11 @@ function cycleOrder(c: DriftCycle): number {
 
 /**
  * Open tasks linked to the same-titled key result (under a same-titled
- * objective) of earlier cycles, newest cycle first. Cloning copies titles, so
- * this finds the work that rolled over (ADR-0012) but still counts for the old
- * key result.
+ * objective) of earlier cycles, one group per cycle, newest cycle first.
+ * Cloning copies titles, so this finds the work that rolled over (ADR-0012)
+ * but still counts for the old key result.
  */
-function rolledOverTaskIds(input: DriftNudgeInput, cycle: DriftCycle, kr: DriftKeyResult): string[] {
+function rolledOverTaskGroups(input: DriftNudgeInput, cycle: DriftCycle, kr: DriftKeyResult): string[][] {
   const objective = input.objectives.find(o => o.id === kr.objectiveId);
   if (!objective) return [];
   const title = objective.title.trim();
@@ -219,17 +214,16 @@ function rolledOverTaskIds(input: DriftNudgeInput, cycle: DriftCycle, kr: DriftK
   const earlier = input.cycles
     .filter(c => cycleOrder(c) < cycleOrder(cycle))
     .sort((a, b) => cycleOrder(b) - cycleOrder(a));
-  const ids: string[] = [];
+  const groups: string[][] = [];
   for (const c of earlier) {
     const objIds = new Set(input.objectives.filter(o => o.cycleId === c.id && o.title.trim() === title).map(o => o.id));
     const krIds = new Set(input.keyResults.filter(k => objIds.has(k.objectiveId) && k.title.trim() === krTitle).map(k => k.id));
-    for (const t of input.tasks) {
-      if (t.keyResultId && krIds.has(t.keyResultId) && !t.isCompleted && !NOT_FOR_TODAY.has(t.category ?? '')) {
-        ids.push(t.id);
-      }
-    }
+    const ids = input.tasks
+      .filter(t => t.keyResultId && krIds.has(t.keyResultId) && !t.isCompleted && !NOT_FOR_TODAY.has(t.category ?? ''))
+      .map(t => t.id);
+    if (ids.length > 0) groups.push(ids);
   }
-  return ids;
+  return groups;
 }
 
 /**
@@ -249,7 +243,7 @@ function actedOnToday(input: DriftNudgeInput, linkedIds: Set<string>, rolledIds:
   return !!day && day.sessions.some(s => s.type === 'focus' && s.completed && !!s.taskId && linkedIds.has(s.taskId));
 }
 
-function rescueFor(input: DriftNudgeInput, kr: DriftKeyResult, rolledIds: string[]): DriftRescue {
+function rescueFor(input: DriftNudgeInput, kr: DriftKeyResult, rolledGroups: string[][]): DriftRescue {
   const byId = new Map(input.tasks.map(t => [t.id, t]));
   const inPlan = new Set(input.plan.taskIds);
   const skipped = new Set(input.plan.skippedIds);
@@ -265,9 +259,12 @@ function rescueFor(input: DriftNudgeInput, kr: DriftKeyResult, rolledIds: string
   const own = pick(t => t.keyResultId === kr.id && !inPlan.has(t.id));
   if (own) return { kind: 'add_to_today', taskId: own.id, taskTitle: own.title };
   // A rolled-over task often sits in today's plan already: moving it still helps,
-  // because only then does its work count for this cycle's key result.
-  const rolled = pick(t => rolledIds.includes(t.id));
-  if (rolled) return { kind: 'move_to_cycle', taskId: rolled.id, taskTitle: rolled.title };
+  // because only then does its work count for this cycle's key result. The
+  // newest earlier cycle goes first; Day plan rank breaks ties within a cycle.
+  for (const group of rolledGroups) {
+    const rolled = pick(t => group.includes(t.id));
+    if (rolled) return { kind: 'move_to_cycle', taskId: rolled.id, taskTitle: rolled.title };
+  }
   return { kind: 'starter_task' };
 }
 
@@ -315,13 +312,13 @@ export function selectDriftNudge(input: DriftNudgeInput): DriftNudge | null {
       if (scoredOnTrack(input.reviews, kr.id, todayISO)) continue;
       if (isSnoozed(input.snoozes, cycle.id, kr.id, todayISO)) continue;
       const linkedIds = new Set(input.tasks.filter(t => t.keyResultId === kr.id).map(t => t.id));
-      const rolledIds = rolledOverTaskIds(input, cycle, kr);
-      if (actedOnToday(input, linkedIds, rolledIds)) continue;
-      candidates.push({ kr, summary, paceStatus, markerPct, habit, rolledIds });
+      const rolledGroups = rolledOverTaskGroups(input, cycle, kr);
+      if (actedOnToday(input, linkedIds, rolledGroups.flat())) continue;
+      candidates.push({ kr, summary, paceStatus, markerPct, habit, rolledGroups });
     }
   }
 
-  const chosen = rank(candidates, span, todayISO);
+  const chosen = pickCandidate(candidates, span, todayISO);
   if (!chosen) return null;
   const { kr, summary, habit } = chosen;
   return {
@@ -335,7 +332,7 @@ export function selectDriftNudge(input: DriftNudgeInput): DriftNudge | null {
     summary: summaryFor(kr, summary.value, span, todayISO),
     rescue: habit
       ? { kind: 'show_habit', habitId: habit.id, habitName: habit.name }
-      : rescueFor(input, kr, chosen.rolledIds),
+      : rescueFor(input, kr, chosen.rolledGroups),
   };
 }
 
@@ -346,18 +343,19 @@ interface Candidate {
   /** The marker this key result is judged against (countable days for habits). */
   markerPct: number;
   habit?: DriftHabit;
-  rolledIds: string[];
+  /** Rolled-over open tasks, one group per earlier cycle, newest first. */
+  rolledGroups: string[][];
 }
 
 /** The last 7 days of the span, closing Sunday included. */
-export const FINAL_WEEK_DAYS = 7;
+const FINAL_WEEK_DAYS = 7;
 
 /**
  * Lowest projected landing first (ties: most behind, then list order). In the
  * final week a 0% key result can no longer be rescued, so 0% drops out and the
  * smallest remaining gap goes first: the nudge then finishes something.
  */
-function rank(candidates: Candidate[], span: CycleSpan, todayISO: string): Candidate | null {
+function pickCandidate(candidates: Candidate[], span: CycleSpan, todayISO: string): Candidate | null {
   if (todayISO >= addDaysStr(span.end, -(FINAL_WEEK_DAYS - 1))) {
     let best: Candidate | null = null;
     for (const c of candidates) {
@@ -427,7 +425,13 @@ export function applySnooze(state: SnoozeState, cycleId: string, keyResultId: st
 
 // ===== Prompt slot day record (device-local `myokr_day_plan_prompt`) =====
 
-export type SlotOutcome = 'shown' | 'rescued' | 'dismissed';
+/**
+ * shown: on screen, no action yet. rescued / dismissed: the user used the strip.
+ * handled: the pinned key result got acted on elsewhere, so the slot is done
+ * for the day without counting as a rescue or a dismissal.
+ */
+export type SlotOutcome = 'shown' | 'rescued' | 'dismissed' | 'handled';
+const SLOT_OUTCOMES: readonly SlotOutcome[] = ['shown', 'rescued', 'dismissed', 'handled'];
 
 export interface SlotState {
   v: 1;
@@ -447,8 +451,8 @@ export const EMPTY_SLOT: SlotState = {
 };
 
 /** After this many dismissals in a row the slot shows at most once a week. */
-export const BACKOFF_AFTER_DISMISSALS = 3;
-export const BACKOFF_DAYS = 7;
+const BACKOFF_AFTER_DISMISSALS = 3;
+const BACKOFF_DAYS = 7;
 
 export type SlotStatus =
   | { kind: 'closed' }
@@ -457,12 +461,14 @@ export type SlotStatus =
 
 /**
  * One prompt per local day: once shown, the slot keeps that prompt (pinned);
- * any rescue or dismissal closes it until tomorrow; the weekly backoff keeps it
- * closed in between.
+ * any rescue, dismissal, or the pinned key result being handled elsewhere
+ * closes it until tomorrow; the weekly backoff keeps it closed in between.
  */
 export function slotStatus(state: SlotState, todayISO: string): SlotStatus {
   if (state.date === todayISO) {
-    if (state.outcome === 'rescued' || state.outcome === 'dismissed') return { kind: 'closed' };
+    if (state.outcome === 'rescued' || state.outcome === 'dismissed' || state.outcome === 'handled') {
+      return { kind: 'closed' };
+    }
     if (state.outcome === 'shown' && state.promptId) {
       return { kind: 'pinned', promptId: state.promptId, krId: state.krId };
     }
@@ -471,8 +477,30 @@ export function slotStatus(state: SlotState, todayISO: string): SlotStatus {
   return { kind: 'open' };
 }
 
+/**
+ * The first showing of a new day. In the weekly backoff each showing waits a
+ * week whatever happens next (only a rescue ends the backoff). Outside it, an
+ * earlier day that was shown but not dismissed breaks the dismissal streak:
+ * "in a row" counts the days the slot was shown.
+ */
 export function recordShown(state: SlotState, todayISO: string, promptId: string, krId: string | null): SlotState {
-  return { ...state, date: todayISO, promptId, krId, outcome: 'shown' };
+  if (state.weeklyUntil) {
+    return { ...state, date: todayISO, promptId, krId, outcome: 'shown', weeklyUntil: addDaysStr(todayISO, BACKOFF_DAYS) };
+  }
+  const brokeStreak = state.date !== todayISO && (state.outcome === 'shown' || state.outcome === 'handled');
+  return {
+    ...state,
+    date: todayISO,
+    promptId,
+    krId,
+    outcome: 'shown',
+    dismissStreak: brokeStreak ? 0 : state.dismissStreak,
+  };
+}
+
+/** The pinned key result was acted on elsewhere: done for today, no rescue or dismissal counted. */
+export function recordHandled(state: SlotState, todayISO: string): SlotState {
+  return { ...state, date: todayISO, outcome: 'handled' };
 }
 
 /** A rescue closes the slot for today and ends any backoff. */
@@ -498,7 +526,7 @@ export function parseSlot(raw: string | null): SlotState {
   try {
     const p = JSON.parse(raw) as Partial<Record<keyof SlotState, unknown>>;
     if (!p || p.v !== 1) return EMPTY_SLOT;
-    const outcome = p.outcome === 'shown' || p.outcome === 'rescued' || p.outcome === 'dismissed' ? p.outcome : null;
+    const outcome = SLOT_OUTCOMES.includes(p.outcome as SlotOutcome) ? (p.outcome as SlotOutcome) : null;
     const streak = typeof p.dismissStreak === 'number' && Number.isFinite(p.dismissStreak) && p.dismissStreak > 0
       ? Math.floor(p.dismissStreak)
       : 0;
@@ -521,9 +549,12 @@ export function parseSlot(raw: string | null): SlotState {
 const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-/** 'Thu, Jun 18' for a local 'YYYY-MM-DD' date (locale-independent). */
+/**
+ * 'Thu, 18 Jun' for a local 'YYYY-MM-DD' date: day before month, like the Day
+ * plan header ("Wednesday, 17 Jun"), and locale-independent.
+ */
 export function formatDayLabel(dateISO: string): string {
   const [y, m, d] = dateISO.split('-').map(Number);
   const date = new Date(y, m - 1, d);
-  return `${WEEKDAY_SHORT[date.getDay()]}, ${MONTH_SHORT[m - 1]} ${d}`;
+  return `${WEEKDAY_SHORT[date.getDay()]}, ${d} ${MONTH_SHORT[m - 1]}`;
 }

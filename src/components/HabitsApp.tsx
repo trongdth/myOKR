@@ -80,7 +80,21 @@ export default function HabitsApp({
 
   const todayStr = getLocalDateString();
 
-  const createHabit = async (name: string) => {
+  // Rule 3: the view updates first and the in-place write (rule 11: never
+  // `d.habits = [...]` from this view's array) runs without blocking it; the
+  // stored list then replaces the optimistic one.
+  const persistHabits = (write: Promise<Habit[]>) => {
+    write
+      .then(stored => {
+        setHabits(stored);
+        window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+      })
+      .catch(err => {
+        console.error('Failed to save habits:', err);
+      });
+  };
+
+  const createHabit = (name: string) => {
     const newHabit: Habit = {
       id: generateId(),
       name,
@@ -89,15 +103,14 @@ export default function HabitsApp({
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    // Rule 11: append in place; never overwrite `d.habits` from this view's array.
     setHabits(prev => [...prev, newHabit]);
-    setHabits(await addHabit(newHabit));
-    window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+    persistHabits(addHabit(newHabit));
   };
 
-  const handleAddHabit = async () => {
-    if (!newHabitName.trim()) return;
-    await createHabit(newHabitName.trim());
+  const handleAddHabit = () => {
+    const name = newHabitName.trim();
+    if (!name) return;
+    createHabit(name);
     setNewHabitName('');
     setShowAddForm(false);
   };
@@ -108,7 +121,7 @@ export default function HabitsApp({
 
   // The click decides the target state from what the user sees, then sets it
   // idempotently in place (rule 11).
-  const handleToggleTick = async (habitId: string, dateStr: string) => {
+  const handleToggleTick = (habitId: string, dateStr: string) => {
     const habit = habits.find(h => h.id === habitId);
     if (!habit) return;
     const ticked = !habit.ticks.includes(dateStr);
@@ -119,16 +132,14 @@ export default function HabitsApp({
         updatedAt: new Date().toISOString(),
       }
       : h)));
-    setHabits(await setHabitTick(habitId, dateStr, ticked));
-    window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+    persistHabits(setHabitTick(habitId, dateStr, ticked));
   };
 
-  const handleUpdateStatus = async (habitId: string, status: HabitStatus) => {
+  const handleUpdateStatus = (habitId: string, status: HabitStatus) => {
     setHabits(prev => prev.map(h => (h.id === habitId
       ? { ...h, status, updatedAt: new Date().toISOString() }
       : h)));
-    setHabits(await setHabitStatus(habitId, status));
-    window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+    persistHabits(setHabitStatus(habitId, status));
   };
 
   const handleDeleteHabit = async (habitId: string) => {

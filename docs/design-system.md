@@ -41,7 +41,7 @@ screen now draws from one cohesive cool-obsidian token system in
 |---|---|---|
 | `--color-primary` / `--color-focus` | `#22d3ee` | Single primary CTA per screen & focus-session semantics |
 | `--color-objective` | `#a855f7` | OKR Objectives |
-| `--color-streak` | `#f59e0b` | Streaks only (carve-out: Habits weak-day streak insight); R3 Objectives pace-behind uses `--color-pace-behind` (`#f5a524`) |
+| `--color-streak` | `#f59e0b` | Streaks only (carve-out: Habits weak-day streak insight); Behind pace uses `--color-pace-behind` (`#f5a524`) on the R3 Objectives tab and on Day plan (RFC 0001 cycle card, RFC 0002 drift nudge label) |
 | `--color-success` / `--okr-on-track` | `#10b981` / `#22c55e` | Emerald success/reviewed states (`#10b981`) & OKR on-track green (`#22c55e`) |
 | `--color-risk` / `--okr-at-risk` | `#f43f5e` | At-risk / warning states |
 | `--color-danger` | `#e87975` | Destructive confirmation fill (`--okr-off-track` is `#ef4444`) |

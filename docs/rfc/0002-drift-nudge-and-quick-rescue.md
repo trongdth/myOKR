@@ -42,8 +42,8 @@ flowchart TD
 1. **Shared Day plan prompt slot (built here, `DayPlanBody.tsx`):**
    - Renders above the `displayed.length === 0` empty state, so it shows even when today's plan is empty.
    - Priority: RFC 0004 cold-start prompt, then RFC 0003 weekly review prompt, then this RFC's drift nudge. RFC 0004's empty-plan starter card belongs in the slot too.
-   - **One prompt per local day.** The prompt and its key result are chosen once and kept for the day. Any rescue or dismissal empties the slot until tomorrow; it never hands over to a lower-priority prompt the same day. If the pinned key result gets acted on elsewhere, or is deleted, the slot empties for the day.
-   - **Weekly backoff:** after 3 dismissals in a row (counted over days the slot was shown), the slot shows at most once a week until the user takes a rescue action.
+   - **One prompt per local day.** The prompt and its key result are chosen once and kept for the day. Any rescue or dismissal empties the slot until tomorrow; it never hands over to a lower-priority prompt the same day. If the pinned key result gets acted on elsewhere, stops qualifying, or is deleted, the slot empties for the day, and stays empty even if that later reverses (a habit unticked).
+   - **Weekly backoff:** after 3 dismissals in a row (counted over days the slot was shown, so a shown day without a dismissal breaks the streak), the slot shows at most once a week until the user takes a rescue action. During the backoff every showing waits a week, whether it is dismissed or ignored.
 2. **Pure drift selector (`src/lib/drift-nudge.ts`, `selectDriftNudge`):** no storage imports, so it runs in pure-Node tests.
    - **Gate:** `markerPct >= 25`, the cycle is not `closed`, and at least 7 days have passed since the 1st of the cycle month. A span can start up to 6 days before the 1st (the February 2026 span starts Jan 26), while the cycle only becomes active on the 1st.
    - **Candidates:** key results in `krPaceMap` (which already excludes `targetValue <= 0`) whose `Pace status` is `behind_pace` or `at_risk`, that are at least one whole unit behind (`target × markerPct / 100 − value >= 1`), and that were created at least 7 days ago.
@@ -56,24 +56,24 @@ flowchart TD
        - a linked task is in today's plan, open or completed today;
        - a focus session ran today on a linked task;
        - its habit was ticked today;
-       - a linked task was skipped today (the strip never undoes a skip);
+       - a linked task, or a rolled-over task from an earlier cycle, was skipped today (the strip never undoes a skip);
        - a linked task is the active `Session` task.
    - **Habit key results** qualify only when they are behind on the days that can count in the cycle month **and** have no tick yesterday or the day before.
    - **Budget:** once today's Pomodoro budget is used up, only habit nudges show.
    - **Ranking:** lowest projected landing first (`pickWorst` over `getProjectedLanding`, both in `pace.ts`; habit key results project against their countable-days marker). In the last 7 days of the span, 0% key results are dropped and the smallest remaining gap ranks first, so a nearly done key result gets the nudge.
 3. **Rescue actions (`src/components/today/DriftNudgeStrip.tsx`), in this order of precedence:**
-   1. **Habit key result: `Show habit`.** Scrolls to and highlights the habit's row in the Day plan `Habits` panel. It writes nothing; the user ticks the habit themselves.
+   1. **Habit key result: `Show habit`.** Scrolls to, highlights and focuses the habit's row in the Day plan `Habits` panel. It writes nothing; the user ticks the habit themselves. An empty plan has no `Habits` panel, so there it opens the Habits screen instead.
    2. **Open linked task in this cycle, not in today's plan: `Add to today`.** The task must not be completed, skipped today, or categorized `delete` or `delegate`. It goes at the end of `Up next`, even past the daily budget, and never replaces the `NOW` task. When the plan is empty it becomes the `NOW` task. The confirmation says when the task goes over today's budget.
-   3. **Open task linked to the same-titled key result (under a same-titled objective) in an earlier cycle: `Move to this cycle`.** Earlier cycles are searched newest first. This relinks the task in place with `assignTaskKeyResults`, so its work counts for this cycle's key result from now on. Nothing else changes.
+   3. **Open task linked to the same-titled key result (under a same-titled objective) in an earlier cycle: `Move to this cycle`.** Earlier cycles are searched newest first, and Day plan rank breaks ties within a cycle; Delete and Delegate tasks and tasks skipped today are never offered. The copy says the task "still counts for an earlier cycle". This relinks the task in place with `assignTaskKeyResults`, so its work counts for this cycle's key result from now on. Nothing else changes.
    4. **Otherwise: `Add starter task`.** A single-row inline form: a required, trimmed title (placeholder `First step for <key result>`), 1 pomodoro, `category: 'do'`, `bucket: 'today'`, linked to the key result. The form pins its key result while it is open, re-checks that the key result still exists on submit, and handles Enter and Escape on the input only (ADR-0011).
    - After any rescue, a short confirmation shows, then the slot stays empty for the day.
 4. **Not today:** empties the slot for the day **and** snoozes that key result for 1 day, then 3 days, then 7 days for the third and every later snooze. The count is per cycle.
 5. **Copy & visual tone (`docs/design-system.md`):**
-   - Forward-looking copy in the key result's own units, built from the to-finish figure (`computeWhyRows`). Example: `Write four essays: 4 essays to go, 3 weeks left. Add a starter task for today?`
+   - Forward-looking copy in the key result's own units, built from the remaining units and the weeks left, counted the way `computeWhyRows` counts them. Example: `Write four essays: 4 essays to go, 3 weeks left. Add a starter task for today?`
    - `Pace status` shows as a small text label (`Behind pace` or `At risk`) in its semantic token; a 0% key result shows the label in neutral grey (ADR-0020). No colored left edge: it would collide with the `Up next` category edges.
    - Ghost buttons only. `Start focus` stays the single primary action on the screen.
    - Flat hairline surface (`--bg-card` + `--border-subtle`), sentence case, zero prose em-dashes, never `--color-streak`.
-   - A persistent polite live region in `DayPlanBody` announces confirmations. When the strip closes, focus moves to the `NOW` card's `Start focus`.
+   - A persistent polite live region in `DayPlanBody` announces confirmations. When the strip closes, focus moves to the `NOW` card's `Start focus` (after `Show habit`, to the habit's row).
 
 ### Screen sketch
 
@@ -99,7 +99,7 @@ flowchart TD
 ## 5. Safety
 
 - **Persistence Rule 11 (in-place updates):** helpers change single fields or push single items. They never replace a root list, and create one only when it is absent.
-- **Starter task ordering:** `buildTodayList` drops plan ids it cannot find in `tasks`, so the order is fixed: await `appendTask`, set `SessionProvider` tasks from its result (`SessionProvider.addTask`), insert the id into `TodayPlan` only if absent, then fire `myokr-data-synced` once.
+- **Starter task ordering:** `buildTodayList` drops plan ids it cannot find in `tasks`, so the order is fixed: await `appendTask`, add the stored task to `SessionProvider`'s tasks (`SessionProvider.addTask`, merged into state so concurrent optimistic edits survive), insert the id into `TodayPlan` only if absent, then fire `myokr-data-synced` once.
 - **Persistence Rules 3 & 7:** act on the click first (collapse the strip, guard against a double submit), persist with `.catch(console.error)`, and pass created objects through `sanitizeForAutomerge`.
 - **Stale after midnight:** the nudge carries its local date; handlers re-check it before writing, and `Day plan` recomputes at local midnight and when the window becomes visible again.
 - **Fatigue budget:** one prompt per day; the weekly backoff; the per-key-result snooze ladder; no nudges in the first 7 days of a cycle or of a key result; a skip is never undone.

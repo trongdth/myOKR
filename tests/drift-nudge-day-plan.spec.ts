@@ -128,7 +128,7 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
   test('Not today empties the slot until tomorrow and snoozes the key result 1, then 3 days', async ({ page }) => {
     await open(page, { tasks: [PLAN_WEEK] });
     await strip(page).getByRole('button', { name: 'Not today' }).click();
-    await expect(page.locator('.drift-nudge-confirm')).toContainText('Write four essays is hidden until Thu, Jun 18.');
+    await expect(page.locator('.drift-nudge-confirm')).toContainText('Write four essays is hidden until Thu, 18 Jun.');
     await expect(strip(page)).toHaveCount(0);
 
     await reloadAt(page, JUN_17);
@@ -137,7 +137,7 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     await reloadAt(page, JUN_18);
     await expect(strip(page)).toBeVisible();
     await strip(page).getByRole('button', { name: 'Not today' }).click();
-    await expect(page.locator('.drift-nudge-confirm')).toContainText('Write four essays is hidden until Sun, Jun 21.');
+    await expect(page.locator('.drift-nudge-confirm')).toContainText('Write four essays is hidden until Sun, 21 Jun.');
   });
 
   test('skipping the key result\'s only task does not bring the strip back', async ({ page }) => {
@@ -172,7 +172,7 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
   test('a task still linked to last cycle\'s key result can be moved to this cycle', async ({ page }) => {
     const rolled = openTask('t-may', 'Essay 3', { keyResultId: 'kr-essays-may', category: 'decide', bucket: 'backlog' });
     await open(page, { tasks: [PLAN_WEEK, rolled], withMay: true });
-    await expect(strip(page).locator('.drift-nudge-summary')).toContainText('"Essay 3" still counts for last cycle.');
+    await expect(strip(page).locator('.drift-nudge-summary')).toContainText('"Essay 3" still counts for an earlier cycle.');
 
     await strip(page).getByRole('button', { name: 'Move to this cycle' }).click();
 
@@ -192,5 +192,39 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     await strip(page).getByRole('button', { name: 'Add task' }).click();
 
     await expect(page.locator('.today-now-title')).toHaveText('Outline essay 1');
+  });
+
+  const MEDITATE_SEED = (tasks: Array<Record<string, unknown>>): Seed => ({
+    tasks,
+    krs: [{ ...ESSAYS, id: 'kr-med', title: 'Meditate 20 days', unit: 'ticks', targetValue: 20, completionMode: 'habit', habitId: 'h-med' }],
+    habits: [{
+      id: 'h-med', name: 'Meditate', status: 'in_progress', createdAt: AT, updatedAt: AT,
+      ticks: ['01', '02', '03', '04', '05', '06', '07', '08'].map(d => `2026-06-${d}`),
+    }],
+  });
+
+  test('with an empty plan there is no Habits panel, so Show habit opens the Habits screen', async ({ page }) => {
+    await open(page, MEDITATE_SEED([]));
+    await expect(page.getByText('No tasks in your daily plan')).toBeVisible();
+
+    await strip(page).getByRole('button', { name: 'Show habit' }).click();
+
+    await expect(page.locator('.habits-container')).toBeVisible();
+    await expect(page.locator('.habit-row', { hasText: 'Meditate' })).toBeVisible();
+  });
+
+  test('when the pinned key result is acted on elsewhere, the slot stays empty for the day', async ({ page }) => {
+    await open(page, MEDITATE_SEED([PLAN_WEEK]));
+    await expect(strip(page)).toBeVisible();
+    const row = page.locator('.today-habit-item[data-habit-id="h-med"]');
+
+    await row.click(); // ticked in the Habits panel: acted on
+    await expect(strip(page)).toHaveCount(0);
+    await row.click(); // unticked again: still done for today
+    await expect(row.locator('.today-habit-check-box')).toHaveClass(/unchecked/);
+    await expect(strip(page)).toHaveCount(0);
+
+    await reloadAt(page, JUN_17);
+    await expect(strip(page)).toHaveCount(0);
   });
 });

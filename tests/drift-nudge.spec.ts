@@ -10,6 +10,7 @@ import {
   recordShown,
   recordRescued,
   recordDismissed,
+  recordHandled,
   EMPTY_SNOOZES,
   type DriftNudgeInput,
   type DriftKeyResult,
@@ -245,6 +246,21 @@ test.describe('rescue', () => {
     const s = setup('2026-06-10', { cycles: [MAY, JUNE], objectives: [WRITE, mayWrite], krs: [kr(), mayKr], tasks: [rolled, own] });
     expect(selectDriftNudge(s)?.rescue).toEqual({ kind: 'add_to_today', taskId: 't-own', taskTitle: 'Essay 4' });
   });
+
+  test('the newest earlier cycle\'s rolled-over task is offered first, whatever the Day plan rank', () => {
+    const APR: PaceCycle = { id: 'c-apr', name: 'April 2026', month: 3, year: 2026 };
+    const aprWrite: DriftObjective = { id: 'o-write-apr', cycleId: 'c-apr', title: 'Write more', createdAt: '2026-04-01T00:00:00Z', order: 0 };
+    const mayWrite: DriftObjective = { id: 'o-write-may', cycleId: 'c-may', title: 'Write more', createdAt: '2026-05-01T00:00:00Z', order: 0 };
+    const aprKr = kr({ id: 'kr-essays-apr', objectiveId: 'o-write-apr', createdAt: '2026-04-01T00:00:00Z' });
+    const mayKr = kr({ id: 'kr-essays-may', objectiveId: 'o-write-may', createdAt: '2026-05-01T00:00:00Z' });
+    const fromApr = task({ id: 't-apr', title: 'Essay 2', keyResultId: 'kr-essays-apr' });
+    const fromMay = task({ id: 't-may', title: 'Essay 3', keyResultId: 'kr-essays-may' });
+    const s = setup('2026-06-10', {
+      cycles: [APR, MAY, JUNE], objectives: [WRITE, mayWrite, aprWrite], krs: [kr(), mayKr, aprKr], tasks: [fromApr, fromMay],
+    });
+    expect(selectDriftNudge({ ...s, rankedOpenTaskIds: ['t-apr', 't-may'] })?.rescue)
+      .toEqual({ kind: 'move_to_cycle', taskId: 't-may', taskTitle: 'Essay 3' });
+  });
 });
 
 test.describe('habit key results', () => {
@@ -316,6 +332,20 @@ test.describe('ranking and the pinned key result', () => {
     expect(selectDriftNudge(setup('2026-06-24', { krs: [posts, run, kr()], tasks }))?.krId).toBe('kr-run');
   });
 
+  test('the same final-week rule holds for December 2026 (span Nov 30 to Dec 27)', () => {
+    const dec: PaceCycle = { id: 'c-dec', name: 'December 2026', month: 11, year: 2026 };
+    const obj: DriftObjective = { ...WRITE, cycleId: 'c-dec', createdAt: '2026-12-01T00:00:00Z' };
+    const at = '2026-12-01T00:00:00Z';
+    const decDone = (krId: string, n: number) => Array.from({ length: n }, (_, i) =>
+      task({ id: `t-${krId}-${i}`, keyResultId: krId, isCompleted: true, completedAt: '2026-12-05T10:00:00Z' }));
+    const krs = [{ ...posts, createdAt: at }, { ...run, createdAt: at }, kr({ createdAt: at })];
+    const decTasks = [...decDone('kr-posts', 6), ...decDone('kr-run', 15)];
+    // Dec 20 is outside the final week: lowest landing (essays 0%) goes first.
+    expect(selectDriftNudge(setup('2026-12-20', { cycle: dec, objectives: [obj], krs, tasks: decTasks }))?.krId).toBe('kr-essays');
+    // Dec 23 (85%) is inside it: run 15/20 is closest to done.
+    expect(selectDriftNudge(setup('2026-12-23', { cycle: dec, objectives: [obj], krs, tasks: decTasks }))?.krId).toBe('kr-run');
+  });
+
   test('a pinned key result keeps the slot all day; when it stops qualifying nothing replaces it', () => {
     const openPost = task({ id: 't-post-open', title: 'Post 7', keyResultId: 'kr-posts' });
     const s = setup('2026-06-21', { krs: [posts, run, kr()], tasks: [...tasks, openPost] });
@@ -379,6 +409,34 @@ test.describe('prompt slot day record', () => {
     s = recordRescued(recordShown(s, '2026-06-26', 'drift', 'kr-essays'), '2026-06-26');
     expect(slotStatus(s, '2026-06-27')).toEqual({ kind: 'open' });
     expect(s.dismissStreak).toBe(0);
+  });
+
+  test('a day the prompt was shown but ignored breaks the dismissal streak', () => {
+    let s = EMPTY_SLOT;
+    s = recordDismissed(recordShown(s, '2026-06-10', 'drift', 'kr-a'), '2026-06-10');
+    s = recordDismissed(recordShown(s, '2026-06-11', 'drift', 'kr-a'), '2026-06-11');
+    s = recordShown(s, '2026-06-12', 'drift', 'kr-a'); // shown, no action
+    s = recordDismissed(recordShown(s, '2026-06-13', 'drift', 'kr-a'), '2026-06-13');
+    expect(s.dismissStreak).toBe(1);
+    expect(slotStatus(s, '2026-06-14')).toEqual({ kind: 'open' });
+  });
+
+  test('in the weekly backoff, a prompt that is shown and ignored still waits a week', () => {
+    let s = EMPTY_SLOT;
+    for (const day of ['2026-06-10', '2026-06-11', '2026-06-12']) {
+      s = recordDismissed(recordShown(s, day, 'drift', 'kr-a'), day);
+    }
+    s = recordShown(s, '2026-06-19', 'drift', 'kr-a'); // the weekly showing, ignored
+    expect(slotStatus(s, '2026-06-20')).toEqual({ kind: 'closed' });
+    expect(slotStatus(s, '2026-06-25')).toEqual({ kind: 'closed' });
+    expect(slotStatus(s, '2026-06-26')).toEqual({ kind: 'open' });
+  });
+
+  test('a pinned key result handled elsewhere closes the slot for the rest of the day', () => {
+    const s = recordHandled(recordShown(EMPTY_SLOT, '2026-06-11', 'drift', 'kr-a'), '2026-06-11');
+    expect(slotStatus(s, '2026-06-11')).toEqual({ kind: 'closed' });
+    expect(slotStatus(s, '2026-06-12')).toEqual({ kind: 'open' });
+    expect(parseSlot(JSON.stringify(s))).toEqual(s);
   });
 
   test('a malformed slot record reads as empty', () => {
