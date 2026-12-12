@@ -2,7 +2,7 @@
 
 ## 1. Status & goal
 
-**Status:** Approved (Desktop-only; `mobile/` is out of scope; depends on [RFC 0001](./0001-pace-aware-day-plan.md)). Settled on 2026-12-12 in a grilling session and four adversarial design reviews.
+**Status:** Built (Desktop-only; `mobile/` is out of scope; depends on [RFC 0001](./0001-pace-aware-day-plan.md)). Settled on 2026-12-12 in a grilling session and four adversarial design reviews; built on 2026-12-13 and hardened through three rounds of adversarial code review.
 
 This RFC adds a calm, once-a-day prompt on `Day plan` that names one key result falling behind its `Pace marker` and offers one click to act on it today. It also builds the shared `Day plan` prompt slot that RFC 0003 and RFC 0004 plug into.
 
