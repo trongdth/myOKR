@@ -36,6 +36,7 @@ never user data. Current keys:
 | `myokr_today_plan`                                             | today-focus                         | today's locked plan, self-expires by date                                                                      |
 | `myokr_day_plan_prompt`                                        | prompt-store                        | the Day plan prompt slot's record of today's prompt and its weekly backoff (RFC 0002)                         |
 | `myokr_drift_nudge_dismissed`                                  | prompt-store                        | the per-key-result "Not today" snooze ladder, pruned only on write (RFC 0002)                                  |
+| `myokr_review_nudge_state`                                     | prompt-store                        | the weekly review prompt's target week, shown days, "Not this week", and the hidden One change week (RFC 0003) |
 | `myokr_force_sync_overwrite`                                   | automerge-storage / dropbox-service | see "Compaction contract" below                                                                                |
 | `dropbox_client_id`, `dropbox_refresh_token`, `last_sync_time` | SyncApp / App.tsx                   | Dropbox credentials + status                                                                                   |
 | `mock_fs_*`                                                    | src/mocks/fs.ts                     | **tests only** — base64 file contents standing in for Tauri fs                                                 |

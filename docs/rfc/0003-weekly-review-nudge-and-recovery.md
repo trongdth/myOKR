@@ -2,7 +2,7 @@
 
 ## 1. Status & goal
 
-**Status:** Approved (Desktop-only; `mobile/` is out of scope; depends on [RFC 0002](./0002-drift-nudge-and-quick-rescue.md), whose `Day plan` prompt slot it shares with [RFC 0004](./0004-day-1-to-4-first-win-activation.md); amends RFC 0002 §3's weekly backoff). Settled on 2026-12-13 in a three-round grilling session.
+**Status:** Built (Desktop-only; `mobile/` is out of scope; depends on [RFC 0002](./0002-drift-nudge-and-quick-rescue.md), whose `Day plan` prompt slot it shares with [RFC 0004](./0004-day-1-to-4-first-win-activation.md); amends RFC 0002 §3's weekly backoff). Settled on 2026-12-13 in a three-round grilling session and built the same day; the design now lives in `docs/design-system.md` (Today screen) and `CONTEXT.md` (`Review nudge`).
 
 This RFC replaces the hardcoded `"Weekly review due Sunday"` footer on `Day plan` with a live `Weekly review` status and a calm prompt that only ever asks about last week, so missed weeks never pile up as debt. It also brings last week's `One change` commitment onto `Day plan`, so weekly reflection feeds back into daily focus.
 
