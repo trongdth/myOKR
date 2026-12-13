@@ -118,3 +118,84 @@ test.describe('Today layout fit (<900px, long content)', () => {
     });
   }
 });
+
+/**
+ * RFC 0004: First-Win setup, the empty plan's card and the empty Current cycle card live
+ * in the same grid as the NOW card and must not widen the pane either. 1101 is the wide
+ * tier's lower edge; 860 and 600 are the single-column tier.
+ */
+test.describe('Today layout fit (RFC 0004 surfaces)', () => {
+  const FRESH_STATE = { v: 1, setupDone: false, handledOn: null, coldStart: null, zeroSeen: null, firstMove: null };
+
+  async function open(page: import('@playwright/test').Page, width: number, scene: 'first-win' | 'empty-plan') {
+    await page.clock.setFixedTime(new Date('2026-05-24T12:00:00.000Z'));
+    await page.setViewportSize({ width, height: 800 });
+    await page.addInitScript((state) => {
+      if (window.sessionStorage.getItem('layout-open') !== null) return; // a reload of this page
+      window.sessionStorage.setItem('layout-open', '1');
+      window.localStorage.setItem('myokr_walkthrough_state', '"seen"');
+      window.localStorage.setItem('myokr_active_section', 'help'); // the mock's own data never meets Day plan
+      window.localStorage.setItem('myokr_first_win_state', JSON.stringify(state));
+    }, FRESH_STATE);
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10000 });
+    await page.evaluate(async (which) => {
+      const okr = await import('/src/lib/okr-storage.ts');
+      const pomo = await import('/src/lib/pomodoro-storage.ts');
+      const habit = await import('/src/lib/habit-storage.ts');
+      const at = '2026-05-01T00:00:00.000Z';
+      const long = 'Maximize quarterly revenue growth through enterprise sales pipeline expansion across all regions';
+      const withGoals = which === 'empty-plan';
+      await okr.saveCycles((withGoals ? [{ id: 'c-may', name: 'May 2026', month: 4, year: 2026, isActive: true, createdAt: at }] : []) as never);
+      await okr.saveObjectives((withGoals ? [{ id: 'o1', cycleId: 'c-may', title: long, order: 0, createdAt: at }] : []) as never);
+      await okr.saveKeyResults((withGoals ? [{
+        id: 'k1', objectiveId: 'o1', title: 'Close 12 new enterprise deals worth at least 50k each by the end of the quarter',
+        targetValue: 12, currentValue: 0, unit: 'deals', confidence: 'not_set', completionMode: 'completed_tasks',
+        order: 0, createdAt: at, updatedAt: at,
+      }] : []) as never);
+      await okr.saveReviews([]);
+      await habit.saveHabits([]);
+      await pomo.saveTasks([]);
+      await pomo.saveHistory([]);
+      window.localStorage.setItem('myokr_active_section', 'day-plan');
+      if (withGoals) {
+        // An existing user: nothing but the empty plan's card is on show.
+        window.localStorage.setItem('myokr_first_win_state', JSON.stringify({
+          v: 1, setupDone: true, handledOn: null, coldStart: { month: '2026-05', shownOn: [], dismissed: true }, zeroSeen: null, firstMove: null,
+        }));
+      }
+    }, scene);
+    await page.reload();
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('.today-dashboard')).toBeVisible();
+    await page.waitForTimeout(300);
+  }
+
+  for (const width of [1280, 1101, 860, 600]) {
+    test(`First-Win setup does not overflow @${width}`, async ({ page }) => {
+      await open(page, width, 'first-win');
+      await expect(page.locator('.first-win')).toBeVisible();
+      const m = await page.evaluate(() => {
+        const main = document.querySelector('.app-main') as HTMLElement;
+        const box = (document.querySelector('.first-win') as HTMLElement).getBoundingClientRect();
+        return { scrollW: main.scrollWidth, clientW: main.clientWidth, right: box.right, left: box.left, vw: window.innerWidth };
+      });
+      expect(m.scrollW).toBeLessThanOrEqual(m.clientW + 1);
+      expect(m.left).toBeGreaterThanOrEqual(0);
+      expect(m.right).toBeLessThanOrEqual(m.vw + 1);
+    });
+
+    test(`the empty plan's card does not overflow @${width}`, async ({ page }) => {
+      await open(page, width, 'empty-plan');
+      await expect(page.getByText('Nothing queued for today.')).toBeVisible();
+      const m = await page.evaluate(() => {
+        const main = document.querySelector('.app-main') as HTMLElement;
+        const body = document.querySelector('.today-body') as HTMLElement;
+        return { scrollW: main.scrollWidth, clientW: main.clientWidth, bodySW: body.scrollWidth, bodyCW: body.clientWidth };
+      });
+      expect(m.scrollW).toBeLessThanOrEqual(m.clientW + 1);
+      expect(m.bodySW).toBeLessThanOrEqual(m.bodyCW + 1);
+    });
+  }
+});
