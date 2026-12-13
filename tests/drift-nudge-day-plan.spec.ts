@@ -107,7 +107,7 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     await input.fill('Outline essay 1');
     await input.press('Enter');
 
-    await expect(page.locator('.drift-nudge-confirm')).toContainText('Added "Outline essay 1" to Up next.');
+    await expect(page.locator('.prompt-slot-confirm')).toContainText('Added "Outline essay 1" to Up next.');
     await expect(strip(page)).toHaveCount(0);
     await expect(page.locator('.today-now-title')).toHaveText('Plan the week');
     await expect(page.locator('.today-upnext-title').last()).toHaveText('Outline essay 1');
@@ -130,7 +130,7 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
 
     await strip(page).getByRole('button', { name: 'Add to today' }).click();
 
-    await expect(page.locator('.drift-nudge-confirm')).toContainText('Added "Draft essay 2" to Up next, over today\'s budget.');
+    await expect(page.locator('.prompt-slot-confirm')).toContainText('Added "Draft essay 2" to Up next, over today\'s budget.');
     await expect(page.locator('.today-upnext-title').last()).toHaveText('Draft essay 2');
     await expect(page.locator('.today-now-title')).toHaveText(now ?? '');
     await expect(page.locator('.today-btn-start')).toBeFocused();
@@ -154,7 +154,7 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
   test('Not today empties the slot until tomorrow and snoozes the key result 1, then 3 days', async ({ page }) => {
     await open(page, { tasks: [PLAN_WEEK] });
     await strip(page).getByRole('button', { name: 'Not today' }).click();
-    await expect(page.locator('.drift-nudge-confirm')).toContainText('Write four essays is hidden until Thu, 18 Jun.');
+    await expect(page.locator('.prompt-slot-confirm')).toContainText('Write four essays is hidden until Thu, 18 Jun.');
     await expect(strip(page)).toHaveCount(0);
 
     await reloadAt(page, JUN_17);
@@ -163,12 +163,12 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     await reloadAt(page, JUN_18);
     await expect(strip(page)).toBeVisible();
     await strip(page).getByRole('button', { name: 'Not today' }).click();
-    await expect(page.locator('.drift-nudge-confirm')).toContainText('Write four essays is hidden until Sun, 21 Jun.');
+    await expect(page.locator('.prompt-slot-confirm')).toContainText('Write four essays is hidden until Sun, 21 Jun.');
 
     // The third dismissal in a row pauses the whole slot for a week, and says so.
     await reloadAt(page, new Date('2026-06-21T12:00:00.000Z'));
     await strip(page).getByRole('button', { name: 'Not today' }).click();
-    await expect(page.locator('.drift-nudge-confirm')).toContainText('Nudges pause until Sun, 28 Jun.');
+    await expect(page.locator('.prompt-slot-confirm')).toContainText('Nudges pause until Sun, 28 Jun.');
   });
 
   test('the slot holds one prompt a day: after Not today a second lagging key result waits until tomorrow', async ({ page }) => {
@@ -229,7 +229,7 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
 
     await strip(page).getByRole('button', { name: 'Move to this cycle' }).click();
 
-    await expect(page.locator('.drift-nudge-confirm')).toContainText('Moved "Essay 3" to this cycle.');
+    await expect(page.locator('.prompt-slot-confirm')).toContainText('Moved "Essay 3" to this cycle.');
     await expect.poll(async () => (await storedTasks(page)).find(t => t.id === 't-may')?.keyResultId).toBe('kr-essays');
   });
 
@@ -268,7 +268,7 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     await expect(input).toHaveValue('Outline essay 1');
 
     await input.press('Enter');
-    await expect(page.locator('.drift-nudge-confirm')).toContainText('Added "Outline essay 1" to Up next.');
+    await expect(page.locator('.prompt-slot-confirm')).toContainText('Added "Outline essay 1" to Up next.');
     await expect.poll(async () => (await storedTasks(page)).find(t => t.title === 'Outline essay 1')?.keyResultId).toBe('kr-essays');
   });
 

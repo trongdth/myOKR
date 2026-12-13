@@ -114,7 +114,7 @@ test.describe('RFC 0003 weekly review prompt on Day plan', () => {
     await open(page, { reviews: ONLY_LAST_WEEK_DUE, tasks: [PLAN_WEEK] });
     await reviewStrip(page).getByRole('button', { name: 'Not this week' }).click();
 
-    await expect(page.locator('.drift-nudge-confirm')).toHaveText('No review reminder this week.');
+    await expect(page.locator('.prompt-slot-confirm')).toHaveText('No review reminder this week.');
     await expect(page.locator('.today-live-region')).toHaveText('No review reminder this week.');
     await expect(reviewStrip(page)).toHaveCount(0);
     await expect(driftStrip(page)).toHaveCount(0);
@@ -140,6 +140,25 @@ test.describe('RFC 0003 weekly review prompt on Day plan', () => {
     await reloadAt(page, WED_DEC_16);
     await expect(reviewStrip(page)).toHaveCount(0);
     await expect(driftStrip(page)).toBeVisible();
+  });
+
+  test('days the app sits hidden in the tray do not count toward the two showings', async ({ page }) => {
+    // The window is hidden while the flag is set (closing myOKR hides it to the tray).
+    await page.addInitScript(() => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => (window.localStorage.getItem('test_window_hidden') === '1' ? 'hidden' : 'visible'),
+      });
+    });
+    await open(page, { reviews: ONLY_LAST_WEEK_DUE, tasks: [PLAN_WEEK] });
+    await page.evaluate(() => window.localStorage.setItem('test_window_hidden', '1'));
+    await reloadAt(page, MON_DEC_14);
+    await reloadAt(page, TUE_DEC_15);
+    await page.evaluate(() => window.localStorage.removeItem('test_window_hidden'));
+    // Wednesday is the first day anyone sees it after Monday: still the review prompt.
+    await reloadAt(page, WED_DEC_16);
+    await expect(reviewStrip(page)).toBeVisible();
+    await expect(driftStrip(page)).toHaveCount(0);
   });
 
   test('when the week before last was missed too, it still asks for last week only', async ({ page }) => {

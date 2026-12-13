@@ -14,6 +14,9 @@ export const DRIFT_PROMPT = 'drift';
 /** RFC 0003's weekly review prompt, ahead of the drift nudge. */
 export const REVIEW_PROMPT = 'weekly-review';
 
+/** The prompts this build can show in the slot (RFC 0004 adds its cold-start prompt). */
+export type SlotPromptId = typeof DRIFT_PROMPT | typeof REVIEW_PROMPT;
+
 /**
  * shown: on screen, no action yet. rescued / dismissed: the user used the strip.
  * handled: the pinned key result got acted on elsewhere, so the slot is done
@@ -26,6 +29,7 @@ export interface SlotState {
   v: 1;
   /** Local date of the prompt the slot last showed. */
   date: string | null;
+  /** A plain string on disk: a record from a newer build may name a prompt this one lacks. */
   promptId: string | null;
   krId: string | null;
   outcome: SlotOutcome | null;
@@ -43,13 +47,13 @@ export const EMPTY_SLOT: SlotState = {
 const BACKOFF_AFTER_DISMISSALS = 3;
 const BACKOFF_DAYS = 7;
 
-export type SlotStatus =
+type SlotDay =
   | { kind: 'closed' }
   | { kind: 'open' }
   | { kind: 'pinned'; promptId: string; krId: string | null };
 
 /** Today's record alone: closed once acted on, pinned once shown, else open. */
-function slotDay(state: SlotState, todayISO: string): SlotStatus {
+function slotDay(state: SlotState, todayISO: string): SlotDay {
   if (state.date === todayISO) {
     if (state.outcome === 'rescued' || state.outcome === 'dismissed' || state.outcome === 'handled') {
       return { kind: 'closed' };
@@ -66,28 +70,33 @@ function inBackoff(state: SlotState, todayISO: string): boolean {
 }
 
 /**
- * One prompt per local day: once shown, the slot keeps that prompt (pinned);
- * any rescue, dismissal, or the pinned key result being handled elsewhere
- * closes it until tomorrow; the weekly backoff keeps it closed in between.
+ * The prompts the slot may show today, in priority order: none once today's
+ * prompt was acted on, dismissed or handled; only the pinned one once a prompt
+ * showed today (none if this build cannot show it); otherwise every prompt,
+ * except the drift nudge during its weekly backoff.
  */
-export function slotStatus(state: SlotState, todayISO: string): SlotStatus {
+export function slotCandidates(
+  state: SlotState,
+  todayISO: string,
+  priority: readonly SlotPromptId[],
+): SlotPromptId[] {
   const day = slotDay(state, todayISO);
-  if (day.kind === 'open' && inBackoff(state, todayISO)) return { kind: 'closed' };
-  return day;
+  if (day.kind === 'closed') return [];
+  if (day.kind === 'pinned') return priority.filter(id => id === day.promptId);
+  const backoff = inBackoff(state, todayISO);
+  return priority.filter(id => id !== DRIFT_PROMPT || !backoff);
 }
 
 /**
- * The prompts the slot may show today, in priority order: none once today's
- * prompt was acted on, dismissed or handled; only the pinned one once a prompt
- * showed today; otherwise every prompt, except the drift nudge during its
- * weekly backoff.
+ * The prompt the slot shows: the first candidate, in priority order, that has
+ * something to offer today. An open slot thus goes to the highest prompt that
+ * qualifies; a pinned day has one candidate.
  */
-export function slotCandidates(state: SlotState, todayISO: string, priority: readonly string[]): string[] {
-  const day = slotDay(state, todayISO);
-  if (day.kind === 'closed') return [];
-  if (day.kind === 'pinned') return [day.promptId];
-  const backoff = inBackoff(state, todayISO);
-  return priority.filter(id => id !== DRIFT_PROMPT || !backoff);
+export function pickSlotPrompt(
+  candidates: readonly SlotPromptId[],
+  offers: Partial<Record<SlotPromptId, unknown>>,
+): SlotPromptId | null {
+  return candidates.find(id => !!offers[id]) ?? null;
 }
 
 /** The prompt the slot showed earlier today and still holds, if any. */
@@ -104,7 +113,7 @@ export function pinnedPrompt(state: SlotState, todayISO: string): { promptId: st
  * counts the days the drift nudge was shown. Another prompt's day is neutral,
  * but settles that break first, since its record replaces the drift day's.
  */
-export function recordShown(state: SlotState, todayISO: string, promptId: string, krId: string | null): SlotState {
+export function recordShown(state: SlotState, todayISO: string, promptId: SlotPromptId, krId: string | null): SlotState {
   const shown = { ...state, date: todayISO, promptId, krId, outcome: 'shown' as const };
   if (state.weeklyUntil) {
     return promptId === DRIFT_PROMPT ? { ...shown, weeklyUntil: addDaysStr(todayISO, BACKOFF_DAYS) } : shown;
@@ -119,11 +128,8 @@ export function recordHandled(state: SlotState, todayISO: string): SlotState {
   return { ...state, date: todayISO, outcome: 'handled' };
 }
 
-/**
- * A rescue closes the slot for today; a drift rescue also ends any backoff.
- * `promptId` defaults to the prompt the slot holds today.
- */
-export function recordRescued(state: SlotState, todayISO: string, promptId = state.promptId ?? DRIFT_PROMPT): SlotState {
+/** A rescue (the prompt's action) closes the slot for today; a drift rescue also ends any backoff. */
+export function recordRescued(state: SlotState, todayISO: string, promptId: SlotPromptId): SlotState {
   if (promptId !== DRIFT_PROMPT) return { ...state, date: todayISO, outcome: 'rescued' };
   return { ...state, date: todayISO, outcome: 'rescued', dismissStreak: 0, weeklyUntil: null };
 }
@@ -133,7 +139,7 @@ export function recordRescued(state: SlotState, todayISO: string, promptId = sta
  * starts its weekly backoff. Other prompts keep their own caps, so their
  * dismissals leave the streak alone.
  */
-export function recordDismissed(state: SlotState, todayISO: string, promptId = state.promptId ?? DRIFT_PROMPT): SlotState {
+export function recordDismissed(state: SlotState, todayISO: string, promptId: SlotPromptId): SlotState {
   if (promptId !== DRIFT_PROMPT) return { ...state, date: todayISO, outcome: 'dismissed' };
   const dismissStreak = state.dismissStreak + 1;
   return {

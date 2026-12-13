@@ -3,13 +3,14 @@
  * Day plan weekly review prompt (RFC 0003). Pure: no storage imports, so
  * pure-Node tests can pin it with fixed dates.
  */
+import type { ReviewPromptType } from './okr-storage';
 import { addDaysStr } from './pace';
 
 /** The fields of a WeeklyReview this module reads. */
 export interface ReviewWeekLike {
   weekStartDate: string;
   completedAt?: string;
-  prompts?: Array<{ type: string; answer: string }>;
+  prompts?: Array<{ type: ReviewPromptType; answer: string }>;
 }
 
 // A draft is an autosaved, unfinished review; only finished reviews drive KR

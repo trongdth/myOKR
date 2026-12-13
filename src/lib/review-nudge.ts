@@ -6,6 +6,7 @@
  * recently): older weeks are never a target, they only change the wording.
  * No storage imports, so pure-Node tests pin every rule with fixed dates.
  */
+import { getExclusiveCycleForDate } from './cycle-windows';
 import { addDaysStr, isDateKey, toLocalDateKey } from './pace';
 import { commitmentForWeek, weekReviewState, type ReviewWeekLike } from './review-weeks';
 
@@ -25,7 +26,7 @@ export interface ReviewNudgeInput {
  */
 export type LastWeekState = 'reviewed' | 'not_eligible' | 'draft' | 'due';
 
-export interface LastWeekReview {
+export interface LastWeekStatus {
   /** Last week's Monday. */
   weekStart: string;
   /** The cycle last week belongs to (the cycle of its Sunday), if it exists. */
@@ -51,7 +52,7 @@ export interface ReviewNudgeState {
   weekStart: string | null;
   /** Local dates the prompt showed for the target week (at most 2). */
   shownOn: string[];
-  /** The variant last shown, so a change while pinned counts as handled. */
+  /** The variant last shown: a draft started or finished while pinned counts as handled. */
   shownVariant: ReviewNudgeVariant | null;
   /** `Not this week`: silent for the rest of the target week. */
   dismissed: boolean;
@@ -69,10 +70,11 @@ export function weekStartOf(dateISO: string): string {
   return addDaysStr(dateISO, -((dow + 6) % 7));
 }
 
-/** A week belongs to the cycle of its Sunday (the exclusive-week rule, cycle-windows.ts). */
+/** A week belongs to the cycle of its Sunday (the exclusive-week rule in cycle-windows.ts). */
 function cycleOfWeek(input: ReviewNudgeInput, weekStart: string): { id: string } | null {
-  const [year, month] = addDaysStr(weekStart, 6).split('-').map(Number);
-  return input.cycles.find(c => c.year === year && c.month === month - 1) ?? null;
+  const [y, m, d] = weekStart.split('-').map(Number);
+  const { month, year } = getExclusiveCycleForDate(new Date(y, m - 1, d));
+  return input.cycles.find(c => c.year === year && c.month === month) ?? null;
 }
 
 /** The week's cycle had a key result for the whole week. */
@@ -83,7 +85,7 @@ function isEligible(input: ReviewNudgeInput, weekStart: string): boolean {
   return input.keyResults.some(kr => objectiveIds.has(kr.objectiveId) && toLocalDateKey(kr.createdAt) <= weekStart);
 }
 
-export function lastWeekReview(input: ReviewNudgeInput): LastWeekReview {
+export function lastWeekStatus(input: ReviewNudgeInput): LastWeekStatus {
   const weekStart = addDaysStr(weekStartOf(input.todayISO), -7);
   const cycleId = cycleOfWeek(input, weekStart)?.id ?? null;
   const reviewState = weekReviewState(input.reviews, weekStart);
@@ -101,10 +103,19 @@ export function lastWeekReview(input: ReviewNudgeInput): LastWeekReview {
 /** An ignored prompt shows on at most this many days for one target week. */
 const MAX_SHOWN_DAYS = 2;
 
-/** The record for this target week: a new week starts fresh (the hidden One change week is kept). */
-function forWeek(state: ReviewNudgeState, weekStart: string): ReviewNudgeState {
+/**
+ * The stored record, scoped to this target week: the same record while the
+ * week holds, a fresh one once a new last week comes round (only the hidden
+ * One change week carries over).
+ */
+function stateForTargetWeek(state: ReviewNudgeState, weekStart: string): ReviewNudgeState {
   if (state.weekStart === weekStart) return state;
   return { ...EMPTY_REVIEW_NUDGE_STATE, weekStart, oneChangeHiddenWeek: state.oneChangeHiddenWeek };
+}
+
+/** Whether the variant shows a draft; backlog and due differ only in wording. */
+function isDraftVariant(variant: ReviewNudgeVariant): boolean {
+  return variant === 'draft';
 }
 
 /**
@@ -112,36 +123,37 @@ function forWeek(state: ReviewNudgeState, weekStart: string): ReviewNudgeState {
  * `pinnedToday`: the slot already showed this prompt today and holds it.
  */
 export function selectReviewNudge(
-  input: ReviewNudgeInput,
+  week: LastWeekStatus,
+  todayISO: string,
   state: ReviewNudgeState,
   pinnedToday: boolean,
 ): ReviewNudge | null {
-  const week = lastWeekReview(input);
   if (week.state !== 'due' && week.state !== 'draft') return null;
   const variant: ReviewNudgeVariant = week.state === 'draft' ? 'draft' : week.backlog ? 'backlog' : 'due';
-  const s = forWeek(state, week.weekStart);
+  const s = stateForTargetWeek(state, week.weekStart);
   if (s.dismissed) return null;
   if (pinnedToday) {
-    // A draft started or the review finished elsewhere: done for today.
-    if (s.shownVariant !== null && s.shownVariant !== variant) return null;
-  } else if (s.shownOn.length >= MAX_SHOWN_DAYS && !s.shownOn.includes(input.todayISO)) {
+    // Last week was drafted or finished elsewhere: done for today. A Late
+    // review of an older week only changes the wording (backlog to due).
+    if (s.shownVariant !== null && isDraftVariant(s.shownVariant) !== isDraftVariant(variant)) return null;
+  } else if (s.shownOn.length >= MAX_SHOWN_DAYS && !s.shownOn.includes(todayISO)) {
     return null;
   }
-  return { dateISO: input.todayISO, weekStart: week.weekStart, variant };
+  return { dateISO: todayISO, weekStart: week.weekStart, variant };
 }
 
 // ===== Stored state (device-local `myokr_review_nudge_state`) =====
 
 /** The prompt showed today: remember the day (at most two) and the variant. */
 export function recordReviewShown(state: ReviewNudgeState, nudge: ReviewNudge): ReviewNudgeState {
-  const s = forWeek(state, nudge.weekStart);
+  const s = stateForTargetWeek(state, nudge.weekStart);
   const shownOn = s.shownOn.includes(nudge.dateISO) ? s.shownOn : [...s.shownOn, nudge.dateISO].slice(-MAX_SHOWN_DAYS);
   return { ...s, shownOn, shownVariant: nudge.variant };
 }
 
 /** `Not this week`: silent until a new last week comes round. */
 export function recordReviewDismissed(state: ReviewNudgeState, nudge: ReviewNudge): ReviewNudgeState {
-  return { ...forWeek(state, nudge.weekStart), dismissed: true };
+  return { ...stateForTargetWeek(state, nudge.weekStart), dismissed: true };
 }
 
 /** Hide this week's One change line until next week. */

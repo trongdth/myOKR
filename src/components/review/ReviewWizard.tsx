@@ -7,9 +7,10 @@ import { computeWeekTaskPomos } from '../../lib/pomodoro-storage';
 import type { Habit } from '../../lib/habit-storage';
 import {
   computeWeekGlance, computeKrMoves, computeAtRiskStreaks, countWeekSessions,
-  cycleHasDerivedKrs, buildReflectPrompts, previousWeekCommitment,
+  cycleHasDerivedKrs, buildReflectPrompts,
   type ReviewInsightsInput,
 } from '../../lib/review-insights';
+import { commitmentForWeek } from '../../lib/review-weeks';
 import WeekAtAGlance from './WeekAtAGlance';
 import ScoreKeyResults from './ScoreKeyResults';
 import ReflectStep from './ReflectStep';
@@ -161,7 +162,8 @@ export default function ReviewWizard({
   const moves = useMemo(() => computeKrMoves(insightsInput), [insightsInput]);
   const unlinked = useMemo(() => countWeekSessions(insightsInput), [insightsInput]);
   const streaks = useMemo(() => computeAtRiskStreaks(reviews, weekStart), [reviews, weekStart]);
-  const commitment = useMemo(() => previousWeekCommitment(reviews, weekStart), [reviews, weekStart]);
+  // "Last week you committed to": the One change answered for this week (RFC 0003 rule).
+  const commitment = useMemo(() => commitmentForWeek(reviews, weekStart), [reviews, weekStart]);
   const showLinkBanner = useMemo(() => cycleHasDerivedKrs(insightsInput), [insightsInput]);
 
   const pomodoroStats = useMemo(() => {

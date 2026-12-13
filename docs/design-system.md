@@ -262,7 +262,7 @@ cold-start, then RFC 0003 weekly review, then the RFC 0002 drift nudge).
   starter form is inline: input + `Add task` + `Cancel`; Enter and Escape act
   on the input only (ADR-0011).
 - **After an action:** the strip is replaced for 5 seconds by a plain
-  confirmation line (`.drift-nudge-confirm`); a visually hidden polite live
+  confirmation line (`.prompt-slot-confirm`, shared by every slot prompt); a visually hidden polite live
   region in `DayPlanBody` announces it, and focus moves to `Start focus`.
   `Show habit` highlights the habit's row with the focus tint
   (`--color-focus-soft` / `--color-focus-border`), not a status color.

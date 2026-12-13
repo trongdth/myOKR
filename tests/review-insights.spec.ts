@@ -182,7 +182,7 @@ test.describe('review-insights', () => {
     expect(prompts[1].type).toBe('one_change');
   });
 
-  test('previousWeekCommitment reads only the immediately previous week (decision 7)', async ({ page }) => {
+  test('commitmentForWeek reads only the immediately previous week (decision 7)', async ({ page }) => {
     const fixture = makeFixture();
     // r1 (06-01) is the immediately-previous review; blank its answer and
     // give the OLDER r0 (05-25) one — the older answer must NOT surface
@@ -197,38 +197,38 @@ test.describe('review-insights', () => {
       return r;
     });
     const result = await page.evaluate(async ({ reviews, weekStart }) => {
-      const mod = await import('/src/lib/review-insights.ts') as any;
-      return mod.previousWeekCommitment(reviews, weekStart);
+      const mod = await import('/src/lib/review-weeks.ts') as any;
+      return mod.commitmentForWeek(reviews, weekStart);
     }, { reviews: fixture.reviews, weekStart: WEEK_START });
     expect(result).toBeNull();
   });
 
-  test('previousWeekCommitment: latest completed week’s one-change answer', async ({ page }) => {
+  test('commitmentForWeek: latest completed week’s one-change answer', async ({ page }) => {
     const fixture = makeFixture();
     const answer = await page.evaluate(async ({ reviews, weekStart }) => {
-      const mod = await import('/src/lib/review-insights.ts') as any;
-      return mod.previousWeekCommitment(reviews, weekStart);
+      const mod = await import('/src/lib/review-weeks.ts') as any;
+      return mod.commitmentForWeek(reviews, weekStart);
     }, { reviews: fixture.reviews, weekStart: WEEK_START });
     expect(answer).toBe('Block mornings');
 
     const none = makeFixture();
     none.reviews = [];
     const empty = await page.evaluate(async ({ reviews, weekStart }) => {
-      const mod = await import('/src/lib/review-insights.ts') as any;
-      return mod.previousWeekCommitment(reviews, weekStart);
+      const mod = await import('/src/lib/review-weeks.ts') as any;
+      return mod.commitmentForWeek(reviews, weekStart);
     }, { reviews: none.reviews, weekStart: WEEK_START });
     expect(empty).toBeNull();
   });
 
-  test('previousWeekCommitment: a skipped or only drafted week shows nothing, never an older commitment (RFC 0003)', async ({ page }) => {
+  test('commitmentForWeek: a skipped or only drafted week shows nothing, never an older commitment (RFC 0003)', async ({ page }) => {
     // The week right before (06-01) was not reviewed; the older 05-25 review has an answer.
     const old = { id: 'p-old', type: 'one_change', text: 'One change for next week?', answer: 'Old commitment' };
     const withOld = (reviews: any[]) => reviews.map((r: any) => (r.id === 'r0' ? { ...r, prompts: [old] } : r));
     const skipped = withOld(makeFixture().reviews.filter((r: any) => r.id !== 'r1'));
     const drafted = withOld(makeFixture().reviews.map((r: any) => (r.id === 'r1' ? { ...r, completedAt: undefined } : r)));
     const results = await page.evaluate(async ({ skipped, drafted, weekStart }) => {
-      const mod = await import('/src/lib/review-insights.ts') as any;
-      return [mod.previousWeekCommitment(skipped, weekStart), mod.previousWeekCommitment(drafted, weekStart)];
+      const mod = await import('/src/lib/review-weeks.ts') as any;
+      return [mod.commitmentForWeek(skipped, weekStart), mod.commitmentForWeek(drafted, weekStart)];
     }, { skipped, drafted, weekStart: WEEK_START });
     expect(results).toEqual([null, null]);
   });

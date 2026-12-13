@@ -1051,7 +1051,7 @@
   opacity: 0.5;
 }
 
-.drift-nudge-confirm {
+.prompt-slot-confirm {
   overflow-wrap: anywhere;
   padding: 12px 20px;
   background: var(--bg-card);
