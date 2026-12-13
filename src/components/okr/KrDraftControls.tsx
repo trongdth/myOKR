@@ -7,6 +7,7 @@ import { useClickOutside } from '../../hooks/useClickOutside';
 import StepperPopover from './StepperPopover';
 import { Select } from '../shared/Select';
 import { KR_MODE_OPTIONS } from './okrSelectOptions';
+import '../../styles/kr-draft.css';
 
 /**
  * Shared draft state for "a KR being created" — used by both the P7 creation

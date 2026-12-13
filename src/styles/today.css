@@ -1142,3 +1142,122 @@
     justify-content: flex-end;
   }
 }
+
+/* ===== RFC 0004: First-Win setup, the empty plan's card, the cold-start strip =====
+   The cold-start strip is the drift strip's surface (same classes). First-Win and
+   the empty plan's card take the NOW grid area: flat hairline surfaces, ghost
+   buttons, and Start focus (only in First-Win's second step) as the one primary
+   action. Tokens only. */
+.first-win,
+.today-nothing-queued {
+  grid-area: now;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 20px 22px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+}
+
+.first-win-title,
+.today-nothing-queued-title {
+  margin: 0;
+  font-size: var(--text-heading);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+
+.first-win-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.first-win-step {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.first-win-field {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.first-win-label {
+  flex: none;
+  width: 88px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.first-win-field .drift-nudge-input {
+  flex: 1 1 200px;
+}
+
+.first-win-track {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.first-win-error {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-risk);
+}
+
+.first-win-actions,
+.today-nothing-queued-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.first-win-primary {
+  height: 36px;
+}
+
+.today-nothing-queued .drift-nudge-form {
+  flex: 0 1 auto;
+}
+
+.today-cycle-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.today-cycle-empty-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.today-add-habit-link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (max-width: 900px) {
+  .first-win-field {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .first-win-label {
+    width: auto;
+  }
+}

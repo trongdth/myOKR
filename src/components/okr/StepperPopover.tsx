@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useHoldRepeat } from '../../hooks/useHoldRepeat';
+import '../../styles/kr-draft.css';
 
 interface Props {
   title: string;
