@@ -13,6 +13,7 @@ import {
   dismissColdStart,
   finishSetup,
   formatFirstMove,
+  habitTicksCountFrom,
   hideFirstMove,
   isAutoTracked,
   monthKeyOf,
@@ -20,6 +21,7 @@ import {
   parseFirstWinState,
   recordColdStartShown,
   rescueTaskGoesFirst,
+  showStarterForm,
   selectColdStart,
   shouldAutoOpenSetup,
   starterTargetKr,
@@ -233,9 +235,9 @@ test.describe('the rescue is the drift ladder (D7)', () => {
     expect(selectColdStart(input)?.rescue).toMatchObject({ kind: 'move_to_cycle', taskId: 't-rolled' });
   });
 
-  test('a focus session already run today on a linked task counts as acted on, though the key result still reads zero', () => {
-    // The session is on the day but the key result's own value is read from history: model "zero yet acted"
-    // with a task completed today that does not count for a focus key result.
+  test('a linked task finished today counts as acted on, though a focus key result still reads zero', () => {
+    // A focus key result counts sessions, so a task finished today leaves it at zero: model "zero yet acted".
+    // (Sessions on a linked task make the value positive, and the prompt ends by itself.)
     const tasks = [task('t-a', 'kr-focus', { isCompleted: true, completedAt: localNoon(2026, 6, 3) })];
     expect(selectColdStart(setup('2026-06-03', { tasks }))).toBeNull();
   });
@@ -582,5 +584,47 @@ test.describe('the starter task every first-step surface adds', () => {
     const b = newStarterTask({ id: 'b', title: 'B', keyResultId: 'k' });
     a.todos.push({ id: 'x', text: 'x', completed: false, createdAt: '' } as never);
     expect(b.todos).toHaveLength(0);
+  });
+});
+
+test.describe('when a habit tick first counts for the cycle', () => {
+  // Ticks count only inside the cycle's calendar month (pace.ts), and Day plan's cycle is next month in the last days of one.
+  const JANUARY = { month: 0, year: 2027 };
+
+  test('in the last days of December the first tick that counts for January is 1 January', () => {
+    expect(habitTicksCountFrom('2026-12-28', JANUARY)).toBe('2027-01-01');
+    expect(habitTicksCountFrom('2026-12-31', JANUARY)).toBe('2027-01-01');
+  });
+
+  test('from the 1st on, and for any cycle of the month being lived, today already counts', () => {
+    expect(habitTicksCountFrom('2027-01-01', JANUARY)).toBeNull();
+    expect(habitTicksCountFrom('2027-01-20', JANUARY)).toBeNull();
+    expect(habitTicksCountFrom('2026-06-03', { month: 5, year: 2026 })).toBeNull();
+  });
+
+  test('the year rolls with the month key', () => {
+    expect(habitTicksCountFrom('2026-11-30', { month: 11, year: 2026 })).toBe('2026-12-01');
+  });
+});
+
+test.describe("the empty plan's starter form (R11)", () => {
+  const base = { hasTarget: true, stepAside: false, hasText: false, focused: false };
+
+  test('it shows when a task can move a key result and no prompt offers its own rescue', () => {
+    expect(showStarterForm(base)).toBe(true);
+  });
+
+  test('it never shows without a key result a task can move', () => {
+    expect(showStarterForm({ ...base, hasTarget: false })).toBe(false);
+    expect(showStarterForm({ ...base, hasTarget: false, hasText: true, focused: true, stepAside: true })).toBe(false);
+  });
+
+  test('it steps aside while a prompt offers a task rescue', () => {
+    expect(showStarterForm({ ...base, stepAside: true })).toBe(false);
+  });
+
+  test('but not while it holds text or has focus: that would swallow what is being typed', () => {
+    expect(showStarterForm({ ...base, stepAside: true, hasText: true })).toBe(true);
+    expect(showStarterForm({ ...base, stepAside: true, focused: true })).toBe(true);
   });
 });

@@ -53,6 +53,7 @@ flowchart TD
 | Surface | Copy |
 |---|---|
 | Cold-start strip | `<key result>` with a grey `Not started` label; `No progress yet this cycle.` then `One focus session gets it moving.` / `Finishing one task gets it moving.` / `One tick of <habit> gets it moving.`, then the rescue question; `Not this cycle`, then `No start reminder this cycle.` |
+| First-Win | `Start <Month> with one measurable goal` (the month `Day plan` is on, so January in the last days of December), `Step 1 of 2: Objective & key result`, `Next: add first action`, `Skip` (`Cancel` when the user opened it), then `Step 2 of 2: One first step for <key result>`, `Start focus`, `Save for later` |
 | Empty plan | `Nothing queued for today.`, placeholder `First step for <key result>`, `Add task`, `Go to Tasks` |
 | No goals | `<Month> has no goals yet.`, `Copy <Prev>'s goals`, `Set a goal` |
 | First progress | `First progress this cycle: <key result>, 1 of 20 pomodoros.` |
@@ -61,7 +62,7 @@ flowchart TD
 
 ```text
 +--------------------------------------------------+  +------------------+
-| Start this month with one measurable goal        |  | Today       0/8  |
+| Start December with one measurable goal          |  | Today       0/8  |
 |                                                  |  | Focus streak  0d |
 | Step 1 of 2: Objective & key result              |  +------------------+
 | Objective:  [ Ship v2 retention loop          ]  |
@@ -91,6 +92,7 @@ flowchart TD
 - **Honesty:** the cold-start copy never claims a lapse, a hint names what actually moves the key result, the first-progress line is derived from the data, and a key result that falls back to zero takes its line back.
 - **No forced onboarding:** every step skips in one click; a returning user with goals or tasks never sees First-Win by itself.
 - **Failure modes:** a write that finds its cycle, objective or source gone writes nothing and the screen reloads from the doc. A disk write that fails after the change reached the live doc counts as done (the doc saves it with the next write): the goal, task or copy is shown, nothing is offered twice, and a retry says so if it still cannot save. A month that already has goals refuses a copy. A form left open past midnight re-checks its target month when saved.
+- **Days at the edge of a month:** a habit tick counts only inside its cycle's calendar month (`pace.ts`), while `Day plan`'s cycle is already next month from the Monday after the last Sunday. A habit goal made on 28 to 31 December therefore says that ticks count from 1 January instead of inviting one that would count for nothing (counting habit ticks over the cycle's span is the separate follow-up to RFC 0002's habit pace mismatch). On a closing Sunday itself `Day plan` still shows the closing cycle (D23: that Sunday belongs to it), so First-Win and Copy make goals for it and `Day plan` offers to copy them into the new month the next morning.
 - **Test harness:** the mock environment seeds `myokr_first_win_state` as done for the seeded month, so default-seed specs and baselines do not show the new surfaces.
 - **Design system:** semantic tokens only, sentence case, no em-dashes in copy, no new keyboard shortcuts (ADR-0011), ghost buttons except First-Win's `Start focus`, and still one primary action per screen.
 
@@ -123,6 +125,7 @@ flowchart TD
 - Cloning into the first empty or missing month, and deleting an empty twin cycle.
 - Moving `OKRApp`'s edits and deletes onto in-place writes.
 - Mobile's first sync, which still plain-merges a doc that has its own history.
+- Counting habit ticks over the cycle's span, and what First-Win and Copy do on a closing Sunday (they make goals for the closing cycle).
 
 ## 7. Build steps
 

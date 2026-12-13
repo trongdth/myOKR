@@ -766,8 +766,13 @@ function plainList<T>(list: unknown, normalize: (x: unknown) => T | null): T[] {
   return Array.isArray(list) ? list.map(normalize).filter((x): x is T => x !== null) : [];
 }
 
-const storedCycles = (d: AppState) => plainList(d.cycles, normalizeCycle);
-const storedObjectives = (d: AppState) => plainList(d.objectives, normalizeObjective);
+// The readers always give an id-less element an invented one, so the screens can show it. A writer
+// must not act on an id the doc does not hold (an objective filed under a cycle that is not there),
+// so these skip elements with no real id.
+const hasRealId = (x: unknown): boolean =>
+  !!x && typeof x === 'object' && typeof (x as { id?: unknown }).id === 'string' && (x as { id: string }).id.trim() !== '';
+const storedCycles = (d: AppState) => plainList(d.cycles, x => (hasRealId(x) ? normalizeCycle(x) : null));
+const storedObjectives = (d: AppState) => plainList(d.objectives, x => (hasRealId(x) ? normalizeObjective(x) : null));
 const storedKeyResults = (d: AppState) => plainList(d.keyResults, normalizeKeyResult);
 
 /** What the caller asks for: the goal of a month, an objective with its first key result. */
@@ -880,9 +885,12 @@ export async function createGoal(
       }
     }
 
+    // What the doc holds now: what it held, plus what was just pushed (no second read of every list).
     out.value = {
       cycle, cycleCreated, objective, keyResult, habit,
-      cycles: storedCycles(d), objectives: storedObjectives(d), keyResults: storedKeyResults(d),
+      cycles: cycleCreated ? [...cycles, cycle] : cycles,
+      objectives: storedObjective ? objectives : [...objectives, objective],
+      keyResults: storedKr ? keyResults : [...keyResults, keyResult],
     };
   });
   return out.value;
@@ -896,8 +904,13 @@ export async function appendKeyResult(kr: KeyResult): Promise<KeyResult[] | null
   const out: { value: KeyResult[] | null } = { value: null };
   await updateAutomergeDoc('Add key result', (d) => {
     if (!storedObjectives(d).some(o => o.id === kr.objectiveId)) return;
-    if (!storedKeyResults(d).some(k => k.id === kr.id)) listOf(d, 'keyResults').push(sanitizeForAutomerge(kr));
-    out.value = storedKeyResults(d);
+    const keyResults = storedKeyResults(d);
+    if (keyResults.some(k => k.id === kr.id)) {
+      out.value = keyResults;
+      return;
+    }
+    listOf(d, 'keyResults').push(sanitizeForAutomerge(kr));
+    out.value = [...keyResults, kr];
   });
   return out.value;
 }
@@ -913,14 +926,15 @@ export async function ensureCycleForMonth(
 ): Promise<{ cycle: OKRCycle; created: boolean; cycles: OKRCycle[] }> {
   const out: { value: { cycle: OKRCycle; created: boolean; cycles: OKRCycle[] } | null } = { value: null };
   await updateAutomergeDoc('Ensure cycle for month', (d) => {
-    const existing = pickMonthCycle(storedCycles(d), month, year, storedObjectives(d));
+    const cycles = storedCycles(d);
+    const existing = pickMonthCycle(cycles, month, year, storedObjectives(d));
     if (existing) {
-      out.value = { cycle: existing, created: false, cycles: storedCycles(d) };
+      out.value = { cycle: existing, created: false, cycles };
       return;
     }
     const cycle = newMonthCycle(month, year, opts.now ?? new Date().toISOString(), opts.id);
     listOf(d, 'cycles').push(sanitizeForAutomerge(cycle));
-    out.value = { cycle, created: true, cycles: storedCycles(d) };
+    out.value = { cycle, created: true, cycles: [...cycles, cycle] };
   });
   return out.value!;
 }
@@ -949,20 +963,25 @@ export type GoalsCopy =
  */
 function writeClonedGoals(d: AppState, built: { cycle: OKRCycle; objectives: Objective[]; keyResults: KeyResult[] }): GoalsCopy {
   const cycles = storedCycles(d);
-  const existing = pickMonthCycle(cycles, built.cycle.month, built.cycle.year, storedObjectives(d));
-  const hasGoals = existing ? storedObjectives(d).some(o => o.cycleId === existing.id) : false;
+  const objectives0 = storedObjectives(d);
+  const existing = pickMonthCycle(cycles, built.cycle.month, built.cycle.year, objectives0);
+  const hasGoals = existing ? objectives0.some(o => o.cycleId === existing.id) : false;
   if (hasGoals) return { status: 'refused', reason: 'has-goals', cycle: existing };
   if (built.objectives.length === 0) return { status: 'refused', reason: 'nothing-to-copy', cycle: existing };
 
   const cycle = existing ?? built.cycle;
+  const keyResults0 = storedKeyResults(d);
   if (!existing) listOf(d, 'cycles').push(sanitizeForAutomerge(built.cycle));
-  const objectives = listOf(d, 'objectives');
-  for (const o of built.objectives) objectives.push(sanitizeForAutomerge({ ...o, cycleId: cycle.id }));
-  const keyResults = listOf(d, 'keyResults');
-  for (const kr of built.keyResults) keyResults.push(sanitizeForAutomerge(kr));
+  const pushedObjectives = built.objectives.map(o => ({ ...o, cycleId: cycle.id }));
+  const objectivesList = listOf(d, 'objectives');
+  for (const o of pushedObjectives) objectivesList.push(sanitizeForAutomerge(o));
+  const keyResultsList = listOf(d, 'keyResults');
+  for (const kr of built.keyResults) keyResultsList.push(sanitizeForAutomerge(kr));
   return {
     status: 'copied', cycle, cycleCreated: !existing, copied: built.objectives.length,
-    cycles: storedCycles(d), objectives: storedObjectives(d), keyResults: storedKeyResults(d),
+    cycles: existing ? cycles : [...cycles, built.cycle],
+    objectives: [...objectives0, ...pushedObjectives],
+    keyResults: [...keyResults0, ...built.keyResults],
   };
 }
 

@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import { showStarterForm } from '../../lib/first-win';
 import StarterTaskForm from './StarterTaskForm';
 
 interface NothingQueuedCardProps {
@@ -25,7 +26,7 @@ interface NothingQueuedCardProps {
 export default function NothingQueuedCard({ target, value, onChange, busy, onAddTask, onGoToTasks, stepAside }: NothingQueuedCardProps) {
   const titleId = useId();
   const [focused, setFocused] = useState(false);
-  const showForm = !!target && (!stepAside || value.trim() !== '' || focused);
+  const showForm = showStarterForm({ hasTarget: !!target, stepAside, hasText: value.trim() !== '', focused });
   const goToTasks = <button type="button" className="drift-nudge-btn" onClick={onGoToTasks}>Go to Tasks</button>;
 
   return (

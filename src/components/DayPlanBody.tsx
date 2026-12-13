@@ -78,6 +78,7 @@ import {
   dismissColdStart,
   finishSetup,
   formatFirstMove,
+  habitTicksCountFrom,
   hideFirstMove,
   offersTaskRescue,
   recordColdStartShown,
@@ -116,6 +117,7 @@ import {
   navigateToSection,
   requestObjectiveFocus,
 } from '../lib/navigation';
+import { useDayRollover } from '../hooks/useDayRollover';
 import { useSession } from './session/SessionProvider';
 import NowCard from './today/NowCard';
 import UpNextCard from './today/UpNextCard';
@@ -662,28 +664,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
 
   // Re-derive the day at local midnight and when the window comes back, so a
   // strip computed yesterday never acts on today.
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const schedule = () => {
-      const now = new Date();
-      const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1);
-      timer = setTimeout(() => {
-        refreshDay();
-        schedule();
-      }, Math.max(1000, next.getTime() - now.getTime()));
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') refreshDay();
-    };
-    schedule();
-    window.addEventListener('focus', refreshDay);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      if (timer) clearTimeout(timer);
-      window.removeEventListener('focus', refreshDay);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-  }, [refreshDay]);
+  useDayRollover(refreshDay);
 
   // Select only from fresh data: today's plan state, the loaded cycles, key
   // results and reviews, and a loaded session (a Session task restored late
@@ -855,16 +836,18 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   // only appear once the plan recomputes ('start'), or for actions that add
   // nothing to the plan to the empty plan's primary action ('any'). Never the
   // short-lived confirmation line.
-  const pendingFocusRef = useRef<'start' | 'any' | null>(null);
+  const pendingFocusRef = useRef<'start' | 'any' | 'set-goal' | null>(null);
   const tryPendingFocus = useCallback(() => {
     const mode = pendingFocusRef.current;
     if (!mode) return;
+    // Cancel on a setup the user opened returns to the box that opened it.
+    const opener = mode === 'set-goal' ? document.querySelector<HTMLElement>('[data-action="set-goal"]') : null;
     const start = document.querySelector<HTMLElement>('.today-btn-start');
     // The first control in the NOW area when there is no Start focus (First-Win, the empty plan's card).
-    const fallback = mode === 'any'
+    const fallback = mode !== 'start'
       ? document.querySelector<HTMLElement>('.first-win input, .today-nothing-queued input, .today-nothing-queued button')
       : null;
-    const target = start ?? fallback;
+    const target = opener ?? start ?? fallback;
     if (target) {
       target.focus();
       pendingFocusRef.current = null;
@@ -874,7 +857,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     tryPendingFocus();
   }, [displayed, setupOpen, tryPendingFocus]);
 
-  const announce = (message: string, focus: 'start' | 'any' | null) => {
+  const announce = (message: string, focus: 'start' | 'any' | 'set-goal' | null) => {
     setSlotConfirm(message);
     setAnnouncement(message);
     pendingFocusRef.current = focus;
@@ -1008,22 +991,34 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     const front = rescueTaskGoesFirst(r.promptId);
     const slotBefore = slotState;
     closeSlotAfterRescue(r.nudge.dateISO, r.promptId);
-    // The cold-start prompt promises a session that moves the key result: the task is NOW.
-    if (front) queueForToday(taskId, { front: true });
     announce(`Moved "${taskTitle}" to this cycle.`, front ? 'start' : 'any');
-    // In place (rule 11); on success assignTaskKeyResults fires myokr-data-synced itself.
-    assignTaskKeyResults({ [taskId]: krId }).catch(async err => {
-      console.error('Failed to move the task to this cycle:', err);
-      const moved = (await loadTasks()).find(t => t.id === taskId)?.keyResultId === krId;
-      if (!moved) {
-        giveSlotBack(slotBefore, `Couldn't move "${taskTitle}". Try again.`);
-        return;
+    // The cold-start prompt promises a session that moves the key result: once the task counts for
+    // it, the task is NOW. Placed after the move, so a move that failed leaves the plan alone.
+    const placeFirst = () => {
+      if (!front) return;
+      queueForToday(taskId, { front: true });
+      compute().catch(err => {
+        console.error('Failed to recompute today list after a rescue:', err);
+      });
+    };
+    void (async () => {
+      try {
+        // In place (rule 11); on success assignTaskKeyResults fires myokr-data-synced itself.
+        await assignTaskKeyResults({ [taskId]: krId });
+      } catch (err) {
+        console.error('Failed to move the task to this cycle:', err);
+        const moved = (await loadTasks()).find(t => t.id === taskId)?.keyResultId === krId;
+        if (!moved) {
+          giveSlotBack(slotBefore, `Couldn't move "${taskTitle}". Try again.`);
+          return;
+        }
+        // In the live doc but not on disk: refresh the views (the helper's own
+        // event never fired) and retry the save.
+        window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+        retrySave('the moved task', `Moved "${taskTitle}", but it is not saved to disk yet.`);
       }
-      // In the live doc but not on disk: refresh the views (the helper's own
-      // event never fired) and retry the save.
-      window.dispatchEvent(new CustomEvent('myokr-data-synced'));
-      retrySave('the moved task', `Moved "${taskTitle}", but it is not saved to disk yet.`);
-    });
+      placeFirst();
+    })();
   };
 
   const handleRescueStarterTask = (title: string) => {
@@ -1139,9 +1134,13 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     }
   }, [slotReady, objectives.length, tasks.length, firstWin]);
 
-  // An untouched setup that opened by itself closes when goals arrive by sync.
+  // An untouched setup that opened by itself closes when goals arrive by sync, and says so: its
+  // focused field is gone, so focus goes to the first control that is left in the NOW area.
   useEffect(() => {
-    if (setupOpen && setupOrigin === 'auto' && !setupTouchedRef.current && objectives.length > 0) setSetupOpen(false);
+    if (setupOpen && setupOrigin === 'auto' && !setupTouchedRef.current && objectives.length > 0) {
+      setSetupOpen(false);
+      announce('Your goals arrived from sync. Setup closed.', 'any');
+    }
   }, [setupOpen, setupOrigin, objectives.length]);
 
   /** The goal as the doc holds it, for when a write failed but may still have reached the live doc. */
@@ -1192,14 +1191,24 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   };
 
   /** The setup ended: skipped, a goal with no second step, or the first task saved. */
-  const handleSetupClose = (how: FirstWinClose, goal: FirstWinGoalDone | null) => {
+  const handleSetupClose = (how: FirstWinClose, goal: FirstWinGoalDone | null, opts: { saving?: boolean } = {}) => {
+    const origin = setupOrigin;
     setSetupOpen(false);
     setupTouchedRef.current = false;
     persistFirstWin(st => finishSetup(st, getLocalDateString()));
     if (how === 'goal' && goal?.habitId) {
       // A habit goal has no second step: its row in Habits is where the first tick happens.
       const habitId = goal.habitId;
-      announce('Goal saved. Tick your habit in Habits when it is done today.', null);
+      const today = getLocalDateString();
+      const cycleMonth = todayCycleMonth(today);
+      // A tick counts only inside the cycle's calendar month, and in the last days of a month the
+      // cycle is already next month's: say when the first tick counts rather than invite one that will not.
+      announce(
+        habitTicksCountFrom(today, cycleMonth)
+          ? `Goal saved. Ticks for this habit count from 1 ${getMonthLabel(cycleMonth.month)}.`
+          : 'Goal saved. Tick your habit in Habits when it is done today.',
+        null,
+      );
       setHighlightHabitId(habitId);
       requestAnimationFrame(() => {
         const row = document.querySelector<HTMLElement>(`.today-habit-item[data-habit-id="${CSS.escape(habitId)}"]`);
@@ -1209,7 +1218,16 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     } else if (how === 'goal') {
       announce('Goal saved.', 'any');
     } else if (how === 'skip') {
-      announce(goal ? 'Goal saved. No first step added.' : 'Setup skipped.', 'any');
+      if (opts.saving) {
+        // Leaving never waits on a save: it still lands, so do not say it did not happen.
+        announce(goal ? 'Goal saved. Your first step is still being saved.' : 'Setup closed. Your goal is still being saved.', 'any');
+      } else if (goal) {
+        announce('Goal saved. No first step added.', 'any');
+      } else if (origin === 'manual') {
+        announce('Setup cancelled.', 'set-goal'); // back to the Set a goal that opened it
+      } else {
+        announce('Setup skipped.', 'any');
+      }
     }
   };
 
@@ -1330,7 +1348,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   const cycleLabel = activeCycle ? cycleDisplayName(activeCycle) : `${todayMonthName} cycle`;
 
   return (
-    <div className="today-dashboard">
+    <div className="today-dashboard" data-slot-ready={slotReady}>
       {/* Persistent polite live region: announcements survive the strip unmounting. */}
       <div className="today-live-region" role="status" aria-live="polite">{announcement}</div>
 
@@ -1393,6 +1411,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
       <section className="today-body">
             {setupOpen ? (
               <FirstWinSetup
+                monthName={todayMonthName}
                 dismissLabel={setupOrigin === 'auto' ? 'Skip' : 'Cancel'}
                 sessionActive={sessionBusy}
                 onCreateGoal={handleSetupCreateGoal}

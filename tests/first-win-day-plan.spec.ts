@@ -5,6 +5,7 @@ import { test, expect, type Page } from '@playwright/test';
 // today's week, and the empty plan's card. June 2026 opens Monday Jun 1.
 
 const JUN_3 = new Date('2026-06-03T12:00:00.000Z'); // Wednesday
+const DEC_29 = new Date('2026-12-29T12:00:00.000Z'); // Tuesday: December's span closed on Sunday the 27th
 const AT = '2026-06-01T10:00:00.000Z';
 const FRESH_STATE = { v: 1, setupDone: false, handledOn: null, coldStart: null, zeroSeen: null, firstMove: null };
 
@@ -68,6 +69,8 @@ async function open(page: Page, seed: Seed = {}, opts: { when?: Date; firstWin?:
   await page.reload();
   await page.waitForLoadState('networkidle');
   await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10000 });
+  // The day's data is in, so a prompt or setup that is going to show has: assertions that something is NOT there mean something.
+  await expect(page.locator('.today-dashboard')).toHaveAttribute('data-slot-ready', 'true');
 }
 
 async function docNow(page: Page): Promise<Loose> {
@@ -107,7 +110,7 @@ test.describe('First-Win setup for a brand-new user', () => {
   test('opens by itself and the panels stay: Today, Habits and the Current cycle card', async ({ page }) => {
     await open(page);
     await expect(setup(page)).toBeVisible();
-    await expect(setup(page).getByRole('heading', { name: 'Start this month with one measurable goal' })).toBeVisible();
+    await expect(setup(page).getByRole('heading', { name: 'Start June with one measurable goal' })).toBeVisible();
     await expect(setup(page).getByText('Step 1 of 2: Objective & key result')).toBeVisible();
     await expect(page.locator('.area-plan')).toBeVisible();
     await expect(page.locator('.area-habits')).toBeVisible();
@@ -224,6 +227,167 @@ test.describe('First-Win setup for a brand-new user', () => {
     expect(doc.tasks).toHaveLength(0);
   });
 
+  test('the heading names the month Day plan is on: January in the last days of December', async ({ page }) => {
+    await open(page, {}, { when: DEC_29 });
+    await expect(setup(page).getByRole('heading', { name: 'Start January with one measurable goal' })).toBeVisible();
+    await fillGoal(page);
+    await next(page).click();
+    expect((await docNow(page)).cycles[0]).toMatchObject({ month: 0, year: 2027 });
+  });
+
+  test('a primary action that cannot run yet does not look ready', async ({ page }) => {
+    await open(page);
+    await expect(next(page)).toBeDisabled();
+    await expect(next(page)).toHaveCSS('cursor', 'not-allowed');
+    const background = () => next(page).evaluate(el => getComputedStyle(el).backgroundColor);
+    const disabled = await background();
+    await fillGoal(page);
+    await expect(next(page)).toBeEnabled();
+    await expect(next(page)).toHaveCSS('cursor', 'pointer');
+    expect(await background()).not.toBe(disabled); // the same cyan as an enabled button would be a lie
+  });
+
+  test('Escape leaves the setup like Skip, and says so', async ({ page }) => {
+    await open(page);
+    await objectiveInput(page).press('Escape');
+    await expect(setup(page)).toHaveCount(0);
+    await expect(page.locator('.today-live-region')).toContainText('Setup skipped.');
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('myokr_first_win_state') ?? '{}').setupDone)).toBe(true);
+  });
+
+  test('Cancel and Escape on a setup the user opened give focus back to Set a goal', async ({ page }) => {
+    await open(page, { cycles: [JUNE], tasks: [openTask('t-now', { title: 'Write the plan' })] });
+    const opener = page.locator('.area-cycle').getByRole('button', { name: 'Set a goal' });
+    await opener.click();
+    await setup(page).getByRole('button', { name: 'Cancel' }).click();
+    await expect(setup(page)).toHaveCount(0);
+    await expect(opener).toBeFocused();
+    await expect(page.locator('.today-live-region')).toContainText('Setup cancelled.');
+
+    await opener.click();
+    await objectiveInput(page).press('Escape');
+    await expect(setup(page)).toHaveCount(0);
+    await expect(opener).toBeFocused();
+  });
+
+  test('Skip puts focus on the first control that is left, not the page body', async ({ page }) => {
+    await open(page);
+    await setup(page).getByRole('button', { name: 'Skip' }).click();
+    await expect(setup(page)).toHaveCount(0);
+    // No goals, so the NOW area is the empty plan's card: its Go to Tasks is the first control.
+    await expect(page.locator('.today-nothing-queued').getByRole('button', { name: 'Go to Tasks' })).toBeFocused();
+  });
+
+  const syncGoalsIn = (page: Page) => page.evaluate(async () => {
+    await (window as any).__updateAutomergeDoc('goals arrive by sync', (d: any) => {
+      d.cycles.push({ id: 'c-sync', name: 'June 2026', month: 5, year: 2026, isActive: true, createdAt: '2026-06-01T00:00:00.000Z' });
+      d.objectives.push({ id: 'o-sync', cycleId: 'c-sync', title: 'Synced goal', order: 0, createdAt: '2026-06-01T00:00:00.000Z' });
+    });
+    window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+  });
+
+  test('an untouched setup closes, and says so, when goals arrive by sync (a second device)', async ({ page }) => {
+    await open(page);
+    await expect(setup(page)).toBeVisible();
+    await syncGoalsIn(page);
+
+    await expect(setup(page)).toHaveCount(0);
+    await expect(page.locator('.today-live-region')).toContainText('Your goals arrived from sync. Setup closed.');
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false); // focus did not fall to the page
+    await expect(page.locator('.area-cycle .today-okr-item')).toHaveCount(1);
+  });
+
+  test('a setup the user has started typing in stays open when goals arrive by sync', async ({ page }) => {
+    await open(page);
+    await objectiveInput(page).fill('Half typed');
+    await syncGoalsIn(page);
+    await expect(page.locator('.area-cycle .today-okr-item')).toHaveCount(1); // the sync landed
+    await expect(setup(page)).toBeVisible();
+    await expect(objectiveInput(page)).toHaveValue('Half typed');
+  });
+
+  test('a habit goal made in the last days of a month says when its first tick counts', async ({ page }) => {
+    await open(page, {}, { when: DEC_29 });
+    await fillGoal(page, 'Be calmer', 'Meditate 10 days');
+    await pickMode(page, 'Habit Ticks');
+    await page.getByRole('button', { name: 'Create goal' }).click();
+    await expect(page.locator('.today-live-region')).toContainText('Goal saved. Ticks for this habit count from 1 January.');
+  });
+
+  test('the target stepper works from the keyboard: it takes focus, Escape closes only it, focus comes back', async ({ page }) => {
+    await open(page);
+    await fillGoal(page);
+    const badge = setup(page).getByRole('button', { name: /^Adjust target value/ });
+    await badge.focus();
+    await badge.press('Enter');
+
+    await expect(badge).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByRole('dialog', { name: 'Adjust Target' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Decrease' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.kr-value-popover')).toHaveCount(0);
+    await expect(setup(page)).toBeVisible(); // Escape closed the popover, not the setup
+    await expect(badge).toBeFocused();
+    await expect(badge).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  test('Confirm gives focus back to the box and its name carries the new value', async ({ page }) => {
+    await open(page);
+    await setup(page).getByRole('button', { name: /^Adjust target value/ }).click();
+    await page.getByRole('button', { name: 'Increase' }).click();
+    await page.locator('.kr-popover-confirm').click();
+    const badge = setup(page).getByRole('button', { name: /^Adjust target value/ });
+    await expect(badge).toBeFocused();
+    await expect(badge).toHaveAccessibleName('Adjust target value, 21');
+  });
+
+  test('the key result controls are styled on this first screen, before Objectives ever loads', async ({ page }) => {
+    await open(page);
+    const badge = setup(page).getByRole('button', { name: /^Adjust target value/ });
+    await expect(badge).toHaveCSS('border-top-left-radius', '7px');
+    await expect(badge).toHaveCSS('height', '28px');
+    await badge.click();
+    await expect(page.locator('.kr-value-popover')).toHaveCSS('position', 'absolute');
+  });
+
+  const refuseNext = (page: Page, count = 1) => page.evaluate((n) => (window as any).__getQueueInfoForTesting().refuseNextUpdates(n), count);
+
+  test('a goal that could not be saved says so, and the retry writes it once', async ({ page }) => {
+    await open(page);
+    await fillGoal(page);
+    await refuseNext(page);
+    await next(page).click();
+
+    await expect(setup(page).getByRole('alert')).toHaveText("Couldn't save the goal. Try again.");
+    await expect(next(page)).toBeEnabled();
+    expect((await docNow(page)).objectives ?? []).toHaveLength(0);
+
+    await next(page).click(); // same ids: a retry finds nothing of its own to skip
+    await expect(setup(page).locator('.first-win-step')).toContainText('Step 2 of 2');
+    const doc = await docNow(page);
+    expect(doc.cycles).toHaveLength(1);
+    expect(doc.objectives).toHaveLength(1);
+    expect(doc.keyResults).toHaveLength(1);
+  });
+
+  test('a first task that could not be saved says so, keeps what was typed, and the retry saves it', async ({ page }) => {
+    await open(page);
+    await fillGoal(page);
+    await next(page).click();
+    const input = page.getByPlaceholder('First step for Finish 20 focus pomodoros');
+    await input.fill('Outline it');
+    await refuseNext(page);
+    await setup(page).getByRole('button', { name: 'Save for later' }).click();
+
+    await expect(setup(page).getByRole('alert')).toHaveText("Couldn't save the task. Try again.");
+    await expect(input).toHaveValue('Outline it');
+    expect((await docNow(page)).tasks ?? []).toHaveLength(0);
+
+    await setup(page).getByRole('button', { name: 'Save for later' }).click();
+    await expect(setup(page)).toHaveCount(0);
+    expect((await docNow(page)).tasks).toHaveLength(1);
+  });
+
   test('a manual key result keeps the current value that was set', async ({ page }) => {
     await open(page);
     await fillGoal(page, 'Read more', 'Read 12 books');
@@ -271,6 +435,7 @@ test.describe('First-Win setup for a brand-new user', () => {
     await page.reload();
     await page.waitForLoadState('networkidle');
     await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10000 });
+    await expect(page.locator('.today-dashboard')).toHaveAttribute('data-slot-ready', 'true'); // the day's data is in
     await expect(setup(page)).toHaveCount(0);
 
     await page.locator('.area-cycle').getByRole('button', { name: 'Set a goal' }).click();
@@ -297,6 +462,8 @@ test.describe('First-Win setup for a brand-new user', () => {
     await expect(skip).toBeEnabled({ timeout: 1500 });
     await skip.click();
     await expect(setup(page)).toHaveCount(0, { timeout: 1500 });
+    // It does not say the goal was skipped: it is still being saved.
+    await expect(page.locator('.today-live-region')).toContainText('Setup closed. Your goal is still being saved.');
 
     await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(false));
     // The write finishes in the background: the goal is saved and the card lists it.
@@ -316,6 +483,7 @@ test.describe('First-Win setup for a brand-new user', () => {
     await expect(skip).toBeEnabled({ timeout: 1500 });
     await skip.click();
     await expect(setup(page)).toHaveCount(0, { timeout: 1500 });
+    await expect(page.locator('.today-live-region')).toContainText('Goal saved. Your first step is still being saved.');
 
     await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(false));
     await expect.poll(async () => (await docNow(page)).tasks?.length).toBe(1);
@@ -471,6 +639,52 @@ test.describe('the Current cycle card when a month has no goals', () => {
     expect(doc.objectives.filter((o: Loose) => o.cycleId === 'c-jun')).toHaveLength(2);
   });
 
+  test('a copy that was refused before it changed anything says so and still offers Copy', async ({ page }) => {
+    await open(page, MAY_GOALS);
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().refuseNextUpdates(1));
+    const copy = page.locator('.area-cycle').getByRole('button', { name: "Copy May's goals" });
+    await copy.click();
+
+    await expect(page.locator('.today-live-region')).toContainText("Couldn't copy the goals. Try again.");
+    await expect(copy).toBeVisible();
+    await expect(copy).toBeEnabled();
+    expect((await docNow(page)).objectives.filter((o: Loose) => o.cycleId === 'c-jun')).toHaveLength(0);
+    await copy.click(); // and the retry works
+    await expect(page.locator('.area-cycle .today-okr-item')).toHaveCount(2);
+  });
+
+  test('a source cycle that is gone says so and writes nothing', async ({ page }) => {
+    await open(page, MAY_GOALS);
+    // The source is removed elsewhere; no event reaches the screen, so it still offers the copy.
+    await page.evaluate(async () => {
+      await (window as any).__updateAutomergeDoc('the source goes elsewhere', (d: any) => {
+        d.cycles.splice(d.cycles.findIndex((c: any) => c.id === 'c-may'), 1);
+      });
+    });
+    await page.locator('.area-cycle').getByRole('button', { name: "Copy May's goals" }).click();
+    await expect(page.locator('.today-live-region')).toContainText('That cycle is gone.');
+    expect((await docNow(page)).objectives.filter((o: Loose) => o.cycleId === 'c-jun')).toHaveLength(0);
+  });
+
+  test('a source that has no goals left says so, not that the month has goals', async ({ page }) => {
+    await open(page, MAY_GOALS);
+    await page.evaluate(async () => {
+      await (window as any).__updateAutomergeDoc('the source loses its goals elsewhere', (d: any) => {
+        d.objectives.splice(0, d.objectives.length);
+      });
+    });
+    await page.locator('.area-cycle').getByRole('button', { name: "Copy May's goals" }).click();
+    await expect(page.locator('.today-live-region')).toContainText('That cycle has no goals to copy.');
+    expect((await docNow(page)).cycles.filter((c: Loose) => c.month === 5 && c.year === 2026)).toHaveLength(1); // no cycle made for nothing
+  });
+
+  test('Copy gives focus to the first control that is left, not the page body', async ({ page }) => {
+    await open(page, MAY_GOALS);
+    await page.locator('.area-cycle').getByRole('button', { name: "Copy May's goals" }).click();
+    await expect(page.locator('.area-cycle .today-okr-item')).toHaveCount(2);
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+  });
+
   test('a month that got goals elsewhere is not copied into twice', async ({ page }) => {
     await open(page, MAY_GOALS);
     // Another device filled June between the render and the click.
@@ -494,7 +708,6 @@ test.describe('the Current cycle card when a month has no goals', () => {
 });
 
 test.describe("the cycle that holds today's week", () => {
-  const DEC_29 = new Date('2026-12-29T12:00:00.000Z'); // Tuesday: December's span closed on Sunday the 27th
   const DEC = { id: 'c-dec', name: 'December 2026', month: 11, year: 2026, isActive: true, createdAt: '2026-12-01T00:00:00.000Z' };
   const JAN = { id: 'c-jan', name: 'January 2027', month: 0, year: 2027, isActive: false, createdAt: '2026-12-01T00:00:00.000Z' };
 
@@ -526,6 +739,52 @@ test.describe("the cycle that holds today's week", () => {
     const january = doc.cycles.find((c: Loose) => c.month === 0 && c.year === 2027);
     expect(january).toBeTruthy();
     expect(doc.objectives.filter((o: Loose) => o.cycleId === january.id).map((o: Loose) => o.title)).toEqual(['December goal']);
+  });
+
+  test('the Focus tab label and the Current cycle card name the same cycle', async ({ page }) => {
+    await open(page, {
+      cycles: [DEC, JAN],
+      objectives: [goal('o-dec', 'c-dec', 'December goal'), goal('o-jan', 'c-jan', 'January goal')],
+      krs: [kr('kr-dec', 'o-dec', 'manual'), kr('kr-jan', 'o-jan', 'manual')],
+      tasks: [openTask('t-1')],
+    }, { when: DEC_29 });
+    await expect(page.locator('.area-cycle .today-cycle-title-btn')).toHaveText('January cycle');
+    await expect(page.locator('.plan-tab-strip.focus-tabs .plan-cycle-week')).toContainText('January 2027');
+    await expect(page.locator('.plan-tab-strip.focus-tabs .plan-cycle-week')).not.toContainText('December');
+  });
+
+  test('the Focus tab label follows the day when the window comes back after midnight', async ({ page }) => {
+    // Sunday 27 December is December's closing day; half an hour later it is Monday the 28th: January's cycle.
+    const data = {
+      cycles: [DEC, JAN],
+      objectives: [goal('o-dec', 'c-dec', 'December goal'), goal('o-jan', 'c-jan', 'January goal')],
+      krs: [kr('kr-dec', 'o-dec', 'manual'), kr('kr-jan', 'o-jan', 'manual')],
+      tasks: [openTask('t-1')],
+    };
+    await open(page, data, { when: new Date('2026-12-27T23:30:00.000Z') });
+    const label = page.locator('.plan-tab-strip.focus-tabs .plan-cycle-week');
+    await expect(label).toContainText('December 2026');
+
+    await page.clock.setFixedTime(new Date('2026-12-28T00:30:00.000Z'));
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(label).toContainText('January 2027');
+    await expect(page.locator('.area-cycle .today-cycle-title-btn')).toHaveText('January cycle');
+  });
+
+  test('the Plan-the-day modal ranks with the same cycle as the card behind it', async ({ page }) => {
+    // The January task is linked to a key result that only January's pace gives a weight to.
+    await open(page, {
+      cycles: [DEC, JAN],
+      objectives: [goal('o-dec', 'c-dec', 'December goal'), goal('o-jan', 'c-jan', 'January goal')],
+      krs: [kr('kr-dec', 'o-dec', 'manual'), kr('kr-jan', 'o-jan', 'focus_pomodoros')],
+      tasks: [openTask('t-jan', { title: 'January task', keyResultId: 'kr-jan' }), openTask('t-none', { title: 'Unlinked task' })],
+    }, { when: DEC_29 });
+    const behind = await page.locator('.today-now-title').textContent();
+    await page.getByRole('button', { name: 'Plan day' }).click();
+    const modal = page.locator('.planday-modal');
+    await expect(modal).toBeVisible();
+    // The modal's first card is the task the Day plan put at NOW.
+    await expect(modal.locator('.planday-card').first()).toContainText(behind!);
   });
 
   test('the Monday after the closing Sunday is the switch', async ({ page }) => {
@@ -577,6 +836,18 @@ test.describe("the empty plan's card", () => {
     await expect(page.getByText('Nothing queued for today.')).toBeVisible();
     await expect(page.locator('.today-nothing-queued .drift-nudge-input')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Go to Tasks' })).toBeVisible();
+  });
+
+  test('a first step that could not be saved gives the text back and says so', async ({ page }) => {
+    await open(page, GOALS, { firstWin: 'mock' });
+    const input = page.getByPlaceholder('First step for Finish 20 focus pomodoros');
+    await input.fill('Draft the outline');
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().refuseNextUpdates(1));
+    await page.locator('.today-nothing-queued').getByRole('button', { name: 'Add task' }).click();
+
+    await expect(page.locator('.today-live-region')).toContainText('Couldn\'t save "Draft the outline". Try again.');
+    await expect(input).toHaveValue('Draft the outline');
+    expect((await docNow(page)).tasks ?? []).toHaveLength(0);
   });
 
   test('what is typed survives the screen reloading its data', async ({ page }) => {

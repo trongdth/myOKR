@@ -158,8 +158,16 @@ export default function OKRApp() {
   };
 
   // ----- Cycle handlers -----
-  // Each create updates the screen first (rule 3), then writes in place (rule 11)
-  // and takes what the doc returns as the truth.
+  // Each create updates the screen first (rule 3), then writes in place (rule 11). The screen
+  // already shows what it asked for, so a write that went as asked changes nothing; only what the
+  // doc decided differently (another device's cycle, an order) is patched in, one item at a time.
+  // The doc's whole lists are never put back on screen: they are as old as the write, and an edit
+  // made while it waited would be undone (and then saved over the doc by the next whole-list save).
+  // A write that failed, or found its target gone, reloads from the doc.
+  const reconcileFailed = (err: unknown) => {
+    console.error(err);
+    reloadFromDoc().catch(console.error);
+  };
   const handleSelectCycle = (id: string) => {
     setActiveCycleId(id);
   };
@@ -189,10 +197,11 @@ export default function OKRApp() {
     // A cycle another device made for that month is used instead of a twin.
     ensureCycleForMonth(nextMonth, nextYear, { id: newCycle.id })
       .then(res => {
-        setCycles(res.cycles);
+        if (res.cycle.id === newCycle.id) return;
+        setCycles(prev => [...prev.filter(c => c.id !== newCycle.id), ...(prev.some(c => c.id === res.cycle.id) ? [] : [res.cycle])]);
         setActiveCycleId(prev => (prev === newCycle.id ? res.cycle.id : prev));
       })
-      .catch(console.error);
+      .catch(reconcileFailed);
   };
 
   const handleCloneCycle = () => {
@@ -220,12 +229,13 @@ export default function OKRApp() {
     appendClonedCycle(built)
       .then(res => {
         if (res.status !== 'copied') return reloadFromDoc();
-        setCycles(res.cycles);
-        setObjectives(res.objectives);
-        setKeyResults(res.keyResults);
+        if (res.cycle.id === cycle.id) return;
+        // An empty cycle another device made for that month took the goals: point the screen's copies at it.
+        setCycles(prev => [...prev.filter(c => c.id !== cycle.id), ...(prev.some(c => c.id === res.cycle.id) ? [] : [res.cycle])]);
+        setObjectives(prev => prev.map(o => (o.cycleId === cycle.id ? { ...o, cycleId: res.cycle.id } : o)));
         setActiveCycleId(prev => (prev === cycle.id ? res.cycle.id : prev));
       })
-      .catch(console.error);
+      .catch(reconcileFailed);
   };
 
   const deleteCycleRequest = (id: string) => {
@@ -282,10 +292,11 @@ export default function OKRApp() {
     }, nowIso)
       .then(res => {
         if (!res) return reloadFromDoc();
-        setObjectives(res.objectives);
-        setKeyResults(res.keyResults);
+        // What only the doc decides: the order among the cycle's goals.
+        setObjectives(prev => prev.map(o => (o.id === res.objective.id ? res.objective : o)));
+        setKeyResults(prev => prev.map(k => (k.id === res.keyResult.id ? res.keyResult : k)));
       })
-      .catch(console.error);
+      .catch(reconcileFailed);
   };
 
   const updateObjective = (updated: Objective) => {
@@ -312,8 +323,8 @@ export default function OKRApp() {
   const addKeyResult = (kr: KeyResult) => {
     setKeyResults([...keyResults, kr]);
     appendKeyResult(kr)
-      .then(list => (list ? setKeyResults(list) : reloadFromDoc())) // null: its objective is gone
-      .catch(console.error);
+      .then(list => (list ? undefined : reloadFromDoc())) // null: its objective is gone
+      .catch(reconcileFailed);
   };
 
   const updateKeyResult = (updated: KeyResult) => {

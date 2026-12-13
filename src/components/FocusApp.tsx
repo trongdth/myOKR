@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Plus } from 'lucide-react';
 import DayPlanBody from './DayPlanBody';
 import SessionView from './focus/SessionView';
@@ -10,6 +10,7 @@ import { loadCycles, loadObjectives, type OKRCycle } from '../lib/okr-storage';
 import { resolveTodayCycle } from '../lib/month-cycle';
 import { getLocalDateString } from '../lib/pomodoro-storage';
 import { saveTodayPlan, type TodayPlan } from '../lib/today-focus';
+import { useDayRollover } from '../hooks/useDayRollover';
 import '../styles/focus.css';
 
 interface FocusAppProps {
@@ -28,16 +29,19 @@ export default function FocusApp({ tab, requestedTaskId, onRequestedTaskConsumed
   const [habitsView, setHabitsView] = useState<'week' | 'month'>('week');
   const [habitsAddOpen, setHabitsAddOpen] = useState(false);
 
-  useEffect(() => {
-    const load = () => {
-      Promise.all([loadCycles(), loadObjectives()])
-        .then(([cycles, objectives]) => setActiveCycle(resolveTodayCycle(cycles, objectives, getLocalDateString())))
-        .catch(() => setActiveCycle(null));
-    };
-    load();
-    window.addEventListener('myokr-data-synced', load);
-    return () => window.removeEventListener('myokr-data-synced', load);
+  // The cycle that holds today's week: it changes with the data and, in the last days of a month, with
+  // the day, so the label also follows local midnight.
+  const loadActiveCycle = useCallback(() => {
+    Promise.all([loadCycles(), loadObjectives()])
+      .then(([cycles, objectives]) => setActiveCycle(resolveTodayCycle(cycles, objectives, getLocalDateString())))
+      .catch(() => setActiveCycle(null));
   }, []);
+  useEffect(() => {
+    loadActiveCycle();
+    window.addEventListener('myokr-data-synced', loadActiveCycle);
+    return () => window.removeEventListener('myokr-data-synced', loadActiveCycle);
+  }, [loadActiveCycle]);
+  useDayRollover(loadActiveCycle);
 
   const handlePlanDay = () => setPlanModalOpen(true);
 

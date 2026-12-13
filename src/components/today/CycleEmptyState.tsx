@@ -28,7 +28,7 @@ export default function CycleEmptyState({ monthName, copyFrom, copying, setupOpe
               <Plus size={13} aria-hidden="true" /> Copy {copyFrom}&apos;s goals
             </button>
           )}
-          <button type="button" className="today-add-habit-link" onClick={onSetGoal}>
+          <button type="button" className="today-add-habit-link" data-action="set-goal" onClick={onSetGoal}>
             <Plus size={13} aria-hidden="true" /> Set a goal
           </button>
         </div>

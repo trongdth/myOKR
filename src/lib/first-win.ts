@@ -277,6 +277,16 @@ export function dismissColdStart(state: FirstWinState, month: string): FirstWinS
 // ===== The empty plan, and First-Win setup =====
 
 /**
+ * A habit tick counts only inside its cycle's calendar month (pace.ts), while Day plan's "this month"
+ * can already be next month in the last days of one. The first day a tick counts for the cycle, or
+ * null when today already counts: First-Win must not tell a user on 29 December to tick for January.
+ */
+export function habitTicksCountFrom(todayISO: string, cycle: { month: number; year: number }): string | null {
+  const first = `${monthKeyOf(cycle)}-01`;
+  return todayISO < first ? first : null;
+}
+
+/**
  * D25: a cold-start rescue promises a session that moves the key result, so its
  * task becomes the NOW task (right after NOW while a session runs or is paused).
  * The drift nudge keeps RFC 0002's rule: its task goes to the end of Up next.
@@ -288,6 +298,15 @@ export function rescueTaskGoesFirst(promptId: SlotPromptId): boolean {
 /** Whether a prompt's rescue puts a task in the plan (so the empty plan's own starter form must step aside). */
 export function offersTaskRescue(rescue: KrRescue | null): boolean {
   return !!rescue && rescue.kind !== 'show_habit';
+}
+
+/**
+ * Whether the empty plan's starter form shows. It needs a key result a task can move, and it steps aside
+ * while a prompt offers its own task rescue (the plan never shows two starter buttons), but never while it
+ * already holds text or has focus: that would swallow what the user is typing.
+ */
+export function showStarterForm(input: { hasTarget: boolean; stepAside: boolean; hasText: boolean; focused: boolean }): boolean {
+  return input.hasTarget && (!input.stepAside || input.hasText || input.focused);
 }
 
 export interface StarterTargetInput extends RescueInput {

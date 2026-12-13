@@ -144,6 +144,55 @@ test.describe('creating on the Objectives screen keeps what another device added
   });
 });
 
+test.describe('what the Objectives screen shows after a create finishes', () => {
+  test.beforeEach(async ({ page }) => {
+    await open(page);
+    await openObjectives(page);
+    await page.waitForTimeout(350); // the objective bodies finish sliding in
+  });
+
+  const makeObjective = async (page: Page, title: string) => {
+    await page.locator('.okr-new-objective-btn').click();
+    const form = page.locator('.okr-new-obj-form');
+    await form.locator('.okr-new-obj-title-input').fill(title);
+    await form.locator('.okr-new-obj-kr-input').fill(`${title}: key result`);
+    await form.locator('.okr-new-obj-create-btn').click();
+    await expect(page.getByText(title, { exact: true })).toBeVisible();
+  };
+
+  test('an edit made while the create waited behind the queue is not undone when the create finishes', async ({ page }) => {
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(true)); // writes wait
+    await makeObjective(page, 'Made while waiting');
+
+    // An edit made on screen while that write is still queued.
+    const kr = page.locator('.kr-row', { hasText: 'Complete 15 feature tickets' });
+    await kr.locator('.kr-value-badge').click();
+    await page.locator('.kr-value-popover .kr-counter-btn', { hasText: '+' }).click();
+    await page.locator('.kr-popover-confirm').click();
+    await expect(kr.locator('.kr-value-badge')).toHaveText('10');
+
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(false)); // the queue runs
+    await expect.poll(async () => titles((await docNow(page)).objectives)).toContain('Made while waiting');
+    await expect.poll(async () =>
+      (await docNow(page)).keyResults.find((k: Loose) => k.title === 'Complete 15 feature tickets').currentValue).toBe(10);
+    // The create finishing did not put the older list back on screen, so the next edit builds on the right one.
+    await expect(kr.locator('.kr-value-badge')).toHaveText('10');
+  });
+
+  test('a create that was refused is taken off the screen again', async ({ page }) => {
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().refuseNextUpdates(1));
+    await page.locator('.okr-new-objective-btn').click();
+    const form = page.locator('.okr-new-obj-form');
+    await form.locator('.okr-new-obj-title-input').fill('Never saved');
+    await form.locator('.okr-new-obj-kr-input').fill('Never saved: key result');
+    await form.locator('.okr-new-obj-create-btn').click();
+
+    // It shows at once (rule 3); the doc never got it, so the screen reloads and it goes.
+    await expect(page.getByText('Never saved', { exact: true })).toHaveCount(0);
+    expect(titles((await docNow(page)).objectives)).not.toContain('Never saved');
+  });
+});
+
 test.describe('the in-place writers', () => {
   test.beforeEach(async ({ page }) => {
     await open(page);
@@ -238,6 +287,42 @@ test.describe('the in-place writers', () => {
     const after = await docNow(page);
     expect(after.objectives).toHaveLength(before.objectives.length);
     expect(after.keyResults).toHaveLength(before.keyResults.length);
+  });
+
+  test('createGoal does not file a goal under a cycle that has no id in the doc', async ({ page }) => {
+    // A cycle with no id reads with an invented one: acting on it would leave the goal under a cycle the doc does not hold.
+    await page.evaluate(async () => {
+      await (window as any).__updateAutomergeDoc('test: a cycle with no id', (d: any) => {
+        d.cycles.push({ name: 'No id', month: 6, year: 2026, isActive: false });
+      });
+    });
+    const out = await page.evaluate(async (g) => {
+      const okr = await import('/src/lib/okr-storage.ts');
+      return JSON.parse(JSON.stringify(await okr.createGoal({ month: 6, year: 2026 }, g as never)));
+    }, goal());
+    const doc = await docNow(page);
+    expect(ids(doc.cycles.filter((c: Loose) => typeof c.id === 'string'))).toContain(out.objective.cycleId);
+  });
+
+  test('a retried habit goal adds neither a second goal nor a second habit', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const okr = await import('/src/lib/okr-storage.ts');
+      const g = {
+        objectiveId: 'o-h', keyResultId: 'kr-h', habitId: 'h-h',
+        objective: { title: 'Be calmer' },
+        keyResult: { title: 'Meditate 10 days', mode: 'habit', targetValue: 10 },
+        habit: { name: 'Meditate' },
+      };
+      const first = await okr.createGoal({ month: 4, year: 2026 }, g as never);
+      const again = await okr.createGoal({ month: 4, year: 2026 }, g as never);
+      return JSON.parse(JSON.stringify({ first, again }));
+    });
+    const doc = await docNow(page);
+    expect(doc.habits.filter((h: Loose) => h.id === 'h-h')).toHaveLength(1);
+    expect(doc.objectives.filter((o: Loose) => o.id === 'o-h')).toHaveLength(1);
+    expect(doc.keyResults.filter((k: Loose) => k.id === 'kr-h')).toHaveLength(1);
+    expect(out.again.habit).toMatchObject({ id: 'h-h', name: 'Meditate' });
+    expect(out.again.keyResult.habitId).toBe('h-h');
   });
 
   test('createGoal into a cycle that is gone writes nothing and says so', async ({ page }) => {
@@ -453,6 +538,22 @@ test.describe('the in-place writers', () => {
     const cycles = (await docNow(page)).cycles;
     expect(ids(cycles)).toContain('c-phone');
     expect(cycles.length).toBeGreaterThanOrEqual(3); // the phone's cycle and the two defaults
+  });
+
+  test('ensureCyclesExist creates the list when the doc has none', async ({ page }) => {
+    await page.evaluate(async () => {
+      await (window as any).__updateAutomergeDoc('test: no cycles list at all', (d: any) => {
+        delete d.cycles;
+      });
+    });
+    const count = await page.evaluate(async () => {
+      const okr = await import('/src/lib/okr-storage.ts');
+      return (await okr.ensureCyclesExist()).length;
+    });
+    expect(count).toBeGreaterThanOrEqual(2); // the defaults: this month and the next
+    const doc = await docNow(page);
+    expect(Array.isArray(doc.cycles)).toBe(true);
+    expect(doc.cycles.every((c: Loose) => typeof c.id === 'string' && c.id !== '')).toBe(true);
   });
 
   test('ensureCyclesExist leaves cycles that exist alone', async ({ page }) => {

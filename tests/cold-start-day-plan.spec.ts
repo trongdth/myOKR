@@ -27,6 +27,8 @@ interface Seed {
   cycle?: Loose;
   /** Last week is reviewed, so the weekly review prompt stays out of the slot. */
   reviewed?: boolean;
+  /** Exact reviews, instead of `reviewed`. */
+  reviews?: Loose[];
 }
 
 const kr = (id: string, mode: string, extra: Loose = {}) => ({
@@ -66,7 +68,7 @@ async function seed(page: Page, s: Seed) {
       }] : []),
       ...s.krs!,
     ] as never);
-    await okr.saveReviews((s.reviewed ? [{
+    await okr.saveReviews((s.reviews ? s.reviews : s.reviewed ? [{
       id: 'r-may-25', weekStartDate: '2026-05-25', weekEndDate: '2026-05-31', cycleId: cycle.id,
       completedAt: '2026-06-01T09:00:00.000Z', entries: [], prompts: [],
       pomodoroStats: { totalPomodoros: 0, totalFocusMinutes: 0, tasksCompleted: 0, pomodorosByKeyResult: {} },
@@ -103,6 +105,7 @@ async function open(page: Page, s: Seed = {}, when = JUN_3) {
   await page.reload();
   await page.waitForLoadState('networkidle');
   await expect(page.locator('.today-dashboard')).toBeVisible();
+  await settled(page);
 }
 
 async function reloadAt(page: Page, when: Date) {
@@ -110,7 +113,11 @@ async function reloadAt(page: Page, when: Date) {
   await page.reload();
   await page.waitForLoadState('networkidle');
   await expect(page.locator('.today-dashboard')).toBeVisible();
+  await settled(page);
 }
+
+/** The day's data is in, so a prompt that is going to show has: assertions that something is NOT there mean something. */
+const settled = (page: Page) => expect(page.locator('.today-dashboard')).toHaveAttribute('data-slot-ready', 'true');
 
 const firstWinState = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem('myokr_first_win_state') ?? 'null'));
 const storedTasks = (page: Page) => page.evaluate(async () => (await import('/src/lib/pomodoro-storage.ts')).loadTasks());
@@ -187,6 +194,89 @@ test.describe('RFC 0004 cold-start prompt on Day plan', () => {
     await expect(page.locator('.prompt-slot-confirm')).toContainText('Added "Outline essay 1" to Up next.');
     await expect(page.locator('.today-now-title')).toHaveText('Plan the week');
     await expect(page.locator('.today-upnext-title').first()).toHaveText('Outline essay 1');
+  });
+
+  test('the starter form keeps its key result when a sync would otherwise change the strip', async ({ page }) => {
+    await open(page, { tasks: [PLAN_WEEK] });
+    await strip(page).getByRole('button', { name: 'Add starter task' }).click();
+    const input = strip(page).getByPlaceholder('First step for Finish 20 focus pomodoros');
+    await input.fill('Outline essay 1');
+
+    // A sync brings in a linked task that joins today's plan: the key result now counts as acted on,
+    // but the open form must not vanish with the typed title.
+    await page.evaluate(async (at) => {
+      const pomo = await import('/src/lib/pomodoro-storage.ts');
+      await pomo.appendTask({
+        id: 't-phone', title: 'Essay from phone', estimatedPomodoros: 1, completedPomodoros: 0, isCompleted: false,
+        category: 'do', bucket: 'today', keyResultId: 'kr-focus', createdAt: at,
+      });
+      window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+    }, AT);
+    await expect(page.locator('.today-upnext-title, .today-now-title', { hasText: 'Essay from phone' })).toBeVisible();
+    await expect(input).toHaveValue('Outline essay 1');
+
+    await input.press('Enter');
+    await expect(page.locator('.prompt-slot-confirm')).toContainText('Added "Outline essay 1"');
+    await expect.poll(async () => (await storedTasks(page)).find(t => t.title === 'Outline essay 1')?.keyResultId).toBe('kr-focus');
+  });
+
+  test('a starter task that could not be saved gives the strip back', async ({ page }) => {
+    await open(page, { tasks: [PLAN_WEEK] });
+    await strip(page).getByRole('button', { name: 'Add starter task' }).click();
+    const input = strip(page).getByPlaceholder('First step for Finish 20 focus pomodoros');
+    await input.fill('Outline essay 1');
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().refuseNextUpdates(1));
+    await input.press('Enter');
+
+    await expect(page.locator('.today-live-region')).toContainText('Couldn\'t save "Outline essay 1". Try again.');
+    await expect(strip(page)).toBeVisible(); // the slot was given back, so the prompt can be used again
+    expect((await storedTasks(page)).some(t => t.title === 'Outline essay 1')).toBe(false);
+    expect((await page.evaluate(() => JSON.parse(localStorage.getItem('myokr_day_plan_prompt') ?? '{}'))).outcome).toBe('shown');
+  });
+
+  test('a move that failed leaves the plan alone and gives the strip back', async ({ page }) => {
+    await open(page, {
+      withMay: true,
+      tasks: [PLAN_WEEK, openTask('t-may', 'Essay 3', { keyResultId: 'kr-essays-may', bucket: 'backlog' })],
+      krs: [ESSAYS],
+    });
+    await expect(page.locator('.today-now-title')).toHaveText('Plan the week');
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().refuseNextUpdates(1));
+    await strip(page).getByRole('button', { name: 'Move to this cycle' }).click();
+
+    await expect(page.locator('.today-live-region')).toContainText('Couldn\'t move "Essay 3". Try again.');
+    await expect(strip(page)).toBeVisible();
+    await expect(page.locator('.today-now-title')).toHaveText('Plan the week'); // it is not NOW: it was never moved
+    expect((await storedTasks(page)).find(t => t.id === 't-may')?.keyResultId).toBe('kr-essays-may');
+    // Nor is it first in the saved plan, which is what the next load shows (the screen alone would hide that).
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('myokr_today_plan') ?? 'null'));
+    expect(saved?.taskIds?.[0]).toBe('t-plan');
+  });
+
+  test('while a session is running, Add to today puts the linked task right after NOW', async ({ page }) => {
+    // Five 3-pomodoro Do tasks fill the 13-pomodoro budget; the linked Decide task is left out of the plan.
+    const busy = [1, 2, 3, 4, 5].map(i => openTask(`t-busy-${i}`, `Busy ${i}`, { estimatedPomodoros: 3 }));
+    const essay = openTask('t-essay', 'Draft essay 2', { category: 'decide', bucket: 'backlog', keyResultId: 'kr-focus' });
+    await open(page, { tasks: [...busy, essay] });
+    const running = await page.locator('.today-now-title').textContent();
+    await page.locator('.today-btn-start').click();
+    await page.locator('.timer-section button:has-text("Start")').click();
+    await expect(page.locator('.timer-section button:has-text("Pause")')).toBeVisible();
+    await page.locator('[title="Day plan"]').first().click();
+    await expect(strip(page).locator('.drift-nudge-summary')).toContainText('Add "Draft essay 2" to today?');
+
+    await strip(page).getByRole('button', { name: 'Add to today' }).click();
+
+    await expect(page.locator('.prompt-slot-confirm')).toContainText('Added "Draft essay 2" to Up next');
+    await expect(page.locator('.today-now-title')).toHaveText(running!);
+    await expect(page.locator('.today-upnext-title').first()).toHaveText('Draft essay 2');
+  });
+
+  test('Not this cycle puts focus on the first control that is left', async ({ page }) => {
+    await open(page, { tasks: [PLAN_WEEK] });
+    await strip(page).getByRole('button', { name: 'Not this cycle' }).click();
+    await expect(strip(page)).toHaveCount(0);
+    await expect(page.locator('.today-btn-start')).toBeFocused();
   });
 
   test('Add to today puts the linked task at NOW', async ({ page }) => {
@@ -352,6 +442,7 @@ test.describe('RFC 0004 first-progress line', () => {
 
     await line(page).getByRole('button', { name: 'Hide the first progress line' }).click();
     await expect(line(page)).toHaveCount(0);
+    await expect(page.locator('.today-btn-start')).toBeFocused(); // the button that was focused is gone: not the page body
     await reloadAt(page, JUN_3);
     await expect(line(page)).toHaveCount(0);
   });
@@ -372,16 +463,40 @@ test.describe('RFC 0004 first-progress line', () => {
     expect((await firstWinState(page)).zeroSeen).toBeNull();
   });
 
-  test('it sits directly under the prompt slot, above the One change line', async ({ page }) => {
-    await open(page, { tasks: [LINKED, PLAN_WEEK] });
+  test('it sits under the slot and above the One change line', async ({ page }) => {
+    // Mon 14 Dec: last week (7 to 13 Dec) was reviewed with an answer, so the One change line shows and no review prompt does.
+    const answered = {
+      id: 'r-dec-7', weekStartDate: '2026-12-07', weekEndDate: '2026-12-13', cycleId: 'c-dec',
+      completedAt: '2026-12-14T09:00:00.000Z', entries: [],
+      prompts: [{ id: 'p1', type: 'one_change', text: 'One change for next week?', answer: 'Write before email.' }],
+      pomodoroStats: { totalPomodoros: 0, totalFocusMinutes: 0, tasksCompleted: 0, pomodorosByKeyResult: {} },
+    };
+    const before = { ...answered, id: 'r-nov-30', weekStartDate: '2026-11-30', weekEndDate: '2026-12-06', prompts: [] };
+    const dec = { id: 'c-dec', name: 'December 2026', month: 11, year: 2026, isActive: true, createdAt: '2026-11-25T09:00:00.000Z' };
+    const old = kr('kr-focus', 'focus_pomodoros', { title: 'Finish 20 focus pomodoros', createdAt: '2026-11-25T09:00:00.000Z' });
+    await open(page, { cycle: dec, krs: [old], tasks: [LINKED], reviews: [before, answered] }, new Date('2026-12-14T12:00:00.000Z'));
+    await expect(page.locator('.today-one-change:not(.today-first-move)')).toBeVisible();
     await expect.poll(async () => (await firstWinState(page)).zeroSeen).not.toBeNull();
-    await finishFirstPomodoro(page);
+
+    await page.evaluate(async (history) => {
+      await (await import('/src/lib/pomodoro-storage.ts')).saveHistory(history as never);
+      window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+    }, [{
+      date: '2026-12-14', completedPomodoros: 1, totalFocusMinutes: 25, tasksCompleted: 0,
+      sessions: [{ startedAt: '2026-12-14T09:00:00.000Z', endedAt: '2026-12-14T09:25:00.000Z', type: 'focus', taskId: 't-linked', completed: true }],
+    }]);
     await expect(line(page)).toBeVisible();
-    const slotBottom = await page.locator('.today-dashboard').evaluate(() => {
-      const strip = document.querySelector('.drift-nudge, .review-nudge');
-      return strip ? strip.getBoundingClientRect().bottom : 0;
+
+    // DOM order inside the dashboard: the first-progress line, then the One change line, then the panels.
+    const order = await page.locator('.today-dashboard').evaluate(root => {
+      const index = (selector: string) => {
+        const el = root.querySelector(selector);
+        return el ? Array.from(root.children).indexOf(el) : -1;
+      };
+      return { first: index('.today-first-move'), oneChange: index('.today-one-change:not(.today-first-move)'), body: index('.today-body') };
     });
-    const lineBox = await line(page).boundingBox();
-    expect(lineBox && lineBox.y >= slotBottom).toBe(true);
+    expect(order.first).toBeGreaterThanOrEqual(0);
+    expect(order.oneChange).toBe(order.first + 1);
+    expect(order.body).toBe(order.oneChange + 1);
   });
 });

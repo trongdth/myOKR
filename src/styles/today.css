@@ -998,11 +998,12 @@
   color: var(--text-primary);
   font-family: inherit;
   font-size: var(--text-body);
+  text-overflow: ellipsis; /* a long key result name in the placeholder ends in an ellipsis, not mid-word */
 }
 
 .drift-nudge-input:focus {
   outline: none;
-  border-color: var(--color-focus-border);
+  border-color: var(--color-focus);
   box-shadow: 0 0 0 3px var(--color-focus-soft);
 }
 
@@ -1157,6 +1158,7 @@
 
 .first-win-title,
 .today-nothing-queued-title {
+  overflow-wrap: anywhere; /* a key result name with no spaces must not widen the card */
   margin: 0;
   font-size: var(--text-heading);
   font-weight: 600;
@@ -1176,6 +1178,7 @@
   margin: 0;
   font-size: var(--text-sm);
   color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .first-win-field {
@@ -1208,6 +1211,7 @@
   margin: 0;
   font-size: var(--text-sm);
   color: var(--color-risk);
+  overflow-wrap: anywhere;
 }
 
 .first-win-actions,
@@ -1220,6 +1224,13 @@
 
 .first-win-primary {
   height: 36px;
+}
+
+/* A primary action that cannot run yet must not look ready: the Objectives screen's Create button reads the same. */
+.first-win-primary:disabled {
+  background: color-mix(in srgb, var(--color-primary) 22%, var(--bg-tertiary));
+  color: var(--text-muted);
+  cursor: not-allowed;
 }
 
 .today-nothing-queued .drift-nudge-form {

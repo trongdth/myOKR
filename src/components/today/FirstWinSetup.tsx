@@ -33,6 +33,8 @@ export interface FirstWinGoalDone {
 export type FirstWinClose = 'skip' | 'goal' | 'task';
 
 interface FirstWinSetupProps {
+  /** The month the goal is for, `January`: Day plan's "this month" can already be next month. */
+  monthName: string;
   /** Skip when it opened by itself, Cancel when the user opened it. */
   dismissLabel: 'Skip' | 'Cancel';
   /** A focus session is running or paused: Start focus would credit it to the new task. */
@@ -43,8 +45,8 @@ interface FirstWinSetupProps {
   onCreateTask: (task: { taskId: string; title: string; krId: string; start: boolean }) => Promise<boolean>;
   /** Start focus: called after the task is stored and the card has closed, unless the user left meanwhile. */
   onStartTask: (taskId: string) => void;
-  /** The flow ended. `goal` is set once step 1 was saved. */
-  onClose: (how: FirstWinClose, goal: FirstWinGoalDone | null) => void;
+  /** The flow ended. `goal` is set once step 1 was saved; `saving` when the user left while a save was still running. */
+  onClose: (how: FirstWinClose, goal: FirstWinGoalDone | null, opts?: { saving?: boolean }) => void;
   onAnnounce: (message: string) => void;
   /** The user typed in a field: a sync that brings goals in must not close the setup. */
   onTouched?: () => void;
@@ -56,7 +58,7 @@ interface FirstWinSetupProps {
  * every step skips in one click. Only Start focus is a primary action here.
  */
 export default function FirstWinSetup({
-  dismissLabel, sessionActive, onCreateGoal, onCreateTask, onStartTask, onClose, onAnnounce, onTouched,
+  monthName, dismissLabel, sessionActive, onCreateGoal, onCreateTask, onStartTask, onClose, onAnnounce, onTouched,
 }: FirstWinSetupProps) {
   const headingId = useId();
   const rootRef = useRef<HTMLElement>(null);
@@ -110,8 +112,9 @@ export default function FirstWinSetup({
 
   // Rule 3: leaving never waits on a save, so Skip and Cancel stay available while one runs.
   const dismiss = (done: FirstWinGoalDone | null) => {
+    const saving = busyRef.current;
     dismissedRef.current = true;
-    onClose('skip', done);
+    onClose('skip', done, { saving });
   };
 
   const submitGoal = async (e: FormEvent) => {
@@ -175,8 +178,19 @@ export default function FirstWinSetup({
   };
 
   return (
-    <section ref={rootRef} className="first-win" aria-labelledby={headingId}>
-      <h2 id={headingId} className="first-win-title">Start this month with one measurable goal</h2>
+    <section
+      ref={rootRef}
+      className="first-win"
+      aria-labelledby={headingId}
+      // Escape leaves, like the other inline forms (ADR-0011). A Select or popover that is open takes it first.
+      onKeyDown={e => {
+        if (e.key === 'Escape' && !e.defaultPrevented) {
+          e.preventDefault();
+          dismiss(goal);
+        }
+      }}
+    >
+      <h2 id={headingId} className="first-win-title">Start {monthName} with one measurable goal</h2>
 
       {step === 1 ? (
         <form className="first-win-form" onSubmit={submitGoal} aria-busy={busy}>
@@ -211,7 +225,7 @@ export default function FirstWinSetup({
           </div>
           {isHabit && (
             <label className="first-win-field">
-              <span className="first-win-label">Habit</span>
+              <span className="first-win-label">New habit</span>
               <input
                 type="text"
                 className="drift-nudge-input"

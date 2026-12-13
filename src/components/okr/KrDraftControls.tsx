@@ -63,8 +63,17 @@ export function normalizeKrDraft(d: KrDraftState): { targetValue: number; curren
 export function KrDraftControls({ draft }: { draft: KrDraftState }): ReactNode {
   const [openPart, setOpenPart] = useState<'current' | 'target' | null>(null);
   const groupRef = useRef<HTMLSpanElement>(null);
+  const currentBadgeRef = useRef<HTMLButtonElement>(null);
+  const targetBadgeRef = useRef<HTMLButtonElement>(null);
   useClickOutside(groupRef, openPart !== null, () => setOpenPart(null));
   const manual = draft.mode === 'manual';
+
+  // Confirm, Cancel and Escape give focus back to the box that opened the popover, so a keyboard
+  // user is not dropped to the top of the page. A click outside leaves focus where the click put it.
+  const closePopover = (part: 'current' | 'target') => {
+    setOpenPart(null);
+    (part === 'current' ? currentBadgeRef : targetBadgeRef).current?.focus();
+  };
 
   return (
     <>
@@ -79,9 +88,13 @@ export function KrDraftControls({ draft }: { draft: KrDraftState }): ReactNode {
       <span className="kr-num-group" ref={groupRef}>
         <span className="kr-draft-value-wrap">
           <button
+            ref={currentBadgeRef}
             type="button"
             className={`kr-value-badge${manual ? '' : ' locked'}`}
-            aria-label="Adjust current value"
+            aria-label={manual ? `Adjust current value, ${draft.current}` : `Current value ${draft.current}, counted automatically`}
+            aria-haspopup={manual ? 'dialog' : undefined}
+            aria-expanded={manual ? openPart === 'current' : undefined}
+            disabled={!manual}
             onClick={e => { e.stopPropagation(); if (manual) setOpenPart(openPart === 'current' ? null : 'current'); }}
           >
             {draft.current}
@@ -92,17 +105,20 @@ export function KrDraftControls({ draft }: { draft: KrDraftState }): ReactNode {
               value={draft.current}
               min={0}
               max={draft.target}
-              onConfirm={v => { draft.setCurrent(v); setOpenPart(null); }}
-              onClose={() => setOpenPart(null)}
+              onConfirm={v => { draft.setCurrent(v); closePopover('current'); }}
+              onClose={() => closePopover('current')}
             />
           )}
         </span>
         <span className="kr-num-sep">/</span>
         <span className="kr-draft-value-wrap">
           <button
+            ref={targetBadgeRef}
             type="button"
             className="kr-value-badge"
-            aria-label="Adjust target value"
+            aria-label={`Adjust target value, ${draft.target}`}
+            aria-haspopup="dialog"
+            aria-expanded={openPart === 'target'}
             onClick={e => { e.stopPropagation(); setOpenPart(openPart === 'target' ? null : 'target'); }}
           >
             {draft.target}
@@ -112,8 +128,8 @@ export function KrDraftControls({ draft }: { draft: KrDraftState }): ReactNode {
               title="Adjust Target"
               value={draft.target}
               min={1}
-              onConfirm={v => { draft.setTarget(v); setOpenPart(null); }}
-              onClose={() => setOpenPart(null)}
+              onConfirm={v => { draft.setTarget(v); closePopover('target'); }}
+              onClose={() => closePopover('target')}
             />
           )}
         </span>
