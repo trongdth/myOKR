@@ -6,6 +6,7 @@ import type { OKRCycle, Objective, KeyResult, WeeklyReview, WalkthroughState } f
 import type { PomodoroSettings, PomodoroTask, DailyRecord, TimerState } from './pomodoro-storage';
 import { DEFAULT_SETTINGS } from './pomodoro-storage';
 import type { Habit } from './habit-storage';
+import { foldLocalIntoRemote, sharesHistory } from './foreign-merge';
 
 let AutomergeLib: typeof import('@automerge/automerge') | null = null;
 
@@ -535,7 +536,18 @@ export function mergeExternalBinary(remoteBinary: Uint8Array): Promise<Uint8Arra
           }
         }
 
-        const merged = Automerge.merge(localDoc, remoteDoc);
+        // A remote that shares no history with this doc (a new device's first
+        // sync, or a remote another device rebuilt by compaction) must not go
+        // through a plain merge: every root key would be a conflict with an
+        // unpredictable winner, and the loser's whole list becomes invisible
+        // (rule 6). Adopt the remote and add the local items to it instead.
+        const foreign = !timed('sharesHistory', () => sharesHistory(Automerge, localDoc, remoteDoc));
+        if (foreign) {
+          console.warn('[automerge] remote shares no history with this device: adopting it and keeping local items by id');
+        }
+        const merged = foreign
+          ? timed('fold(local into remote)', () => foldLocalIntoRemote(Automerge, remoteDoc, localDoc))
+          : Automerge.merge(localDoc, remoteDoc);
         currentDoc = merged;
         // Persist as ONE full snapshot, not appended incremental chunks: a
         // merge can pull in a large foreign history (e.g. a remote written

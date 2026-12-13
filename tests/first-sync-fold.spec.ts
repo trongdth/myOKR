@@ -1,0 +1,260 @@
+import { test, expect } from '@playwright/test';
+import * as Automerge from '@automerge/automerge';
+import { foldLocalIntoRemote, sharesHistory } from '../src/lib/foreign-merge';
+
+// Pure-Node tests for the merge used when two docs share no history (a new
+// device's first sync, or a remote another device rebuilt by compaction). The
+// app-level regression lives in first-sync-merge.spec.ts.
+
+type Loose = Record<string, any>;
+
+const AT = '2031-01-01T00:00:00.000Z';
+const EMPTY: Loose = {
+  cycles: [], objectives: [], keyResults: [], reviews: [], tasks: [], history: [], habits: [],
+  settings: { focusDuration: 25 }, walkthroughState: 'not_seen', timerState: null,
+};
+
+/** A doc made by one change from `init` (so it has its own root puts), then edited in place. */
+function docOf(actor: string, init: Loose, edit?: (d: Loose) => void): Automerge.Doc<Loose> {
+  let doc = Automerge.change(Automerge.init<Loose>({ actor }), (d) => {
+    for (const [k, v] of Object.entries(init)) d[k] = JSON.parse(JSON.stringify(v));
+  });
+  if (edit) doc = Automerge.change(doc, edit);
+  return doc;
+}
+
+const REMOTE_ACTOR = '00'.repeat(16);
+const LOCAL_ACTOR = 'ff'.repeat(16);
+const remoteOf = (edit?: (d: Loose) => void, init: Loose = EMPTY) => docOf(REMOTE_ACTOR, init, edit);
+const localOf = (edit?: (d: Loose) => void, init: Loose = EMPTY) => docOf(LOCAL_ACTOR, init, edit);
+const fold = (remote: Automerge.Doc<Loose>, local: Automerge.Doc<Loose>) =>
+  foldLocalIntoRemote(Automerge, remote as any, local as any) as unknown as Automerge.Doc<Loose>;
+const plain = (doc: unknown): Loose => JSON.parse(JSON.stringify(doc));
+const ids = (list: Array<{ id: string }>) => list.map((x) => x.id);
+
+const habit = (id: string, name = id): Loose => ({ id, name, status: 'in_progress', ticks: [], createdAt: AT, updatedAt: AT });
+const task = (id: string): Loose => ({
+  id, title: id, estimatedPomodoros: 1, completedPomodoros: 0, isCompleted: false, category: 'do', createdAt: AT, todos: [], comments: [],
+});
+const cycle = (id: string, month: number, year: number): Loose => ({ id, name: `${year}-${month}`, month, year, isActive: false, createdAt: AT });
+const objective = (id: string, cycleId: string, order = 0): Loose => ({ id, cycleId, title: id, order, createdAt: AT });
+const focus = (date: string, hour: number): Loose => ({
+  startedAt: `${date}T${String(hour).padStart(2, '0')}:00:00.000Z`,
+  endedAt: `${date}T${String(hour).padStart(2, '0')}:25:00.000Z`,
+  type: 'focus', completed: true,
+});
+
+test.describe('sharesHistory', () => {
+  const root = docOf('11'.repeat(16), EMPTY);
+
+  test('concurrent edits on a common ancestor share history', () => {
+    const a = Automerge.change(Automerge.clone(root), (d) => { d.habits.push(habit('a')); });
+    const b = Automerge.change(Automerge.clone(root), (d) => { d.habits.push(habit('b')); });
+    expect(sharesHistory(Automerge, a as any, b as any)).toBe(true);
+    expect(sharesHistory(Automerge, b as any, a as any)).toBe(true);
+  });
+
+  test('one side ahead of the other shares history', () => {
+    const ahead = Automerge.change(Automerge.clone(root), (d) => { d.habits.push(habit('a')); });
+    expect(sharesHistory(Automerge, root as any, ahead as any)).toBe(true);
+    expect(sharesHistory(Automerge, ahead as any, root as any)).toBe(true);
+  });
+
+  test('docs built separately share none, even with identical content', () => {
+    expect(sharesHistory(Automerge, remoteOf() as any, localOf() as any)).toBe(false);
+  });
+
+  test('an empty doc does not count as foreign', () => {
+    expect(sharesHistory(Automerge, root as any, Automerge.init() as any)).toBe(true);
+    expect(sharesHistory(Automerge, Automerge.init() as any, root as any)).toBe(true);
+  });
+});
+
+test.describe('foldLocalIntoRemote', () => {
+  test('keeps every item from both sides, in place, whichever list would have won a plain merge', () => {
+    const remote = remoteOf((d) => {
+      d.habits.push(habit('h-remote'));
+      d.tasks.push(task('t-remote'));
+      d.cycles.push(cycle('c-remote', 0, 2031));
+      d.objectives.push(objective('o-remote', 'c-remote'));
+      d.keyResults.push({ id: 'kr-remote', objectiveId: 'o-remote', title: 'kr' });
+      d.reviews.push({ id: 'r-remote', cycleId: 'c-remote', weekStartDate: '2031-01-06', entries: [] });
+    });
+    const local = localOf((d) => {
+      d.habits.push(habit('h-local'));
+      d.tasks.push(task('t-local'));
+      d.cycles.push(cycle('c-local', 5, 2031));
+      d.objectives.push(objective('o-local', 'c-local'));
+      d.keyResults.push({ id: 'kr-local', objectiveId: 'o-local', title: 'kr' });
+      d.reviews.push({ id: 'r-local', cycleId: 'c-local', weekStartDate: '2031-06-02', entries: [] });
+    });
+
+    // The failure this guards against: the local lists win a plain merge.
+    expect(plain(Automerge.merge(Automerge.clone(local), remote)).habits.map((h: Loose) => h.id)).toEqual(['h-local']);
+
+    const out = plain(fold(remote, local));
+    expect(ids(out.habits)).toEqual(['h-remote', 'h-local']);
+    expect(ids(out.tasks)).toEqual(['t-remote', 't-local']);
+    expect(ids(out.cycles)).toEqual(['c-remote', 'c-local']);
+    expect(ids(out.objectives)).toEqual(['o-remote', 'o-local']);
+    expect(ids(out.keyResults)).toEqual(['kr-remote', 'kr-local']);
+    expect(ids(out.reviews)).toEqual(['r-remote', 'r-local']);
+  });
+
+  test('an item on both sides keeps the remote version and is not duplicated', () => {
+    const remote = remoteOf((d) => { d.habits.push(habit('h-1', 'Remote name')); });
+    const local = localOf((d) => { d.habits.push(habit('h-1', 'Local name')); });
+    const out = plain(fold(remote, local));
+    expect(out.habits).toHaveLength(1);
+    expect(out.habits[0].name).toBe('Remote name');
+  });
+
+  test("the remote's settings, walkthrough state and timer state win", () => {
+    const remote = remoteOf(undefined, { ...EMPTY, settings: { focusDuration: 33 }, walkthroughState: 'dismissed' });
+    const local = localOf(undefined, { ...EMPTY, settings: { focusDuration: 50 }, walkthroughState: 'not_seen' });
+    const out = plain(fold(remote, local));
+    expect(out.settings.focusDuration).toBe(33);
+    expect(out.walkthroughState).toBe('dismissed');
+  });
+
+  test('a key the remote lacks is created, or copied from the local doc', () => {
+    const remote = docOf(REMOTE_ACTOR, { tasks: [task('t-remote')] });
+    const local = localOf((d) => { d.habits.push(habit('h-local')); }, { ...EMPTY, settings: { focusDuration: 50 } });
+    const out = plain(fold(remote, local));
+    expect(ids(out.tasks)).toEqual(['t-remote']);
+    expect(ids(out.habits)).toEqual(['h-local']);
+    expect(out.settings.focusDuration).toBe(50);
+    expect(out.walkthroughState).toBe('not_seen');
+  });
+
+  test('skips malformed items that have no id', () => {
+    const remote = remoteOf();
+    const local = localOf((d) => { d.habits.push(habit('h-ok'), { name: 'no id' }); });
+    expect(ids(plain(fold(remote, local)).habits)).toEqual(['h-ok']);
+  });
+
+  test('is idempotent: folding the same local doc again adds nothing', () => {
+    const remote = remoteOf((d) => { d.habits.push(habit('h-remote')); });
+    const local = localOf((d) => { d.habits.push(habit('h-local')); d.tasks.push(task('t-local')); });
+    const once = fold(remote, local);
+    const twice = fold(once, local);
+    expect(plain(twice)).toEqual(plain(once));
+  });
+
+  test('does not change the local doc', () => {
+    const remote = remoteOf((d) => { d.habits.push(habit('h-remote')); });
+    const local = localOf((d) => { d.habits.push(habit('h-local')); });
+    const before = plain(local);
+    fold(remote, local);
+    expect(plain(local)).toEqual(before);
+  });
+
+  test('the result shares history with the remote, so a later plain merge keeps both sides', () => {
+    const remote = remoteOf((d) => { d.habits.push(habit('h-1', 'Read')); });
+    const local = localOf();
+    let mine = fold(remote, local);
+    expect(sharesHistory(Automerge, mine as any, remote as any)).toBe(true);
+
+    // This device ticks the habit; the other renames it, on top of what it uploaded.
+    mine = Automerge.change(mine, (d) => { d.habits[0].ticks.push('2031-01-05'); });
+    const phone = Automerge.change(Automerge.clone(remote), (d) => { d.habits[0].name = 'Read 20 pages'; });
+    const merged = plain(Automerge.merge(mine, phone));
+    expect(merged.habits[0]).toMatchObject({ name: 'Read 20 pages', ticks: ['2031-01-05'] });
+  });
+
+  test('saves as one loadable snapshot', () => {
+    const remote = remoteOf((d) => { d.habits.push(habit('h-remote')); });
+    const local = localOf((d) => { d.habits.push(habit('h-local')); });
+    const bytes = Automerge.save(fold(remote, local));
+    expect(ids(plain(Automerge.load<Loose>(bytes)).habits)).toEqual(['h-remote', 'h-local']);
+  });
+
+  test.describe('cycles', () => {
+    test('a local cycle for a month the remote has is adopted by the remote cycle: goals and reviews move under it', () => {
+      const remote = remoteOf((d) => {
+        d.cycles.push(cycle('c-remote', 0, 2031));
+        d.objectives.push(objective('o-remote', 'c-remote'));
+      });
+      const local = localOf((d) => {
+        d.cycles.push(cycle('c-local', 0, 2031));
+        d.objectives.push(objective('o-local', 'c-local', 1));
+        d.reviews.push({ id: 'r-local', cycleId: 'c-local', weekStartDate: '2031-01-06', entries: [] });
+      });
+      const out = plain(fold(remote, local));
+      expect(ids(out.cycles)).toEqual(['c-remote']);
+      expect(out.objectives.map((o: Loose) => [o.id, o.cycleId])).toEqual([
+        ['o-remote', 'c-remote'],
+        ['o-local', 'c-remote'],
+      ]);
+      expect(out.reviews[0].cycleId).toBe('c-remote');
+    });
+
+    test('a local cycle for another month is kept as it is', () => {
+      const remote = remoteOf((d) => { d.cycles.push(cycle('c-remote', 0, 2031)); });
+      const local = localOf((d) => {
+        d.cycles.push(cycle('c-local', 1, 2031));
+        d.objectives.push(objective('o-local', 'c-local'));
+      });
+      const out = plain(fold(remote, local));
+      expect(ids(out.cycles)).toEqual(['c-remote', 'c-local']);
+      expect(out.objectives[0].cycleId).toBe('c-local');
+    });
+
+    test('the same month in another year is not the same cycle', () => {
+      const remote = remoteOf((d) => { d.cycles.push(cycle('c-remote', 0, 2031)); });
+      const local = localOf((d) => { d.cycles.push(cycle('c-local', 0, 2032)); });
+      expect(ids(plain(fold(remote, local)).cycles)).toEqual(['c-remote', 'c-local']);
+    });
+
+    test('a cycle both sides already have (same id) is not duplicated or remapped', () => {
+      const remote = remoteOf((d) => { d.cycles.push(cycle('c-1', 0, 2031)); });
+      const local = localOf((d) => {
+        d.cycles.push(cycle('c-1', 0, 2031));
+        d.objectives.push(objective('o-local', 'c-1'));
+      });
+      const out = plain(fold(remote, local));
+      expect(ids(out.cycles)).toEqual(['c-1']);
+      expect(out.objectives[0].cycleId).toBe('c-1');
+    });
+  });
+
+  test.describe('history', () => {
+    const day = '2031-01-10';
+
+    test('a day only the local doc has is added', () => {
+      const remote = remoteOf();
+      const local = localOf((d) => {
+        d.history.push({ date: day, completedPomodoros: 1, totalFocusMinutes: 25, tasksCompleted: 1, sessions: [focus(day, 9)] });
+      });
+      expect(plain(fold(remote, local)).history).toEqual(plain(local).history);
+    });
+
+    test('on a shared day the sessions are united and the totals add up', () => {
+      const remote = remoteOf((d) => {
+        d.history.push({ date: day, completedPomodoros: 2, totalFocusMinutes: 50, tasksCompleted: 1, sessions: [focus(day, 8), focus(day, 9)] });
+      });
+      const local = localOf((d) => {
+        d.history.push({
+          date: day, completedPomodoros: 2, totalFocusMinutes: 50, tasksCompleted: 3,
+          sessions: [focus(day, 9), focus(day, 14), { ...focus(day, 15), type: 'break' }],
+        });
+      });
+      const out = plain(fold(remote, local));
+      expect(out.history).toHaveLength(1);
+      const rec = out.history[0];
+      // 9:00 is on both sides; 14:00 and the 15:00 break are new.
+      expect(rec.sessions).toHaveLength(4);
+      // One new focus session: +1 pomodoro, +25 minutes. Tasks: the larger count.
+      expect(rec.completedPomodoros).toBe(3);
+      expect(rec.totalFocusMinutes).toBe(75);
+      expect(rec.tasksCompleted).toBe(3);
+    });
+
+    test('a shared day whose local sessions are all on the remote adds nothing', () => {
+      const same = { date: day, completedPomodoros: 1, totalFocusMinutes: 25, tasksCompleted: 0, sessions: [focus(day, 9)] };
+      const remote = remoteOf((d) => { d.history.push(same); });
+      const local = localOf((d) => { d.history.push(same); });
+      expect(plain(fold(remote, local)).history).toEqual([same]);
+    });
+  });
+});

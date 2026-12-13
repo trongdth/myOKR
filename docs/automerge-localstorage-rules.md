@@ -91,6 +91,7 @@ history**. Consequences you must preserve:
 - Therefore compaction sets `FORCE_SYNC_OVERWRITE_FLAG`; while set, `syncWithDropbox` **replaces** the remote instead of merging, then clears the flag only after a successful upload.
 - In `syncWithDropbox`, read the flag **after** `await getAutomergeBinary()` — that await guarantees init (and any compaction) has finished setting it.
 - This force-overwrite assumes a **single device**. If multi-device sync is ever added, this design must be revisited first.
+- The same lottery hits any merge of docs that share no history, not only after compaction: a new device's first sync (its doc is only its own migration), or a remote another device rebuilt by compaction. `mergeExternalBinary` therefore never plain-merges them. It detects the case (`sharesHistory`, `src/lib/foreign-merge.ts`) and instead adopts the remote doc and pushes the local items into its lists in place, by id (`foldLocalIntoRemote`). Nothing is dropped from either side; for an item both sides have, the remote version stays, so an unsynced local edit to a shared item is not kept; a local cycle for a month the remote has is adopted by the remote's cycle, with its goals and reviews moved under it. The result extends the remote's history, so later syncs are ordinary merges. Keep this path a pure function, persist it as one full snapshot (rule 4), and let it throw rather than fall back to a plain merge.
 
 ### 7. No `undefined` enters the doc
 
@@ -136,8 +137,10 @@ When mutating a single item (e.g. completing a pomodoro on an active task, toggl
   (rules 1–2, 10), `tests/pomodoro-storage.spec.ts`, `tests/habit-storage.spec.ts` and
   `tests/habit-writes-in-place.spec.ts` (rule 11, including merges with another
   device's edits), `tests/sync-upload-failure.spec.ts` (a failed upload after a
-  merge still reloads views), `tests/migration.spec.ts`, `tests/walkthrough.spec.ts`
-  (rule 3).
+  merge still reloads views), `tests/first-sync-merge.spec.ts` and
+  `tests/first-sync-fold.spec.ts` (rule 6: a doc with no shared history keeps
+  every cloud and local item), `tests/migration.spec.ts`,
+  `tests/walkthrough.spec.ts` (rule 3).
 - Playwright specs run in Node, so they can `import * as Automerge from
 '@automerge/automerge'` directly to build fixture binaries and decode what
   the app persisted.
