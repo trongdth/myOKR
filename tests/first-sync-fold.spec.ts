@@ -76,6 +76,21 @@ test.describe('sharesHistory', () => {
     expect(sharesHistory(Automerge, mineOtherWay as any, remote as any)).toBe(true);
   });
 
+  test('the answer does not depend on which doc is the larger one', () => {
+    let big = remoteOf();
+    for (let i = 0; i < 40; i++) big = Automerge.change(big, (d) => { d.habits.push(habit(`h-${i}`)); });
+    const small = localOf();
+    expect(sharesHistory(Automerge, big as any, small as any)).toBe(false);
+    expect(sharesHistory(Automerge, small as any, big as any)).toBe(false);
+    // The small doc is an ancestor of the big one: shared, again in both orders.
+    const grown = Automerge.change(Automerge.clone(small), (d) => { d.habits.push(habit('h-new')); });
+    let bigger = grown;
+    for (let i = 0; i < 40; i++) bigger = Automerge.change(bigger, (d) => { d.habits.push(habit(`g-${i}`)); });
+    const concurrent = Automerge.change(Automerge.clone(small), (d) => { d.habits.push(habit('h-side')); });
+    expect(sharesHistory(Automerge, bigger as any, concurrent as any)).toBe(true);
+    expect(sharesHistory(Automerge, concurrent as any, bigger as any)).toBe(true);
+  });
+
   test('an empty doc does not count as foreign', () => {
     expect(sharesHistory(Automerge, root as any, Automerge.init() as any)).toBe(true);
     expect(sharesHistory(Automerge, Automerge.init() as any, root as any)).toBe(true);
@@ -204,6 +219,30 @@ test.describe('foldLocalIntoRemote', () => {
     const out = plain(fold(local, remote));
     expect(ids(out.projects)).toEqual(['p-local']);
     expect(ids(out.toString as any)).toEqual(['x-local']);
+  });
+
+  test('a list under a key named like a prototype member on both sides keeps the remote list and does not throw', () => {
+    const remote = remoteOf((d) => { d['toString'] = [{ id: 'a' }]; });
+    const local = localOf((d) => { d['toString'] = [{ id: 'b' }]; d.habits.push(habit('h-local')); });
+    const out = plain(fold(local, remote));
+    expect(ids(out.toString as any)).toEqual(['a']);
+    expect(ids(out.habits)).toEqual(['h-local']);
+  });
+
+  test('a local doc that holds ImmutableStrings (merged from mobile before) is read as plain values', () => {
+    const s = (x: string) => new Automerge.ImmutableString(x);
+    const local = localOf((d) => { d.habits.push({ id: s('h-1'), name: s('Read'), status: s('in_progress'), ticks: [], createdAt: s(AT), updatedAt: s(AT) }); });
+    const remote = remoteOf((d) => { d.habits.push(habit('h-1', 'Remote name')); });
+    const out = plain(fold(local, remote));
+    expect(out.habits).toHaveLength(1);
+    expect(out.habits[0].name).toBe('Remote name');
+  });
+
+  test('a root key that cannot be folded safely (constructor, prototype) does not stop the rest', () => {
+    const local = localOf((d) => { d['prototype'] = [{ id: 'x' }]; d.habits.push(habit('h-local')); });
+    const out = plain(fold(local, remoteOf()));
+    expect(ids(out.habits)).toEqual(['h-local']);
+    expect(({} as Record<string, unknown>).x).toBeUndefined(); // nothing leaked onto Object.prototype
   });
 
   test('is idempotent: folding the same local doc again adds nothing', () => {
@@ -354,7 +393,7 @@ test.describe('foldLocalIntoRemote', () => {
       const folded = fold(local, remote);
       const elapsed = Date.now() - started;
 
-      // Looking each local day up in the remote list was quadratic: about 8 s for 1000 days, 30 s for 2000.
+      // Reading the days through the doc's proxy for each local record cost about 8 s for 1000 days (30 s for 2000).
       expect(elapsed).toBeLessThan(1000);
       const out = plain(folded);
       expect(out.history).toHaveLength(days);
@@ -394,7 +433,8 @@ test.describe('foldLocalIntoRemote', () => {
     test('the minutes of a new session are the time it ran', () => {
       const long = { startedAt: `${day}T14:00:00.000Z`, endedAt: `${day}T14:40:00.000Z`, type: 'focus', completed: true };
       const remote = remoteOf((d) => { d.history.push({ date: day, completedPomodoros: 1, totalFocusMinutes: 25, tasksCompleted: 0, sessions: [focus(day, 9)] }); });
-      const local = localOf((d) => { d.history.push({ date: day, completedPomodoros: 2, totalFocusMinutes: 65, tasksCompleted: 0, sessions: [focus(day, 9), long] }); });
+      // Zero totals here, so a wrong minutes figure cannot hide behind the larger of the two sides.
+      const local = localOf((d) => { d.history.push({ date: day, completedPomodoros: 0, totalFocusMinutes: 0, tasksCompleted: 0, sessions: [focus(day, 9), long] }); });
       expect(plain(fold(local, remote)).history[0]).toMatchObject({ completedPomodoros: 2, totalFocusMinutes: 65 });
     });
 
@@ -479,6 +519,30 @@ test.describe('foldLocalIntoRemote', () => {
       const local = localOf((d) => { d.reviews.push(review('r-done', WEEK, true), review('r1', '2031-01-13', true)); });
       const out = plain(fold(local, remote));
       expect(out.reviews.map((r: Loose) => [r.id, r.weekStartDate])).toEqual([['r-done', WEEK], ['r1', '2031-01-13']]);
+    });
+
+    test("a finished review that replaces the remote's draft follows the adopted cycle too", () => {
+      const remote = remoteOf((d) => {
+        d.cycles.push(cycle('c-remote', 0, 2031));
+        d.reviews.push(review('r-remote', WEEK, false, 'c-remote'));
+      });
+      const local = localOf((d) => {
+        d.cycles.push(cycle('c-local', 0, 2031));
+        d.reviews.push(review('r-local', WEEK, true, 'c-local'));
+      });
+      const out = plain(fold(local, remote));
+      expect(out.reviews.map((r: Loose) => [r.id, r.cycleId])).toEqual([['r-local', 'c-remote']]);
+    });
+
+    test('two finished reviews of a new week on this device: the first one is kept', () => {
+      const local = localOf((d) => { d.reviews.push(review('r-1', WEEK, true), review('r-2', WEEK, true)); });
+      expect(ids(plain(fold(local, remoteOf())).reviews)).toEqual(['r-1']);
+    });
+
+    test("the id of the review that replaced a draft is taken: a later review with it is the same review", () => {
+      const remote = remoteOf((d) => { d.reviews.push(review('r1', WEEK, false)); });
+      const local = localOf((d) => { d.reviews.push(review('a', WEEK, true), review('a', '2031-01-13', true)); });
+      expect(plain(fold(local, remote)).reviews.map((r: Loose) => [r.id, r.weekStartDate])).toEqual([['a', WEEK]]);
     });
 
     test('reviews of different weeks are all kept, and follow an adopted cycle', () => {

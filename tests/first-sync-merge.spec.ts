@@ -287,5 +287,7 @@ test.describe('a merge with shared history is unchanged', () => {
     const habit = (await snapshot(page)).habits.find((h: Loose) => h.id === 'h-base');
     expect(habit).toMatchObject({ name: 'Read 20 pages', ticks: ['2031-01-05'] });
     expect(await persistedChunks(page)).toBe(1);
+    // Only a fold keeps the pre-fold file; an ordinary merge leaves it alone.
+    expect(await mockFile(page, 'myokr-data.automerge.pre-fold.bak')).toBeNull();
   });
 });

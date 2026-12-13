@@ -7,16 +7,18 @@
  * becomes invisible, so a list of cloud items, or of local ones, could vanish.
  *
  * Instead the remote becomes the base and the local items are pushed into its
- * lists in place. No item from either side is dropped: items are told apart by
+ * lists in place. No item from either side is lost: items are told apart by
  * id, or by content when they have none. Where both sides have the same item,
- * the remote version stays. The result extends the remote's history, so every
- * later sync is an ordinary merge again.
+ * the remote version stays. (A week keeps one review, and a local cycle for a
+ * month the remote has is adopted by the remote's.) The result extends the
+ * remote's history, so every later sync is an ordinary merge again.
  *
  * Pure: no storage or Tauri imports. The Automerge namespace is a parameter
  * (the app loads it lazily), so pure-Node tests can pass their own.
  */
 import type * as AutomergeType from '@automerge/automerge';
 import type { AppState } from './automerge-storage';
+import { isDraftReview } from './review-weeks';
 
 type AutomergeLib = typeof import('@automerge/automerge');
 type Doc = AutomergeType.Doc<AppState>;
@@ -27,17 +29,17 @@ const FOLD_MESSAGE = 'Merge local data into a remote doc with no shared history'
 /**
  * True when the two docs have at least one change in common (a common
  * ancestor, or one is ahead of the other). Containment of a whole doc is two
- * head lookups. Otherwise the scan lists the metadata of every change of `a`
- * (no ops are decoded) until one is found in `b`. It must not stop at the
- * first change: a doc that once absorbed an unrelated one has two roots. The
- * scan is linear in the history of `a`, so pass the smaller doc as `a`; the
- * answer is the same either way.
+ * head lookups. Otherwise the scan lists the metadata of every change of the
+ * doc with fewer changes (no ops are decoded) until one is found in the other.
+ * It must not stop at the first change: a doc that once absorbed an unrelated
+ * one has two roots. The answer is the same for either argument order.
  */
 export function sharesHistory(Automerge: AutomergeLib, a: Doc, b: Doc): boolean {
   if (Automerge.hasHeads(a, Automerge.getHeads(b))) return true;
   if (Automerge.hasHeads(b, Automerge.getHeads(a))) return true;
-  for (const meta of Automerge.getChangesMetaSince(a, [])) {
-    if (Automerge.hasHeads(b, [meta.hash])) return true;
+  const [small, large] = Automerge.stats(a).numChanges <= Automerge.stats(b).numChanges ? [a, b] : [b, a];
+  for (const meta of Automerge.getChangesMetaSince(small, [])) {
+    if (Automerge.hasHeads(large, [meta.hash])) return true;
   }
   return false;
 }
@@ -118,7 +120,7 @@ const own = (o: Loose, key: string): boolean => Object.prototype.hasOwnProperty.
 /** Keys `sanitizeForAutomerge` drops too. */
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-/** Adding many values one by one is slow; one call per chunk is about twice as fast. */
+/** Adding many values one by one is slow; one call per chunk is about 1.6 times faster. */
 const CHUNK = 500;
 function pushAll(list: Loose[], items: Loose[]): void {
   for (let i = 0; i < items.length; i += CHUNK) list.push(...items.slice(i, i + CHUNK));
@@ -174,7 +176,8 @@ function foldOther(t: Target, key: string, value: unknown): void {
   if (there === undefined || (there === null && value !== null)) {
     t.draft[key] = value;
     t.view[key] = value;
-  } else if (Array.isArray(value) && Array.isArray(there)) {
+  } else if (Array.isArray(value) && Array.isArray(there) && !(key in Object.prototype)) {
+    // (The doc's proxy answers `toString` and the like with the inherited method, not the list.)
     pushMissing(t, key, value);
   }
 }
@@ -256,7 +259,6 @@ const weekOf = (r: unknown): string | null => {
   const week = r && typeof r === 'object' ? (r as Loose).weekStartDate : null;
   return typeof week === 'string' && week ? week : null;
 };
-const isDraft = (r: Loose): boolean => !r.completedAt;
 
 /** `haveIds` after a review is swapped for another: the old id is free again, the new one taken. */
 function swapId(haveIds: Set<string>, was: Loose, now: Loose): void {
@@ -282,7 +284,7 @@ function foldReviews(t: Target, items: unknown, cycleIds: Map<string, string>): 
     else haveContent.add(contentKey(r));
     const week = weekOf(r);
     const at = week ? atWeek.get(week) : undefined;
-    if (week && (at === undefined || (isDraft(list.view[at]) && !isDraft(r)))) atWeek.set(week, i);
+    if (week && (at === undefined || (isDraftReview(list.view[at]) && !isDraftReview(r)))) atWeek.set(week, i);
   });
 
   const fresh: Loose[] = [];
@@ -293,7 +295,7 @@ function foldReviews(t: Target, items: unknown, cycleIds: Map<string, string>): 
     if (week) {
       const at = atWeek.get(week);
       if (at !== undefined) {
-        if (isDraft(list.view[at]) && !isDraft(item)) {
+        if (isDraftReview(list.view[at]) && !isDraftReview(item)) {
           swapId(haveIds, list.view[at], item);
           list.draft[at] = item;
           list.view[at] = item;
@@ -302,7 +304,7 @@ function foldReviews(t: Target, items: unknown, cycleIds: Map<string, string>): 
       }
       const earlier = freshAtWeek.get(week);
       if (earlier !== undefined) {
-        if (isDraft(fresh[earlier]) && !isDraft(item)) {
+        if (isDraftReview(fresh[earlier]) && !isDraftReview(item)) {
           swapId(haveIds, fresh[earlier], item);
           fresh[earlier] = item;
         }

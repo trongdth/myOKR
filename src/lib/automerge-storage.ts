@@ -52,7 +52,8 @@ export const AUTOMERGE_FILE = 'myokr-data.automerge';
 const BACKUP_FILE = 'myokr-data.automerge.bak';
 // The local file as it was just before a doc that shares no history with the
 // remote was folded into it (the one merge that drops this device's own history).
-// Unlike BACKUP_FILE it is not overwritten by the next merge 15 minutes later.
+// An ordinary merge, which rewrites BACKUP_FILE every sync, never touches it; only
+// the next such fold does.
 const PRE_FOLD_FILE = 'myokr-data.automerge.pre-fold.bak';
 // Where an unloadable main file is stashed before recovery overwrites it.
 // Kept on disk so the data stays recoverable offline (chunk-by-chunk
@@ -545,11 +546,7 @@ export function mergeExternalBinary(remoteBinary: Uint8Array): Promise<Uint8Arra
         // through a plain merge: every root key would be a conflict with an
         // unpredictable winner, and the loser's whole list becomes invisible
         // (rule 6). Adopt the remote and add the local items to it instead.
-        // The scan walks the changes of its first doc, so give it the smaller one.
-        const localIsSmaller = !persistedBuffer || persistedBuffer.length <= remoteBinary.length;
-        const related = timed('sharesHistory', () => (localIsSmaller
-          ? sharesHistory(Automerge, localDoc, remoteDoc)
-          : sharesHistory(Automerge, remoteDoc, localDoc)));
+        const related = timed('sharesHistory', () => sharesHistory(Automerge, localDoc, remoteDoc));
         let merged: AutomergeType.Doc<AppState>;
         if (related) {
           merged = Automerge.merge(localDoc, remoteDoc);
