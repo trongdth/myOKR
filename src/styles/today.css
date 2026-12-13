@@ -844,11 +844,17 @@
   color: var(--text-primary);
 }
 
+/* RFC 0003: last week's review status, a quiet link (never a count). */
 .today-review-callout {
   margin-top: auto;
-  padding-top: 8px;
+  align-self: flex-start;
+  padding: 8px 0 0;
+  border: none;
+  background: none;
+  font-family: inherit;
   font-size: var(--text-sm);
   font-weight: 500;
+  text-align: left;
   color: var(--color-primary);
   cursor: pointer;
   display: inline-flex;
@@ -859,6 +865,12 @@
 
 .today-review-callout:hover {
   color: color-mix(in srgb, var(--color-primary), white 18%);
+}
+
+.today-review-callout:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 /* Responsive — 2a/2b tiers */
@@ -894,12 +906,13 @@
   }
 }
 
-/* ===== RFC 0002: shared prompt slot / drift nudge =====
+/* ===== Shared prompt slot: RFC 0002 drift nudge, RFC 0003 weekly review =====
    A flat hairline surface. No colored edge: it would sit next to the Up next
    category stripes and read as a priority. Pace status is a text label in its
    semantic token, grey at 0% (ADR-0020). Ghost buttons only: Start focus stays
    the one primary action on Day plan. */
-.drift-nudge {
+.drift-nudge,
+.review-nudge {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -912,7 +925,8 @@
   min-width: 0;
 }
 
-.drift-nudge-text {
+.drift-nudge-text,
+.review-nudge-text {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -927,7 +941,8 @@
   min-width: 0;
 }
 
-.drift-nudge-title {
+.drift-nudge-title,
+.review-nudge-title {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -955,7 +970,8 @@
   color: var(--text-muted);
 }
 
-.drift-nudge-summary {
+.drift-nudge-summary,
+.review-nudge-summary {
   margin: 0;
   font-size: var(--text-sm);
   line-height: 1.45;
@@ -964,7 +980,8 @@
 }
 
 .drift-nudge-actions,
-.drift-nudge-form {
+.drift-nudge-form,
+.review-nudge-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -995,7 +1012,8 @@
   box-shadow: 0 0 0 3px var(--color-focus-soft);
 }
 
-.drift-nudge-btn {
+.drift-nudge-btn,
+.review-nudge-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1015,13 +1033,15 @@
     color var(--transition-fast);
 }
 
-.drift-nudge-btn:hover:not(:disabled) {
+.drift-nudge-btn:hover:not(:disabled),
+.review-nudge-btn:hover {
   background: var(--bg-hover);
   border-color: var(--border-strong);
   color: var(--text-primary);
 }
 
-.drift-nudge-btn:focus-visible {
+.drift-nudge-btn:focus-visible,
+.review-nudge-btn:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
@@ -1060,9 +1080,64 @@
   box-shadow: 0 0 0 2px var(--color-focus-border);
 }
 
+/* RFC 0003: last week's One change under the slot. A quiet text line, not a
+   card and not a prompt: one line, the full text in its tooltip. */
+.today-one-change {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 4px;
+}
+
+.today-one-change-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.today-one-change-answer {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.today-one-change-hide {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.today-one-change-hide:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.today-one-change-hide:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
 @media (max-width: 900px) {
   .drift-nudge-actions,
-  .drift-nudge-form {
+  .drift-nudge-form,
+  .review-nudge-actions {
     width: 100%;
     justify-content: flex-end;
   }
