@@ -542,12 +542,21 @@ export function mergeExternalBinary(remoteBinary: Uint8Array): Promise<Uint8Arra
         // unpredictable winner, and the loser's whole list becomes invisible
         // (rule 6). Adopt the remote and add the local items to it instead.
         const related = timed('sharesHistory', () => sharesHistory(Automerge, localDoc, remoteDoc));
-        if (!related) {
-          console.warn('[automerge] remote shares no history with this device: adopting it and keeping local items by id');
+        let merged: AutomergeType.Doc<AppState>;
+        if (related) {
+          merged = Automerge.merge(localDoc, remoteDoc);
+        } else {
+          console.warn('[automerge] remote shares no history with this device: adopting it and adding the local items to it');
+          try {
+            merged = timed('fold(local into remote)', () => foldLocalIntoRemote(Automerge, localDoc, remoteDoc));
+          } catch (foldErr) {
+            // Fail closed. Nothing has changed yet (currentDoc and persistedBuffer are set
+            // below), and a plain merge would lose a whole list, so the sync stops here.
+            console.error('Failed to add the local data to the remote doc:', foldErr);
+            const reason = foldErr instanceof Error ? foldErr.message : String(foldErr);
+            throw new Error(`Could not combine the cloud data with this device's data, so nothing was changed. (${reason})`);
+          }
         }
-        const merged = related
-          ? Automerge.merge(localDoc, remoteDoc)
-          : timed('fold(local into remote)', () => foldLocalIntoRemote(Automerge, localDoc, remoteDoc));
         currentDoc = merged;
         // Persist as ONE full snapshot, not appended incremental chunks: a
         // merge can pull in a large foreign history (e.g. a remote written

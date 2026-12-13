@@ -30,7 +30,8 @@ const FOLD_MESSAGE = 'Merge local data into a remote doc with no shared history'
  * head lookups. Otherwise the scan lists the metadata of every change of
  * `local` (no ops are decoded) until one is found in `remote`: a hit at the
  * first change for concurrent edits, every change for unrelated docs. That is
- * linear in the history and small next to the load, merge and save around it.
+ * linear in the history, and small next to loading the remote, which the sync
+ * has already done.
  */
 export function sharesHistory(Automerge: AutomergeLib, local: Doc, remote: Doc): boolean {
   if (Automerge.hasHeads(local, Automerge.getHeads(remote))) return true;
@@ -42,54 +43,87 @@ export function sharesHistory(Automerge: AutomergeLib, local: Doc, remote: Doc):
 }
 
 /** Root keys with a rule of their own; every other key goes through `foldOther`. */
-const OWN_RULE = new Set(['cycles', 'objectives', 'keyResults', 'reviews', 'tasks', 'habits', 'history', 'timerState']);
+const OWN_RULE = new Set<keyof AppState>(['cycles', 'objectives', 'keyResults', 'reviews', 'tasks', 'habits', 'history', 'timerState']);
+
+/** What the fold changes, and a plain copy of it that follows every write. */
+interface Target {
+  /** The remote doc, inside its change. Writes go here. */
+  draft: Loose;
+  /**
+   * A plain copy of the remote, kept in step with every write. Every lookup
+   * reads this one: a remote written by mobile holds scalar strings, which the
+   * doc returns as ImmutableString objects, not strings (an id would not look
+   * like an id), and reading through the doc is slow.
+   */
+  view: Loose;
+}
+
+const plainCopy = (doc: Doc): Loose => JSON.parse(JSON.stringify(doc));
 
 /** The remote doc, plus every item of the local doc it does not have. The local doc is left as it was. */
 export function foldLocalIntoRemote(Automerge: AutomergeLib, local: Doc, remote: Doc): Doc {
-  // A plain copy: values of another doc cannot be assigned into this one. It
-  // also drops `undefined`, which Automerge refuses (rule 7).
-  const mine = JSON.parse(JSON.stringify(local)) as Loose;
+  // Plain copies: values of another doc cannot be assigned into this one, and
+  // the JSON round trip also drops `undefined`, which Automerge refuses (rule 7).
+  const mine = plainCopy(local);
+  const view = plainCopy(remote);
   return Automerge.change(remote, FOLD_MESSAGE, (d) => {
-    const state = d as unknown as Loose;
-    const cycleIds = foldCycles(state, mine.cycles);
-    pushMissing(state, 'objectives', mine.objectives, (o) => remapCycleId(o, cycleIds));
-    pushMissing(state, 'keyResults', mine.keyResults);
-    pushMissing(state, 'reviews', mine.reviews, (r) => remapCycleId(r, cycleIds));
-    pushMissing(state, 'tasks', mine.tasks);
-    pushMissing(state, 'habits', mine.habits);
-    foldHistory(state, mine.history);
+    const t: Target = { draft: d as unknown as Loose, view };
+    const cycleIds = foldCycles(t, mine.cycles);
+    pushMissing(t, 'objectives', mine.objectives, (o) => remapCycleId(o, cycleIds));
+    pushMissing(t, 'keyResults', mine.keyResults);
+    foldReviews(t, mine.reviews, cycleIds);
+    pushMissing(t, 'tasks', mine.tasks);
+    pushMissing(t, 'habits', mine.habits);
+    foldHistory(t, mine.history);
     // The live timer is this device's (it lives in localStorage); the doc field is a leftover.
-    if (mine.timerState !== undefined && JSON.stringify(mine.timerState) !== JSON.stringify(state.timerState ?? null)) {
-      state.timerState = mine.timerState;
+    if (mine.timerState !== undefined && JSON.stringify(mine.timerState) !== JSON.stringify(view.timerState ?? null)) {
+      t.draft.timerState = mine.timerState;
+      view.timerState = mine.timerState;
     }
     // Any other root key (settings, walkthrough state, or one a newer build adds)
     // is folded generically, so a new key is never silently dropped.
     for (const key of Object.keys(mine)) {
-      if (!OWN_RULE.has(key)) foldOther(state, key, mine[key]);
+      if (!OWN_RULE.has(key as keyof AppState)) foldOther(t, key, mine[key]);
     }
   });
 }
 
-const hasId = (x: unknown): x is Loose => !!x && typeof (x as Loose).id === 'string';
+/** An id is a non-empty string: the loaders give a blank id a random one, so such an item has none. */
+const hasId = (x: unknown): x is Loose & { id: string } =>
+  !!x && typeof (x as Loose).id === 'string' && (x as Loose).id.trim() !== '';
 
 /** An item with no id is told apart by its content. */
 const contentKey = (x: unknown): string => JSON.stringify(x);
 
+/** Adding many values one by one is slow; one call per chunk is about twice as fast. */
+const CHUNK = 500;
+function pushAll(list: Loose[], items: Loose[]): void {
+  for (let i = 0; i < items.length; i += CHUNK) list.push(...items.slice(i, i + CHUNK));
+}
+
+/** The root list `key` in both copies, created only when the remote lacks it (rule 11). */
+function ensureList(t: Target, key: string): { draft: Loose[]; view: Loose[] } {
+  if (!Array.isArray(t.view[key])) {
+    t.draft[key] = [];
+    t.view[key] = [];
+  }
+  return { draft: t.draft[key], view: t.view[key] };
+}
+
 /**
- * Push the items the list lacks, by id or else by content, creating the list
- * only when it is absent (rule 11). `adjust` fixes up an item before it is
- * compared and pushed.
+ * Push the items the list lacks, by id or else by content. `adjust` fixes up
+ * an item before it is compared and pushed.
  */
-function pushMissing(state: Loose, key: string, items: unknown, adjust?: (item: Loose) => void): void {
+function pushMissing(t: Target, key: string, items: unknown, adjust?: (item: Loose) => void): void {
   if (!Array.isArray(items) || items.length === 0) return;
-  if (!Array.isArray(state[key])) state[key] = [];
-  const list = state[key];
+  const list = ensureList(t, key);
   const haveIds = new Set<string>();
   const haveContent = new Set<string>();
-  for (const existing of list) {
+  for (const existing of list.view) {
     if (hasId(existing)) haveIds.add(existing.id);
     else haveContent.add(contentKey(existing));
   }
+  const fresh: Loose[] = [];
   for (const item of items) {
     if (item && typeof item === 'object') adjust?.(item);
     if (hasId(item)) {
@@ -100,15 +134,21 @@ function pushMissing(state: Loose, key: string, items: unknown, adjust?: (item: 
       if (haveContent.has(content)) continue;
       haveContent.add(content);
     }
-    list.push(item);
+    fresh.push(item);
   }
+  pushAll(list.draft, fresh);
+  pushAll(list.view, fresh);
 }
 
 /** A root key without a rule of its own: lists are united, anything else keeps the remote's value, a key the remote lacks is copied. */
-function foldOther(state: Loose, key: string, value: unknown): void {
+function foldOther(t: Target, key: string, value: unknown): void {
   if (value === undefined) return;
-  if (state[key] === undefined) state[key] = value;
-  else if (Array.isArray(value) && Array.isArray(state[key])) pushMissing(state, key, value);
+  if (t.view[key] === undefined) {
+    t.draft[key] = value;
+    t.view[key] = value;
+  } else if (Array.isArray(value) && Array.isArray(t.view[key])) {
+    pushMissing(t, key, value);
+  }
 }
 
 function monthKey(c: Loose): string | null {
@@ -123,20 +163,20 @@ function monthKey(c: Loose): string | null {
  * adopt: twins on this device are all kept as they were. Returns local id ->
  * remote id for the adopted ones.
  */
-function foldCycles(state: Loose, items: unknown): Map<string, string> {
+function foldCycles(t: Target, items: unknown): Map<string, string> {
   const remap = new Map<string, string>();
   if (!Array.isArray(items) || items.length === 0) return remap;
-  if (!Array.isArray(state.cycles)) state.cycles = [];
+  const list = ensureList(t, 'cycles');
 
   const haveIds = new Set<string>();
   const haveContent = new Set<string>();
   const withGoals = new Set<string>();
-  for (const o of Array.isArray(state.objectives) ? state.objectives : []) {
+  for (const o of Array.isArray(t.view.objectives) ? t.view.objectives : []) {
     if (o && typeof o.cycleId === 'string') withGoals.add(o.cycleId);
   }
   // Per month, the remote cycle to adopt: one that has goals, then the oldest, then the lowest id.
   const adopt = new Map<string, Loose>();
-  for (const c of state.cycles) {
+  for (const c of list.view) {
     if (!hasId(c)) {
       haveContent.add(contentKey(c));
       continue;
@@ -146,6 +186,7 @@ function foldCycles(state: Loose, items: unknown): Map<string, string> {
     if (key && (!adopt.has(key) || beats(c, adopt.get(key)!, withGoals))) adopt.set(key, c);
   }
 
+  const fresh: Loose[] = [];
   for (const c of items) {
     if (hasId(c)) {
       if (haveIds.has(c.id)) continue;
@@ -161,8 +202,10 @@ function foldCycles(state: Loose, items: unknown): Map<string, string> {
       if (haveContent.has(content)) continue;
       haveContent.add(content);
     }
-    state.cycles.push(c);
+    fresh.push(c);
   }
+  pushAll(list.draft, fresh);
+  pushAll(list.view, fresh);
   return remap;
 }
 
@@ -181,6 +224,68 @@ function remapCycleId(item: Loose, remap: Map<string, string>): void {
   if (to) item.cycleId = to;
 }
 
+const weekOf = (r: unknown): string | null => {
+  const week = r && typeof r === 'object' ? (r as Loose).weekStartDate : null;
+  return typeof week === 'string' && week ? week : null;
+};
+const isDraft = (r: Loose): boolean => !r.completedAt;
+
+/**
+ * The app keeps one review per week, and finishing one replaces a draft
+ * (`saveCompletedReview`), so a week is a review's identity, not its id. A
+ * week the remote already has keeps its review, except that this device's
+ * finished review replaces the remote's draft. Reviews of other weeks are
+ * added like any item.
+ */
+function foldReviews(t: Target, items: unknown, cycleIds: Map<string, string>): void {
+  if (!Array.isArray(items) || items.length === 0) return;
+  const list = ensureList(t, 'reviews');
+  const haveIds = new Set<string>();
+  const haveContent = new Set<string>();
+  const atWeek = new Map<string, number>();
+  list.view.forEach((r, i) => {
+    if (hasId(r)) haveIds.add(r.id);
+    else haveContent.add(contentKey(r));
+    const week = weekOf(r);
+    const at = week ? atWeek.get(week) : undefined;
+    if (week && (at === undefined || (isDraft(list.view[at]) && !isDraft(r)))) atWeek.set(week, i);
+  });
+
+  const fresh: Loose[] = [];
+  const freshAtWeek = new Map<string, number>();
+  for (const item of items) {
+    if (item && typeof item === 'object') remapCycleId(item, cycleIds);
+    if (hasId(item) && haveIds.has(item.id)) continue;
+    const week = weekOf(item);
+    if (week) {
+      const at = atWeek.get(week);
+      if (at !== undefined) {
+        if (isDraft(list.view[at]) && !isDraft(item)) {
+          list.draft[at] = item;
+          list.view[at] = item;
+        }
+        continue;
+      }
+      const earlier = freshAtWeek.get(week);
+      if (earlier !== undefined) {
+        if (isDraft(fresh[earlier]) && !isDraft(item)) fresh[earlier] = item;
+        continue;
+      }
+      freshAtWeek.set(week, fresh.length);
+    }
+    if (hasId(item)) {
+      haveIds.add(item.id);
+    } else {
+      const content = contentKey(item);
+      if (haveContent.has(content)) continue;
+      haveContent.add(content);
+    }
+    fresh.push(item);
+  }
+  pushAll(list.draft, fresh);
+  pushAll(list.view, fresh);
+}
+
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
 function sessionKey(s: Loose): string {
@@ -195,64 +300,84 @@ function sessionMinutes(s: Loose): number {
 /**
  * History is one record per day. A day only the local doc has is added. On a
  * shared day the sessions are united (a session has no id, so it is told apart
- * by when it ran), and each new focus session adds one pomodoro to the day's
- * totals, with the minutes it ran. Recording a session adds the configured
- * focus length instead, so the minutes are an approximation. The task count
- * is not derivable from sessions, so the larger of the two stays. The days are
- * indexed once: looking each one up in the list is quadratic, and a compacted
- * remote holds the same days as this device.
+ * by when it ran), and the totals are never lower than either side's: each new
+ * focus session adds one pomodoro and the minutes it ran (recording a session
+ * adds the configured focus length instead, so the minutes are an
+ * approximation), and a day with totals but no session records keeps the larger
+ * totals. The task count is not derivable from sessions, so the larger stays.
+ * The days are indexed once: looking each one up in the list is quadratic, and
+ * a compacted remote holds the same days as this device.
  */
-function foldHistory(state: Loose, items: unknown): void {
+function foldHistory(t: Target, items: unknown): void {
   if (!Array.isArray(items) || items.length === 0) return;
-  if (!Array.isArray(state.history)) state.history = [];
-  const days = state.history;
-  const indexByDate = new Map<string, number>();
+  const list = ensureList(t, 'history');
+  const atDate = new Map<string, number>();
   const haveContent = new Set<string>();
-  for (let i = 0; i < days.length; i++) {
-    const day = days[i];
+  list.view.forEach((day, i) => {
     if (day && typeof day.date === 'string') {
-      if (!indexByDate.has(day.date)) indexByDate.set(day.date, i);
+      if (!atDate.has(day.date)) atDate.set(day.date, i);
     } else {
       haveContent.add(contentKey(day));
     }
-  }
+  });
 
+  const fresh: Loose[] = [];
+  const freshByDate = new Map<string, Loose>();
   for (const rec of items) {
     if (!rec || typeof rec.date !== 'string') {
       const content = contentKey(rec);
       if (haveContent.has(content)) continue;
       haveContent.add(content);
-      days.push(rec);
+      fresh.push(rec);
       continue;
     }
-    const at = indexByDate.get(rec.date);
-    if (at === undefined) {
-      days.push(rec);
-      indexByDate.set(rec.date, days.length - 1);
+    const at = atDate.get(rec.date);
+    const earlier = freshByDate.get(rec.date);
+    if (at !== undefined) {
+      uniteDay(list.draft[at], list.view[at], rec);
+    } else if (earlier) {
+      uniteDay(null, earlier, rec); // two local records for one day
     } else {
-      uniteDay(days[at], rec);
+      freshByDate.set(rec.date, rec);
+      fresh.push(rec);
     }
   }
+  pushAll(list.draft, fresh);
+  pushAll(list.view, fresh);
 }
 
-function uniteDay(day: Loose, rec: Loose): void {
-  if (!Array.isArray(day.sessions)) day.sessions = [];
-  const seen = new Set<string>(day.sessions.filter(Boolean).map(sessionKey));
+/** Unite `rec` into `day` (the plain copy), and into `draftDay` when it is already in the doc. */
+function uniteDay(draftDay: Loose | null, day: Loose, rec: Loose): void {
+  const have = Array.isArray(day.sessions) ? day.sessions : [];
+  const seen = new Set<string>(have.filter(Boolean).map(sessionKey));
+  const fresh: Loose[] = [];
   let focusAdded = 0;
   let minutesAdded = 0;
   for (const s of Array.isArray(rec.sessions) ? rec.sessions : []) {
     if (!s || seen.has(sessionKey(s))) continue;
     seen.add(sessionKey(s));
-    day.sessions.push(s);
+    fresh.push(s);
     if (s.type === 'focus') {
       focusAdded += 1;
       minutesAdded += sessionMinutes(s);
     }
   }
-  if (focusAdded > 0) {
-    day.completedPomodoros = num(day.completedPomodoros) + focusAdded;
-    day.totalFocusMinutes = num(day.totalFocusMinutes) + minutesAdded;
+  if (fresh.length > 0) {
+    if (!Array.isArray(day.sessions)) {
+      day.sessions = [];
+      if (draftDay) draftDay.sessions = [];
+    }
+    if (draftDay) pushAll(draftDay.sessions, fresh);
+    pushAll(day.sessions, fresh);
   }
-  const tasks = Math.max(num(day.tasksCompleted), num(rec.tasksCompleted));
-  if (tasks !== day.tasksCompleted) day.tasksCompleted = tasks;
+  setNumber(draftDay, day, 'completedPomodoros', Math.max(num(day.completedPomodoros) + focusAdded, num(rec.completedPomodoros)));
+  setNumber(draftDay, day, 'totalFocusMinutes', Math.max(num(day.totalFocusMinutes) + minutesAdded, num(rec.totalFocusMinutes)));
+  setNumber(draftDay, day, 'tasksCompleted', Math.max(num(day.tasksCompleted), num(rec.tasksCompleted)));
+}
+
+/** Write a total only when it changes, so a day both sides agree on is left untouched. */
+function setNumber(draftDay: Loose | null, day: Loose, key: string, value: number): void {
+  if (value === num(day[key])) return;
+  day[key] = value;
+  if (draftDay) draftDay[key] = value;
 }

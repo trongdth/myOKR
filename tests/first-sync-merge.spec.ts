@@ -66,6 +66,17 @@ async function snapshot(page: Page): Promise<Loose> {
 
 const ids = (list: Array<{ id: string }>) => list.map((x) => x.id).sort();
 
+/** Document chunks in the persisted file: one snapshot, never a snapshot plus appended foreign chunks (rule 4). */
+async function persistedChunks(page: Page): Promise<number> {
+  const b64 = await page.evaluate(() => localStorage.getItem('mock_fs_myokr-data.automerge'));
+  const bytes = new Uint8Array(Buffer.from(b64 ?? '', 'base64'));
+  let count = 0;
+  for (let i = 0; i <= bytes.length - 4; i++) {
+    if (bytes[i] === 0x85 && bytes[i + 1] === 0x6f && bytes[i + 2] === 0x4a && bytes[i + 3] === 0x83) count++;
+  }
+  return count;
+}
+
 test.describe('first sync with a doc that shares no history (rule 6 regression)', () => {
   test('keeps every cloud item and every local item', async ({ page }) => {
     await waitForApp(page);
@@ -192,5 +203,71 @@ test.describe('first sync with a doc that shares no history (rule 6 regression)'
     // Syncing the same remote again changes nothing.
     await mergeRemote(page, remote);
     expect(ids((await snapshot(page)).habits)).toEqual(['h-cloud-1']);
+  });
+
+  test('the merged doc is saved as one snapshot', async ({ page }) => {
+    await waitForApp(page);
+    await mergeRemote(page, cloudDoc((d) => { d.habits.push(cloudHabit('h-cloud-1', 'Read')); }));
+    expect(await persistedChunks(page)).toBe(1);
+  });
+
+  test('a fold that fails changes nothing and says so, instead of plain-merging', async ({ page }) => {
+    await waitForApp(page);
+    // A 64-bit integer reads back as a BigInt, which a JSON copy cannot take: the fold throws.
+    await page.evaluate(async () => {
+      await (window as any).__updateAutomergeDoc('test: add a value the fold cannot copy', (d: any) => {
+        d.unclonable = BigInt('4611686018427387904');
+      });
+    });
+    const tasksBefore = await page.evaluate(async () => (await (window as any).__getAutomergeDoc()).tasks.length);
+
+    const remote = cloudDoc((d) => { d.tasks.push(cloudTask('t-cloud', 'Cloud task')); });
+    const message = await page.evaluate(async (bytes) => {
+      try {
+        await (window as any).__mergeExternalBinary(new Uint8Array(bytes));
+        return null;
+      } catch (e) {
+        return String(e);
+      }
+    }, remote);
+
+    expect(message).toContain("Could not combine the cloud data with this device's data, so nothing was changed");
+    const after = await page.evaluate(async () => {
+      const doc = await (window as any).__getAutomergeDoc();
+      return { tasks: doc.tasks.length, hasCloudTask: doc.tasks.some((t: any) => t.id === 't-cloud') };
+    });
+    expect(after).toEqual({ tasks: tasksBefore, hasCloudTask: false });
+  });
+});
+
+// The ordinary sync, where both devices descend from one doc, must keep merging field by field:
+// the remote winning same-id items is only for docs with no history in common.
+test.describe('a merge with shared history is unchanged', () => {
+  test('both sides keep their edits to the same habit, and the result is one snapshot', async ({ page }) => {
+    await waitForApp(page);
+    await page.evaluate(async (at) => {
+      const habit = await import('/src/lib/habit-storage.ts');
+      await habit.addHabit({ id: 'h-base', name: 'Read', status: 'in_progress', ticks: [], createdAt: at, updatedAt: at });
+    }, AT);
+    const base: number[] = await page.evaluate(async () => {
+      const store = await import('/src/lib/automerge-storage.ts');
+      return Array.from(await store.getAutomergeBinary());
+    });
+
+    // The other device renames the habit on top of the doc this device uploaded...
+    let phone = Automerge.load<Loose>(new Uint8Array(base));
+    phone = Automerge.change(phone, (d) => {
+      d.habits.find((h: Loose) => h.id === 'h-base').name = 'Read 20 pages';
+    });
+    // ...while this device ticks it.
+    await page.evaluate(async () => {
+      const habit = await import('/src/lib/habit-storage.ts');
+      await habit.setHabitTick('h-base', '2031-01-05', true);
+    });
+    await mergeRemote(page, Array.from(Automerge.save(phone)));
+
+    const habit = (await snapshot(page)).habits.find((h: Loose) => h.id === 'h-base');
+    expect(habit).toMatchObject({ name: 'Read 20 pages', ticks: ['2031-01-05'] });
+    expect(await persistedChunks(page)).toBe(1);
   });
 });

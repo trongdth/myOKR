@@ -308,7 +308,7 @@ test.describe('foldLocalIntoRemote', () => {
 
     test('a history as long as a compacted remote folds in linear time', () => {
       // A remote another device compacted holds the same days as this device, so every local day is a shared day.
-      const days = 1000;
+      const days = 2000;
       const history = Array.from({ length: days }, (_, i) => {
         const date = new Date(Date.UTC(2028, 0, 1 + i)).toISOString().slice(0, 10);
         return {
@@ -323,12 +323,19 @@ test.describe('foldLocalIntoRemote', () => {
       const folded = fold(local, remote);
       const elapsed = Date.now() - started;
 
-      // Looking each local day up in the remote list was quadratic: about 9 s for 1000 days.
-      expect(elapsed).toBeLessThan(1500);
+      // Looking each local day up in the remote list was quadratic: about 8 s for 1000 days, 30 s for 2000.
+      expect(elapsed).toBeLessThan(3000);
       const out = plain(folded);
       expect(out.history).toHaveLength(days);
       expect(out.history[0].sessions).toHaveLength(6);
       expect(out.history[days - 1].completedPomodoros).toBe(6);
+    });
+
+    test('a shared day with totals but no session records keeps the larger totals', () => {
+      // Legacy or imported days have no sessions to unite, so the totals are all there is.
+      const remote = remoteOf((d) => { d.history.push({ date: day, completedPomodoros: 2, totalFocusMinutes: 50, tasksCompleted: 1, sessions: [] }); });
+      const local = localOf((d) => { d.history.push({ date: day, completedPomodoros: 6, totalFocusMinutes: 150, tasksCompleted: 4, sessions: [] }); });
+      expect(plain(fold(local, remote)).history[0]).toMatchObject({ completedPomodoros: 6, totalFocusMinutes: 150, tasksCompleted: 4 });
     });
 
     test('a shared day whose local sessions are all on the remote adds nothing', () => {
@@ -336,6 +343,126 @@ test.describe('foldLocalIntoRemote', () => {
       const remote = remoteOf((d) => { d.history.push(same); });
       const local = localOf((d) => { d.history.push(same); });
       expect(plain(fold(local, remote)).history).toEqual([same]);
+    });
+  });
+
+  test('an empty or blank id is no id: such items are kept, told apart by content', () => {
+    // The loaders give a blank id a random one, so the app sees these as separate, id-less items.
+    const remote = remoteOf((d) => { d.habits.push({ id: '', name: 'remote one' }); });
+    const local = localOf((d) => { d.habits.push({ id: '', name: 'local one' }, { id: ' ', name: 'local two' }); });
+    expect(plain(fold(local, remote)).habits.map((h: Loose) => h.name)).toEqual(['remote one', 'local one', 'local two']);
+  });
+
+  test.describe('reviews: the app keeps one per week, and a finished one replaces a draft', () => {
+    const review = (id: string, week: string, completed: boolean, cycleId = 'c-1'): Loose => ({
+      id, cycleId, weekStartDate: week, weekEndDate: week, entries: [], prompts: [], ...(completed ? { completedAt: AT } : {}),
+    });
+    const WEEK = '2031-01-06';
+
+    test("a finished review on both sides: the remote's stays, the other is not added", () => {
+      const remote = remoteOf((d) => { d.reviews.push(review('r-remote', WEEK, true)); });
+      const local = localOf((d) => { d.reviews.push(review('r-local', WEEK, true)); });
+      expect(ids(plain(fold(local, remote)).reviews)).toEqual(['r-remote']);
+    });
+
+    test("the remote's draft is replaced by this device's finished review", () => {
+      const remote = remoteOf((d) => { d.reviews.push(review('r-remote', WEEK, false)); });
+      const local = localOf((d) => { d.reviews.push(review('r-local', WEEK, true)); });
+      const out = plain(fold(local, remote));
+      expect(out.reviews).toHaveLength(1);
+      expect(out.reviews[0]).toMatchObject({ id: 'r-local', completedAt: AT });
+    });
+
+    test("this device's draft does not replace a finished remote review", () => {
+      const remote = remoteOf((d) => { d.reviews.push(review('r-remote', WEEK, true)); });
+      const local = localOf((d) => { d.reviews.push(review('r-local', WEEK, false)); });
+      expect(ids(plain(fold(local, remote)).reviews)).toEqual(['r-remote']);
+    });
+
+    test('reviews of different weeks are all kept, and follow an adopted cycle', () => {
+      const remote = remoteOf((d) => {
+        d.cycles.push(cycle('c-remote', 0, 2031));
+        d.reviews.push(review('r-remote', WEEK, true, 'c-remote'));
+      });
+      const local = localOf((d) => {
+        d.cycles.push(cycle('c-local', 0, 2031));
+        d.reviews.push(review('r-local', '2031-01-13', true, 'c-local'));
+      });
+      const out = plain(fold(local, remote));
+      expect(out.reviews.map((r: Loose) => [r.id, r.cycleId])).toEqual([['r-remote', 'c-remote'], ['r-local', 'c-remote']]);
+    });
+  });
+
+  test.describe('which remote cycle adopts a local one', () => {
+    const adopted = (remoteCycles: Loose[], remoteGoals: Loose[]): string => {
+      const remote = remoteOf((d) => { d.cycles.push(...remoteCycles); d.objectives.push(...remoteGoals); });
+      const local = localOf((d) => {
+        d.cycles.push(cycle('c-local', 0, 2031));
+        d.objectives.push(objective('o-local', 'c-local'));
+      });
+      return plain(fold(local, remote)).objectives.find((o: Loose) => o.id === 'o-local').cycleId;
+    };
+    const older = { ...cycle('c-b', 0, 2031), createdAt: '2031-01-01T00:00:00.000Z' };
+    const newer = { ...cycle('c-a', 0, 2031), createdAt: '2031-01-09T00:00:00.000Z' };
+
+    test('the twin that has goals, even when it is newer', () => {
+      expect(adopted([older, newer], [objective('o-remote', 'c-a')])).toBe('c-a');
+    });
+
+    test('else the oldest twin', () => {
+      expect(adopted([newer, older], [])).toBe('c-b');
+    });
+
+    test('else the lowest id', () => {
+      const a = { ...cycle('c-a', 0, 2031), createdAt: AT };
+      const b = { ...cycle('c-b', 0, 2031), createdAt: AT };
+      expect(adopted([b, a], [])).toBe('c-a');
+    });
+  });
+
+  test.describe('a remote written by mobile', () => {
+    // Mobile (Rust) writes every string as a scalar value, which the doc returns
+    // as an ImmutableString object, not a string. Looking items up in the doc
+    // itself would take them all for id-less ones and duplicate every shared item.
+    const s = (x: string) => new Automerge.ImmutableString(x);
+    const SESSION = focus('2031-01-10', 9);
+
+    const mobileRemote = () => remoteOf((d) => {
+      d.habits.push({ id: s('h-1'), name: s('Read'), status: s('in_progress'), ticks: [], createdAt: s(AT), updatedAt: s(AT) });
+      d.tasks.push({ id: s('t-1'), title: s('Remote task'), isCompleted: false, todos: [], comments: [] });
+      d.cycles.push({ id: s('c-1'), name: s('January'), month: 0, year: 2031, isActive: false, createdAt: s(AT) });
+      d.objectives.push({ id: s('o-1'), cycleId: s('c-1'), title: s('Remote goal'), order: 0, createdAt: s(AT) });
+      d.reviews.push({ id: s('r-1'), cycleId: s('c-1'), weekStartDate: s('2031-01-06'), completedAt: s(AT), entries: [] });
+      d.history.push({
+        date: s('2031-01-10'), completedPomodoros: 1, totalFocusMinutes: 25, tasksCompleted: 0,
+        sessions: [{ startedAt: s(SESSION.startedAt), endedAt: s(SESSION.endedAt), type: s('focus'), completed: true }],
+      });
+    });
+
+    test('items both sides have are not duplicated, and the remote version stays', () => {
+      const local = localOf((d) => {
+        d.habits.push(habit('h-1', 'Local name'), habit('h-2'));
+        d.tasks.push(task('t-1'), task('t-2'));
+        d.reviews.push({ id: 'r-local', cycleId: 'c-local', weekStartDate: '2031-01-06', completedAt: AT, entries: [] });
+        d.history.push({ date: '2031-01-10', completedPomodoros: 1, totalFocusMinutes: 25, tasksCompleted: 0, sessions: [SESSION] });
+      });
+      const out = plain(fold(local, mobileRemote()));
+      expect(out.habits.map((h: Loose) => [h.id, h.name])).toEqual([['h-1', 'Read'], ['h-2', 'h-2']]);
+      expect(out.tasks.map((t: Loose) => [t.id, t.title])).toEqual([['t-1', 'Remote task'], ['t-2', 't-2']]);
+      expect(ids(out.reviews)).toEqual(['r-1']);
+      expect(out.history).toHaveLength(1);
+      expect(out.history[0]).toMatchObject({ completedPomodoros: 1, totalFocusMinutes: 25 });
+      expect(out.history[0].sessions).toHaveLength(1);
+    });
+
+    test("a local cycle for the remote's month is adopted, whatever the string type", () => {
+      const local = localOf((d) => {
+        d.cycles.push(cycle('c-local', 0, 2031));
+        d.objectives.push(objective('o-local', 'c-local'));
+      });
+      const out = plain(fold(local, mobileRemote()));
+      expect(ids(out.cycles)).toEqual(['c-1']);
+      expect(out.objectives.map((o: Loose) => [o.id, o.cycleId])).toEqual([['o-1', 'c-1'], ['o-local', 'c-1']]);
     });
   });
 });
