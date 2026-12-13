@@ -1,4 +1,5 @@
 import { Check, Trash2 } from 'lucide-react';
+import { ignoreHeldActivation } from '../../lib/a11y';
 import {
   buildHabitWeekMatrix,
   getMondayOf,
@@ -31,6 +32,8 @@ interface HabitMatrixProps {
   onToggleTick: (habitId: string, dateStr: string) => void;
   onUpdateStatus: (habitId: string, status: HabitStatus) => void;
   onDelete: (habitId: string) => void;
+  /** A row to point at (Day plan's Show habit): focus tint, not a status color. */
+  highlightHabitId?: string | null;
 }
 
 const HABIT_STATUS_OPTIONS: SelectOption<HabitStatus>[] = [
@@ -53,6 +56,7 @@ export default function HabitMatrix({
   onToggleTick,
   onUpdateStatus,
   onDelete,
+  highlightHabitId = null,
 }: HabitMatrixProps) {
   const weekStarts =
     view === 'week'
@@ -96,7 +100,10 @@ export default function HabitMatrix({
             {matrix.rows.map((row) => (
               <div
                 key={`${matrix.weekStart}-${row.habitId}`}
-                className={`habit-row ${habitAccentClass(row.habitId)}`}
+                className={`habit-row ${habitAccentClass(row.habitId)}${
+                  highlightHabitId === row.habitId ? ' drift-highlight' : ''
+                }`}
+                data-habit-id={row.habitId}
                 role="row"
               >
                 <div className="habit-row-name-cell" role="cell">
@@ -129,6 +136,10 @@ export default function HabitMatrix({
                     className={`habit-cell ${cell.state}${cell.date === todayStr ? ' today' : ''}`}
                     title={cell.date}
                     disabled={cell.state === 'future'}
+                    aria-label={`${row.name}, ${cell.date}`}
+                    aria-pressed={cell.state === 'completed'}
+                    // Show habit can land focus here: a held Enter must not tick it.
+                    onKeyDown={ignoreHeldActivation}
                     onClick={() => onToggleTick(row.habitId, cell.date)}
                   >
                     {cell.state === 'completed' && <Check size={16} strokeWidth={3} aria-hidden="true" />}

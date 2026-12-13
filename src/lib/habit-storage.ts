@@ -68,6 +68,81 @@ export async function saveHabits(habits: Habit[]): Promise<void> {
   });
 }
 
+// ===== In-place habit writes (persistence rule 11) =====
+// Each helper changes one habit inside updateAutomergeDoc and never assigns
+// `d.habits`: a root-array overwrite orphans any in-place edit another device
+// (or a queued write) made to the same list, and the merge silently drops it.
+// They return the stored list so callers can set state from it, and leave the
+// myokr-data-synced dispatch to the caller, as saveHabits callers already do.
+
+function storedHabits(list: unknown): Habit[] {
+  return Array.isArray(list) ? list.map(normalizeHabit).filter((h): h is Habit => h !== null) : [];
+}
+
+/** Append a habit in place. The list is created only when absent; an id that is already stored is not added twice. */
+export async function addHabit(habit: Habit): Promise<Habit[]> {
+  let updated: Habit[] = [];
+  await updateAutomergeDoc('Add habit', (d) => {
+    if (!Array.isArray(d.habits)) d.habits = [];
+    if (!d.habits.some(h => h && h.id === habit.id)) {
+      d.habits.push(sanitizeForAutomerge(habit));
+    }
+    updated = storedHabits(d.habits);
+  });
+  return updated;
+}
+
+/**
+ * Set or clear one day's tick, idempotently: ticking an already-ticked day or
+ * clearing an unticked one changes nothing. Ticks stay sorted. A missing habit
+ * (or a missing list) is a no-op; this never creates the habits list.
+ */
+export async function setHabitTick(habitId: string, dateISO: string, ticked: boolean): Promise<Habit[]> {
+  let updated: Habit[] = [];
+  await updateAutomergeDoc(ticked ? 'Tick habit' : 'Untick habit', (d) => {
+    if (!Array.isArray(d.habits)) return;
+    const habit = d.habits.find(h => h && h.id === habitId);
+    if (habit) {
+      if (!Array.isArray(habit.ticks)) habit.ticks = [];
+      const ticks = habit.ticks;
+      let changed = false;
+      if (ticked) {
+        if (!ticks.includes(dateISO)) {
+          let at = ticks.length;
+          while (at > 0 && ticks[at - 1] > dateISO) at--;
+          ticks.splice(at, 0, dateISO);
+          changed = true;
+        }
+      } else {
+        for (let i = ticks.length - 1; i >= 0; i--) {
+          if (ticks[i] === dateISO) {
+            ticks.splice(i, 1);
+            changed = true;
+          }
+        }
+      }
+      if (changed) habit.updatedAt = new Date().toISOString();
+    }
+    updated = storedHabits(d.habits);
+  });
+  return updated;
+}
+
+/** Change one habit's status in place. A missing habit is a no-op. */
+export async function setHabitStatus(habitId: string, status: HabitStatus): Promise<Habit[]> {
+  let updated: Habit[] = [];
+  await updateAutomergeDoc('Update habit status', (d) => {
+    if (!Array.isArray(d.habits)) return;
+    const habit = d.habits.find(h => h && h.id === habitId);
+    if (habit && habit.status !== status) {
+      habit.status = status;
+      habit.updatedAt = new Date().toISOString();
+    }
+    updated = storedHabits(d.habits);
+  });
+  return updated;
+}
+
 export function computeHabitStreaks(ticks: string[]): { current: number; best: number } {
   if (ticks.length === 0) return { current: 0, best: 0 };
   const sortedTicks = [...new Set(ticks)].sort();

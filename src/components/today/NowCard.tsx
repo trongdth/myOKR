@@ -1,4 +1,5 @@
 import { Play } from 'lucide-react';
+import { ignoreHeldActivation } from '../../lib/a11y';
 import type { PomodoroTask } from '../../lib/pomodoro-storage';
 import type { KeyResult, Objective, Confidence } from '../../lib/okr-storage';
 import { CONFIDENCE_META, formatKrSubtitle } from '../../lib/okr-storage';
@@ -83,6 +84,8 @@ export default function NowCard({ task, kr, objective, maxShare, onStart, onSkip
         <button
           className="btn today-btn-start"
           onClick={onStart}
+          // Focus lands here after a drift nudge action: a held Enter must not start a session.
+          onKeyDown={ignoreHeldActivation}
           title="Start focus session with this task"
         >
           <Play size={15} fill="currentColor" />

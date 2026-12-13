@@ -6,7 +6,7 @@ import {
   loadTimerState, saveTimerState, clearTimerState,
   playCompletionSound, sendNotification,
   requestNotificationPermission, DEFAULT_SETTINGS, completePomodoroForTask, recordSessionInHistory,
-  stampUpdatedAt, resolveSessionEndedAt,
+  stampUpdatedAt, resolveSessionEndedAt, appendTask,
   type PomodoroSettings, type SessionType, type PomodoroTask, type DailyRecord,
 } from '../../lib/pomodoro-storage';
 import { startAmbient, stopAmbient } from '../../lib/focus-music';
@@ -69,6 +69,8 @@ export interface SessionContextValue {
   activeTaskId: string | null;
   activeTask: PomodoroTask | null;
   activeFocusTaskId: string | null; // decision A — task currently being focused
+  /** When the current session was started (null until started; cleared on reset or completion). */
+  sessionStartedAt: string | null;
   isLoading: boolean;
   pulse: boolean;
   // derived display
@@ -85,6 +87,8 @@ export interface SessionContextValue {
   updateSetting: <K extends keyof PomodoroSettings>(key: K, value: PomodoroSettings[K]) => void;
   resetSettings: () => void;
   handleTasksChange: (tasks: PomodoroTask[]) => void;
+  /** Append one task in place (rule 11); resolves once it is stored and in session state. */
+  addTask: (task: PomodoroTask) => Promise<void>;
   clearSessionData: () => Promise<void>; // history clear + timer reset (Analytics clear)
   importSessionData: (data: { settings: PomodoroSettings; tasks: PomodoroTask[]; history: DailyRecord[] }) => Promise<void>;
 }
@@ -738,6 +742,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     saveTasks(stamped).catch(console.error); // rule 3: act (setState) first, persist non-blocking
   }, []);
 
+  // Add one task IN PLACE (rule 11), not through handleTasksChange, which saves
+  // the whole array. State updates only after the task is stored, so any Day
+  // plan rebuild that sees it in `tasks` can also find it in the doc; the
+  // functional merge keeps concurrent optimistic edits in state.
+  const addTask = useCallback(async (task: PomodoroTask) => {
+    const stamped = stampUpdatedAt(task, new Date().toISOString());
+    await appendTask(stamped);
+    setTasks(prev => (prev.some(t => t.id === stamped.id) ? prev : [...prev, stamped]));
+  }, []);
+
   // Guarded active-task setter: switching task during a running focus confirms.
   const setActiveTask = useCallback((id: string | null) => {
     if (isRunning && sessionType === 'focus' && id !== activeTaskId && id !== null && activeTaskId !== null) {
@@ -780,10 +794,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const value: SessionContextValue = {
     settings, tasks, history,
     sessionType, timeLeft, isRunning, completedPomos, activeTaskId, activeTask, activeFocusTaskId,
+    sessionStartedAt: sessionStartRef.current,
     isLoading, pulse,
     totalSeconds, progress, minutes, seconds,
     toggleTimer, startTimer, resetTimer, switchSession,
-    setActiveTask, updateSetting, resetSettings, handleTasksChange,
+    setActiveTask, updateSetting, resetSettings, handleTasksChange, addTask,
     clearSessionData, importSessionData,
   };
 

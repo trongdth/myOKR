@@ -41,7 +41,7 @@ screen now draws from one cohesive cool-obsidian token system in
 |---|---|---|
 | `--color-primary` / `--color-focus` | `#22d3ee` | Single primary CTA per screen & focus-session semantics |
 | `--color-objective` | `#a855f7` | OKR Objectives |
-| `--color-streak` | `#f59e0b` | Streaks only (carve-out: Habits weak-day streak insight); R3 Objectives pace-behind uses `--color-pace-behind` (`#f5a524`) |
+| `--color-streak` | `#f59e0b` | Streaks only (carve-out: Habits weak-day streak insight); Behind pace uses `--color-pace-behind` (`#f5a524`) on the R3 Objectives tab and on Day plan (RFC 0001 cycle card, RFC 0002 drift nudge label) |
 | `--color-success` / `--okr-on-track` | `#10b981` / `#22c55e` | Emerald success/reviewed states (`#10b981`) & OKR on-track green (`#22c55e`) |
 | `--color-risk` / `--okr-at-risk` | `#f43f5e` | At-risk / warning states |
 | `--color-danger` | `#e87975` | Destructive confirmation fill (`--okr-off-track` is `#ef4444`) |
@@ -103,7 +103,7 @@ meaning aligns (cyan = primary action = focus).
 | `--color-focus` | `#22D3EE` | Focus-session / timer semantics (same hue as primary) |
 | `--color-focus-border` | `#1a4b54` | Subtle teal border for session-timer surfaces (the global Session widget card) |
 | `--color-objective` | `#a855f7` (violet) | OKR Objectives |
-| `--color-streak` | `#f59e0b` (amber) | Streaks (current/best) — amber means streak, nothing else. **Carve-outs:** the Habits analytics weak-day insight banner (2026-08-08, Habits tracker — an insight derived from streak data), and the Objectives tab's **Behind pace** amber (2026-09-12, R3) — a *different* literal value (`#F5A524`, scoped `--obj-amber`, never `--color-streak`) because pace degradation is meaning, not decoration; see the Objectives tab (R3) section |
+| `--color-streak` | `#f59e0b` (amber) | Streaks (current/best) — amber means streak, nothing else. **Carve-outs:** the Habits analytics weak-day insight banner (2026-08-08, Habits tracker — an insight derived from streak data), and the Objectives tab's **Behind pace** amber (2026-09-12, R3) — a *different* literal value (`#F5A524`, scoped `--obj-amber`, never `--color-streak`) because pace degradation is meaning, not decoration; see the Objectives tab (R3) section. The same `--color-pace-behind` token also marks **Behind pace** on Day plan: the Current cycle card bars (RFC 0001) and the drift nudge status label (RFC 0002) |
 | `--color-risk` | `#f43f5e` (rose) | At-risk / warning |
 | `--color-danger` | `#e87975` (salmon) | Destructive-action fill (ConfirmModal delete confirms). Dark text on the fill (`--bg-primary`), same treatment as `.btn` — added 2026-08-29 with the confirm-modal visibility fix (danger = a solid soft-red action, not a red heading). |
 
@@ -238,6 +238,36 @@ Prioritize screens:
 Today follows the `okr.css` / `review.css` precedent: semantic colors via
 `var(--color-*)` / `var(--okr-*)`, neutrals via `var(--text-*)` / `var(--bg-*)`,
 **zero raw hex**. Alpha tints of a token use `color-mix()`, not hardcoded RGB.
+
+### Prompt slot and drift nudge strip (RFC 0002, 2026-12-13)
+
+The shared prompt slot is the first row of `.today-dashboard`, full width at
+every tier and above the empty plan (`.today-empty-wrap`), so it shows even
+when nothing is queued. It holds at most one prompt per local day (RFC 0004
+cold-start, then RFC 0003 weekly review, then the RFC 0002 drift nudge).
+
+- **Surface:** `.drift-nudge` is a flat hairline card (`--bg-card`,
+  `--border-subtle`, 14px radius), like `.today-card-panel`. **No colored left
+  edge:** it would sit next to the Up next category stripes and read as a
+  priority.
+- **Text:** key result title (`--text-body`, 600, one line with ellipsis),
+  then a small **Pace status** label: `Behind pace` in `--color-pace-behind`,
+  `At risk` in `--color-risk`, and `--text-muted` grey at 0% (ADR-0020). The
+  status is always words, never color alone. The summary line
+  (`--text-sm`, `--text-secondary`) is forward-looking and in the key
+  result's units ("4 essays to go, 2 weeks left."), followed by the rescue
+  question. Sentence case, no em-dashes.
+- **Actions:** ghost buttons only (`.drift-nudge-btn`, 36px, hairline
+  border). `Start focus` stays the single primary action on Day plan. The
+  starter form is inline: input + `Add task` + `Cancel`; Enter and Escape act
+  on the input only (ADR-0011).
+- **After an action:** the strip is replaced for 5 seconds by a plain
+  confirmation line (`.drift-nudge-confirm`); a visually hidden polite live
+  region in `DayPlanBody` announces it, and focus moves to `Start focus`.
+  `Show habit` highlights the habit's row with the focus tint
+  (`--color-focus-soft` / `--color-focus-border`), not a status color.
+- **Responsive:** text and actions sit side by side and wrap; below 900px the
+  actions (or the form) take the full width, right-aligned.
 
 ## Icons
 

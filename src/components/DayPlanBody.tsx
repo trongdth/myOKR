@@ -7,6 +7,9 @@ const WEEKDAY_INITIALS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 import {
   getLocalDateString,
   computeFocusStreak,
+  generateId,
+  assignTaskKeyResults,
+  loadTasks,
   type PomodoroTask,
   type PomodoroSettings,
   type DailyRecord,
@@ -18,7 +21,7 @@ import {
   type OKRCycle,
   type WeeklyReview,
 } from '../lib/okr-storage';
-import { saveHabits, computeHabitStreaks, type Habit } from '../lib/habit-storage';
+import { setHabitTick, computeHabitStreaks, type Habit } from '../lib/habit-storage';
 import {
   buildTodayList,
   loadTodayPlan,
@@ -26,27 +29,65 @@ import {
   clearTodayPlan,
   getDailyPomodoroBudget,
   getMaxTaskBudgetShare,
+  getEffectiveTaskShare,
   getCompletedPomodorosToday,
+  rankTasks,
+  todaysSlice,
   type ScoredTask,
 } from '../lib/today-focus';
 import {
+  applySnooze,
+  formatDayLabel,
+  recordDismissed,
+  recordHandled,
+  recordRescued,
+  recordShown,
+  selectDriftNudge,
+  slotStatus,
+  snoozeKey,
+  type DriftNudge,
+  type SlotState,
+  type SnoozeState,
+} from '../lib/drift-nudge';
+import { loadSlot, loadSnoozes, saveSlot, saveSnoozes } from '../lib/drift-nudge-store';
+import {
   clampPct,
   computeCyclePaceSnapshot,
+  toLocalDateKey,
   PACE_STATUS_CLASS,
   PACE_STATUS_LABEL,
 } from '../lib/pace';
 import { loadPaceInputs } from '../lib/pace-inputs';
+import { updateAutomergeDoc } from '../lib/automerge-storage';
+import { ignoreHeldActivation, preferredScrollBehavior } from '../lib/a11y';
 import {
   clearPendingObjectiveFocus,
   navigateToSection,
+  requestHabitFocus,
   requestObjectiveFocus,
 } from '../lib/navigation';
 import { useSession } from './session/SessionProvider';
 import NowCard from './today/NowCard';
 import UpNextCard from './today/UpNextCard';
+import DriftNudgeStrip from './today/DriftNudgeStrip';
 import LoadingState from './shared/LoadingState';
 import { EmptyState } from './shared/EmptyState';
 import '../styles/today.css';
+
+/** The slot id of this RFC's prompt (RFC 0003/0004 add their own). */
+const DRIFT_PROMPT = 'drift';
+/** How long the confirmation stays where the strip was. */
+const SLOT_CONFIRM_MS = 5000;
+
+/**
+ * The reordered visible queue, then any planned id that is not shown yet (for
+ * example a task queued a moment ago that `displayed` has not caught up with),
+ * so a promote or reorder never drops it from today's plan.
+ */
+function mergeShownOrder(shown: ScoredTask[], planned: string[]): string[] {
+  const ids = shown.map(t => t.id);
+  return [...ids, ...planned.filter(id => !ids.includes(id))];
+}
 
 interface DayPlanBodyProps {
   /** Incremented by the Focus shell when the Plan-day modal commits — the
@@ -65,7 +106,20 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     history: sessionHistory,
     settings: sessionSettings,
     isLoading: sessionLoading,
+    activeTaskId: sessionActiveTaskId,
+    sessionType,
+    isRunning: sessionRunning,
+    sessionStartedAt,
+    addTask,
   } = useSession();
+  // The task being focused on: running now, or paused after being started
+  // today. A pause left from an earlier day, or a selection that never
+  // started, does not count as acting on its key result (either can sit in
+  // the restored timer state for days).
+  const focusStartedToday = !!sessionStartedAt && toLocalDateKey(sessionStartedAt) === getLocalDateString();
+  const sessionFocusTaskId = sessionActiveTaskId && sessionType === 'focus' && (sessionRunning || focusStartedToday)
+    ? sessionActiveTaskId
+    : null;
 
   const [displayed, setDisplayed] = useState<ScoredTask[]>([]);
   const [activeTaskCount, setActiveTaskCount] = useState(0);
@@ -77,7 +131,28 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   const [history, setHistory] = useState<DailyRecord[]>([]);
   const [reviews, setReviews] = useState<WeeklyReview[]>([]);
   const [settings, setSettings] = useState<PomodoroSettings | null>(null);
+  const [cycles, setCycles] = useState<OKRCycle[]>([]);
+  const [skippedIds, setSkippedIds] = useState<string[]>([]);
+  // The local day `displayed` and `skippedIds` belong to; after midnight they
+  // are yesterday's until compute() rebuilds them.
+  const [planDate, setPlanDate] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+
+  // RFC 0002 shared prompt slot: today's record, the snooze ladder, and the
+  // short confirmation that replaces the strip after an action.
+  const [slotState, setSlotState] = useState<SlotState>(() => loadSlot());
+  const [snoozes, setSnoozes] = useState<SnoozeState>(() => loadSnoozes());
+  const [slotConfirm, setSlotConfirm] = useState<string | null>(null);
+  const [announcement, setAnnouncement] = useState('');
+  const [driftBusy, setDriftBusy] = useState(false);
+  const [highlightHabitId, setHighlightHabitId] = useState<string | null>(null);
+  // While the starter form is open the strip keeps the nudge it opened with,
+  // so a sync or a spent budget cannot swap or remove it mid-typing.
+  const [lockedNudge, setLockedNudge] = useState<DriftNudge | null>(null);
+  // Local date that drives same-day state; moves at local midnight and when the
+  // window comes back, so a strip computed yesterday never acts on today.
+  const [todayKey, setTodayKey] = useState(() => getLocalDateString());
+  const todayKeyRef = useRef(todayKey);
   const mountedRef = useRef(true);
   const computeSeqRef = useRef(0);
   const sessionEpochRef = useRef(0);
@@ -127,6 +202,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
         keyResults: krs,
         objectives: objs,
         activeCycle: cyc,
+        cycles: loadedCycles,
         settings: sett,
         habits: loadedHabits,
         history: loadedHistory,
@@ -164,6 +240,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
       // single source of truth for active tasks.
       setActiveTaskCount(effectiveTasks.filter(t => !t.isCompleted).length);
       setActiveCycle(cyc);
+      setCycles(loadedCycles);
       setTasks(effectiveTasks);
 
       // Keep all KRs (not active-cycle-only) so rolled-over tasks linked to a
@@ -186,6 +263,8 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
         krPaceMap: effectiveSnapshot.krPaceMap,
       });
       saveTodayPlan(plan);
+      setSkippedIds(plan.skippedIds);
+      setPlanDate(plan.date);
       setDisplayed(picked);
     } finally {
       // Only the latest active compute() clears initial loading so a superseded run
@@ -268,6 +347,8 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
       krPaceMap: liveSnapshot.krPaceMap,
     });
     saveTodayPlan(plan);
+    setSkippedIds(plan.skippedIds);
+    setPlanDate(plan.date);
     setDisplayed(picked);
   }, [sessionLoading, isLoading, sessionTasks, sessionHistory, sessionSettings]);
 
@@ -314,7 +395,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     if (plan) {
       saveTodayPlan({
         ...plan,
-        taskIds: newDisplayed.map(t => t.id),
+        taskIds: mergeShownOrder(newDisplayed, plan.taskIds),
       });
     }
   };
@@ -335,35 +416,34 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
       newDisplayed[targetIdx] = temp;
       setDisplayed(newDisplayed);
       const plan = loadTodayPlan();
-      if (plan) saveTodayPlan({ ...plan, taskIds: newDisplayed.map(t => t.id) });
+      if (plan) saveTodayPlan({ ...plan, taskIds: mergeShownOrder(newDisplayed, plan.taskIds) });
       setSelectedUpNextId(null);
     } else {
       setSelectedUpNextId(selectedUpNextId === taskId ? null : taskId);
     }
   };
 
+  // The click decides the target state from what the user sees, then sets it
+  // idempotently in place (rule 11): never `d.habits = [...]` from this view's
+  // possibly stale array, which would orphan another device's edits on merge.
   const handleToggleHabitToday = (habitId: string) => {
     const todayStr = getLocalDateString();
-    const updated = habits.map(h => {
-      if (h.id === habitId) {
-        const ticks = h.ticks.includes(todayStr)
-          ? h.ticks.filter(t => t !== todayStr)
-          : [...h.ticks, todayStr].sort();
-        return {
-          ...h,
-          ticks,
-          updatedAt: new Date().toISOString(),
-        };
+    const habit = habits.find(h => h.id === habitId);
+    if (!habit) return;
+    const ticked = !habit.ticks.includes(todayStr);
+    setHabits(prev => prev.map(h => (h.id === habitId
+      ? {
+        ...h,
+        ticks: ticked ? [...h.ticks, todayStr].sort() : h.ticks.filter(t => t !== todayStr),
+        updatedAt: new Date().toISOString(),
       }
-      return h;
-    });
-    setHabits(updated);
-    saveHabits(updated)
+      : h)));
+    setHabitTick(habitId, todayStr, ticked)
       .then(() => {
         window.dispatchEvent(new CustomEvent('myokr-data-synced'));
       })
       .catch(err => {
-        console.error('Failed to save habits:', err);
+        console.error('Failed to save habit tick:', err);
       });
   };
 
@@ -434,6 +514,356 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     [activeCycle, objectives, keyResults, tasks, history, habits, reviews, settings?.focusDuration, todayStr],
   );
 
+  // ===== RFC 0002: shared prompt slot + drift nudge =====
+
+  // The local date of the slot's last action: a second click (or a stale
+  // render) can never run a rescue twice on the same day.
+  const slotActedRef = useRef<string | null>(null);
+
+  /** A new local day: reload the day records and rebuild the plan. */
+  const refreshDay = useCallback(() => {
+    const key = getLocalDateString();
+    if (key === todayKeyRef.current) return false;
+    todayKeyRef.current = key;
+    setTodayKey(key);
+    setLockedNudge(null); // a starter form opened yesterday must not hold today's slot
+    setSlotState(loadSlot());
+    setSnoozes(loadSnoozes());
+    compute().catch(err => {
+      console.error('Failed to recompute the day plan for a new day:', err);
+    });
+    return true;
+  }, [compute]);
+
+  // Re-derive the day at local midnight and when the window comes back, so a
+  // strip computed yesterday never acts on today.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      const now = new Date();
+      const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1);
+      timer = setTimeout(() => {
+        refreshDay();
+        schedule();
+      }, Math.max(1000, next.getTime() - now.getTime()));
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refreshDay();
+    };
+    schedule();
+    window.addEventListener('focus', refreshDay);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('focus', refreshDay);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [refreshDay]);
+
+  // Select only from fresh data: today's plan state, and a loaded session
+  // (a Session task restored late would otherwise flip the pinned key result).
+  const driftReady = !isLoading && !sessionLoading && !!settings && planDate === todayStr;
+
+  const driftNudge = useMemo<DriftNudge | null>(() => {
+    if (!driftReady || !settings || !activeCycle) return null;
+    const slot = slotStatus(slotState, todayStr);
+    if (slot.kind === 'closed') return null;
+    if (slot.kind === 'pinned' && slot.promptId !== DRIFT_PROMPT) return null;
+    const ranked = rankTasks(tasks, keyResults, settings, skippedIds, { krPaceMap: paceSnapshot.krPaceMap });
+    return selectDriftNudge({
+      todayISO: todayStr,
+      snapshot: paceSnapshot,
+      cycle: activeCycle,
+      cycles,
+      objectives,
+      keyResults,
+      tasks,
+      habits,
+      reviews,
+      history,
+      plan: { taskIds: displayed.map(t => t.id), skippedIds },
+      rankedOpenTaskIds: ranked.map(t => t.id),
+      // The task being focused right now; a selection left in Session from an
+      // earlier day must not hide its key result.
+      activeTaskId: sessionFocusTaskId,
+      budgetUsedUp: getCompletedPomodorosToday(history) >= getDailyPomodoroBudget(settings),
+      snoozes,
+      pinnedKrId: slot.kind === 'pinned' ? slot.krId : null,
+    });
+  }, [
+    driftReady, settings, activeCycle, slotState, todayStr, todayKey, tasks, keyResults, skippedIds,
+    paceSnapshot, cycles, objectives, habits, reviews, history, displayed, sessionFocusTaskId, snoozes,
+  ]);
+
+  // The first time a nudge shows today, pin its key result: the slot keeps it
+  // all day, and when it stops qualifying nothing else takes its place.
+  useEffect(() => {
+    if (!driftNudge || slotStatus(slotState, driftNudge.dateISO).kind !== 'open') return;
+    const next = recordShown(slotState, driftNudge.dateISO, DRIFT_PROMPT, driftNudge.krId);
+    setSlotState(next);
+    saveSlot(next);
+  }, [driftNudge, slotState]);
+
+  // The pinned key result got acted on elsewhere, or stopped qualifying: the
+  // slot is done for the day, even if that later reverses (a habit unticked,
+  // another Session task picked). Nothing else takes its place.
+  useEffect(() => {
+    if (!driftReady || driftNudge || lockedNudge) return;
+    const slot = slotStatus(slotState, todayStr);
+    if (slot.kind !== 'pinned' || slot.promptId !== DRIFT_PROMPT) return;
+    const next = recordHandled(slotState, todayStr);
+    setSlotState(next);
+    saveSlot(next);
+  }, [driftReady, driftNudge, lockedNudge, slotState, todayStr]);
+
+  useEffect(() => {
+    if (!slotConfirm) return;
+    const t = setTimeout(() => {
+      setSlotConfirm(null);
+      setAnnouncement('');
+      pendingFocusRef.current = null;
+    }, SLOT_CONFIRM_MS);
+    return () => clearTimeout(t);
+  }, [slotConfirm]);
+
+  useEffect(() => {
+    if (!highlightHabitId) return;
+    const t = setTimeout(() => setHighlightHabitId(null), SLOT_CONFIRM_MS);
+    return () => clearTimeout(t);
+  }, [highlightHabitId]);
+
+  /** What the strip shows: the nudge its open starter form locked, else today's. */
+  const shownNudge = lockedNudge ?? driftNudge;
+
+  /** Claim today's single slot action; false when stale or already used. */
+  const claimSlotAction = (nudge: DriftNudge): boolean => {
+    if (refreshDay() || nudge.dateISO !== getLocalDateString()) {
+      setLockedNudge(null); // a form opened yesterday shows today's state instead
+      return false;
+    }
+    if (slotActedRef.current === nudge.dateISO) return false;
+    slotActedRef.current = nudge.dateISO;
+    return true;
+  };
+
+  // After an action the strip unmounts. Focus goes to Start focus, which may
+  // only appear once the plan recomputes ('start'), or for actions that add
+  // nothing to the plan to the empty plan's primary action ('any'). Never the
+  // short-lived confirmation line.
+  const pendingFocusRef = useRef<'start' | 'any' | null>(null);
+  const tryPendingFocus = useCallback(() => {
+    const mode = pendingFocusRef.current;
+    if (!mode) return;
+    const start = document.querySelector<HTMLElement>('.today-btn-start');
+    const target = start ?? (mode === 'any' ? document.querySelector<HTMLElement>('.today-empty-wrap button') : null);
+    if (target) {
+      target.focus();
+      pendingFocusRef.current = null;
+    }
+  }, []);
+  useEffect(() => {
+    tryPendingFocus();
+  }, [displayed, tryPendingFocus]);
+
+  const announce = (message: string, focus: 'start' | 'any' | null) => {
+    setSlotConfirm(message);
+    setAnnouncement(message);
+    pendingFocusRef.current = focus;
+    if (focus) requestAnimationFrame(tryPendingFocus);
+  };
+
+  const closeSlotAfterRescue = (dateISO: string) => {
+    const next = recordRescued(slotState, dateISO);
+    setSlotState(next);
+    saveSlot(next);
+  };
+
+  /** Today's planned ids as they stand (the saved plan, else what is shown). */
+  const plannedIdsNow = (): string[] => {
+    const existing = loadTodayPlan();
+    return existing && existing.date === getLocalDateString() ? existing.taskIds : displayed.map(t => t.id);
+  };
+
+  /** Would these planned tasks exceed what is left of today's Pomodoro budget? */
+  const overBudget = (taskIds: string[], extra?: PomodoroTask): boolean => {
+    if (!settings) return false;
+    const budget = getDailyPomodoroBudget(settings);
+    const done = getCompletedPomodorosToday(history);
+    const share = getEffectiveTaskShare(budget, done);
+    const byId = new Map(tasks.map(t => [t.id, t]));
+    if (extra) byId.set(extra.id, extra);
+    const planned = taskIds.reduce((sum, id) => {
+      const t = byId.get(id);
+      return t && !t.isCompleted ? sum + todaysSlice(t, share) : sum;
+    }, 0);
+    return planned > Math.max(0, budget - done);
+  };
+
+  /**
+   * Queue a task at the end of today's plan (it becomes NOW only when the plan
+   * is empty). Never touches skippedIds: the strip never undoes a skip.
+   */
+  const queueForToday = (taskId: string) => {
+    // An in-flight compute read the doc earlier; it must not save a plan
+    // without this id. Invalidate it; the caller triggers a fresh one.
+    computeSeqRef.current += 1;
+    const today = getLocalDateString();
+    const existing = loadTodayPlan();
+    const base = existing && existing.date === today
+      ? existing
+      : { date: today, taskIds: displayed.map(t => t.id), skippedIds: [] as string[] };
+    if (!base.taskIds.includes(taskId)) {
+      saveTodayPlan({ ...base, date: today, taskIds: [...base.taskIds, taskId] });
+    }
+  };
+
+  const handleDriftShowHabit = (habitId: string, habitName: string) => {
+    if (!shownNudge || !claimSlotAction(shownNudge)) return;
+    closeSlotAfterRescue(shownNudge.dateISO);
+    if (displayed.length === 0) {
+      // An empty plan shows no Habits panel: the Habits screen points at the
+      // row instead (this view unmounts, so no confirmation here).
+      requestHabitFocus(habitId);
+      return;
+    }
+    announce(`${habitName} is highlighted in Habits.`, null);
+    setHighlightHabitId(habitId);
+    requestAnimationFrame(() => {
+      const row = document.querySelector<HTMLElement>(`.today-habit-item[data-habit-id="${CSS.escape(habitId)}"]`);
+      row?.scrollIntoView({ block: 'center', behavior: preferredScrollBehavior() });
+      row?.focus({ preventScroll: true }); // a plain focus() would cut the smooth scroll short
+    });
+  };
+
+  const handleDriftAddToToday = (taskId: string, taskTitle: string) => {
+    if (!shownNudge || !claimSlotAction(shownNudge)) return;
+    const ids = plannedIdsNow();
+    const over = overBudget(ids.includes(taskId) ? ids : [...ids, taskId]);
+    queueForToday(taskId);
+    closeSlotAfterRescue(shownNudge.dateISO);
+    const where = ids.length === 0 ? 'today' : 'Up next';
+    announce(`Added "${taskTitle}" to ${where}${over ? ", over today's budget" : ''}.`, 'start');
+    compute().catch(err => {
+      console.error('Failed to recompute today list after a drift rescue:', err);
+    });
+  };
+
+  /**
+   * A write failed but may still have reached the live doc: the queue applies
+   * the change before writing to disk, and the next successful write saves it.
+   * Retry with a no-op change (the failed write set requiresFullSave, so this
+   * is a full save) and say so if that fails too.
+   */
+  const retrySave = (label: string, failMessage: string) => {
+    updateAutomergeDoc(`Retry saving ${label}`, () => {}).catch(err => {
+      console.error(`Retrying the save of ${label} failed:`, err);
+      announce(failMessage, null);
+    });
+  };
+
+  /** Nothing was saved: give the slot back so the nudge can be used again. */
+  const giveSlotBack = (slotBefore: SlotState, message: string) => {
+    setSlotState(slotBefore);
+    saveSlot(slotBefore);
+    slotActedRef.current = null;
+    announce(message, null);
+    // The strip comes back: put focus on its first action, not the page body.
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('.drift-nudge .drift-nudge-btn')?.focus());
+  };
+
+  const handleDriftMoveToCycle = (taskId: string, taskTitle: string) => {
+    if (!shownNudge || !claimSlotAction(shownNudge)) return;
+    const krId = shownNudge.krId;
+    const slotBefore = slotState;
+    closeSlotAfterRescue(shownNudge.dateISO);
+    announce(`Moved "${taskTitle}" to this cycle.`, 'any');
+    // In place (rule 11); on success assignTaskKeyResults fires myokr-data-synced itself.
+    assignTaskKeyResults({ [taskId]: krId }).catch(async err => {
+      console.error('Failed to move the task to this cycle:', err);
+      const moved = (await loadTasks()).find(t => t.id === taskId)?.keyResultId === krId;
+      if (!moved) {
+        giveSlotBack(slotBefore, `Couldn't move "${taskTitle}". Try again.`);
+        return;
+      }
+      // In the live doc but not on disk: refresh the views (the helper's own
+      // event never fired) and retry the save.
+      window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+      retrySave('the moved task', `Moved "${taskTitle}", but it is not saved to disk yet.`);
+    });
+  };
+
+  const handleDriftStarterTask = (title: string) => {
+    const nudge = shownNudge; // the key result the form locked when it opened
+    if (!nudge) return;
+    if (!keyResults.some(kr => kr.id === nudge.krId)) {
+      setLockedNudge(null);
+      announce('That key result no longer exists.', 'any');
+      return;
+    }
+    if (!claimSlotAction(nudge)) return;
+    setLockedNudge(null);
+    const task: PomodoroTask = {
+      id: generateId(),
+      title,
+      estimatedPomodoros: 1,
+      completedPomodoros: 0,
+      isCompleted: false,
+      createdAt: new Date().toISOString(),
+      category: 'do',
+      bucket: 'today',
+      keyResultId: nudge.krId,
+      todos: [],
+      comments: [],
+    };
+    const ids = plannedIdsNow();
+    const over = overBudget([...ids, task.id], task);
+    // Rule 3: act on the click first. Then persist in order, because
+    // buildTodayList drops plan ids it cannot find in `tasks`: store the task
+    // (session state follows), queue its id, then fire one sync event.
+    setDriftBusy(true);
+    const slotBefore = slotState;
+    closeSlotAfterRescue(nudge.dateISO);
+    const where = ids.length === 0 ? 'today' : 'Up next';
+    announce(`Added "${title}" to ${where}${over ? ", over today's budget" : ''}.`, 'start');
+    const finish = () => {
+      queueForToday(task.id);
+      window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+    };
+    addTask(task)
+      .then(finish)
+      .catch(async err => {
+        console.error('Failed to add the starter task:', err);
+        // A failed disk write can still leave the task in the live doc (it is
+        // saved with the next write). If it is there, finish the rescue rather
+        // than invite a duplicate.
+        const stored = (await loadTasks()).some(t => t.id === task.id);
+        if (!stored) {
+          giveSlotBack(slotBefore, `Couldn't save "${title}". Try again.`);
+          return;
+        }
+        retrySave('the starter task', `Added "${title}", but it is not saved to disk yet.`);
+        finish();
+      })
+      .finally(() => setDriftBusy(false));
+  };
+
+  const handleDriftNotToday = () => {
+    const nudge = shownNudge;
+    if (!nudge || !claimSlotAction(nudge)) return;
+    const nextSnoozes = applySnooze(snoozes, nudge.cycleId, nudge.krId, nudge.dateISO);
+    setSnoozes(nextSnoozes);
+    saveSnoozes(nextSnoozes);
+    const nextSlot = recordDismissed(slotState, nudge.dateISO);
+    setSlotState(nextSlot);
+    saveSlot(nextSlot);
+    const until = nextSnoozes.entries[snoozeKey(nudge.cycleId, nudge.krId)]?.snoozeUntil;
+    // The third dismissal in a row pauses the whole slot for a week: say so.
+    const message = nextSlot.weeklyUntil
+      ? `Nudges pause until ${formatDayLabel(nextSlot.weeklyUntil)}.`
+      : `${nudge.krTitle} is hidden until ${until ? formatDayLabel(until) : 'tomorrow'}.`;
+    announce(message, 'any');
+  };
+
   if (isLoading || !settings) return <LoadingState className="today-container" />;
 
   const budget = getDailyPomodoroBudget(settings);
@@ -456,6 +886,34 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
 
   return (
     <div className="today-dashboard">
+      {/* Persistent polite live region: announcements survive the strip unmounting. */}
+      <div className="today-live-region" role="status" aria-live="polite">{announcement}</div>
+
+      {/* RFC 0002 shared prompt slot: one prompt per day, above everything,
+          including the empty plan. */}
+      {slotConfirm && <div className="drift-nudge-confirm">{slotConfirm}</div>}
+      {shownNudge ? (
+        <DriftNudgeStrip
+          key={`${shownNudge.dateISO}:${shownNudge.krId}`}
+          nudge={shownNudge}
+          busy={driftBusy}
+          onFormOpenChange={open => {
+            setLockedNudge(open ? shownNudge : null);
+            if (!open && !driftNudge) {
+              // Only the lock kept the strip on screen: it unmounts now, so focus
+              // needs a stable target rather than the page body.
+              pendingFocusRef.current = 'any';
+              requestAnimationFrame(tryPendingFocus);
+            }
+          }}
+          onShowHabit={handleDriftShowHabit}
+          onAddToToday={handleDriftAddToToday}
+          onMoveToCycle={handleDriftMoveToCycle}
+          onAddStarterTask={handleDriftStarterTask}
+          onNotToday={handleDriftNotToday}
+        />
+      ) : null}
+
       {/* Empty State fallback when no tasks exist */}
       {displayed.length === 0 ? (
         <div className="today-empty-wrap">
@@ -620,7 +1078,12 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
                     return (
                       <button
                         key={habit.id}
-                        className={`today-habit-item ${!isTicked ? 'active-pending' : ''}`}
+                        data-habit-id={habit.id}
+                        // Show habit focuses this toggle: a held Enter must not tick it.
+                        onKeyDown={ignoreHeldActivation}
+                        className={`today-habit-item ${!isTicked ? 'active-pending' : ''}${
+                          highlightHabitId === habit.id ? ' drift-highlight' : ''
+                        }`}
                         onClick={() => handleToggleHabitToday(habit.id)}
                       >
                         <div

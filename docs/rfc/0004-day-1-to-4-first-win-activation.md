@@ -38,7 +38,7 @@ flowchart LR
    - Keep the `Today` ring, `Focus streak`, `Habits`, and `Current cycle` panels visible.
    - Inside the `NOW` area:
      - If the active cycle has **0 objectives**: render a focused **First-Win Setup card** (`Set one goal for this month` -> opens the 2-step inline setup).
-     - If objectives exist but **0 open tasks** exist: render a compact starter card (`Add one 25-minute task for <first KR>` -> quick-creates a linked task via `appendTask` from RFC 0002 and promotes it to `NOW task`).
+     - If objectives exist but **0 open tasks** exist: render a compact starter card (`Add one 25-minute task for <first KR>` -> quick-creates a linked task via `appendTask` from RFC 0002 and promotes it to `NOW task`). Per RFC 0002's slot contract, this card renders inside the shared prompt slot, so an empty plan never shows two starter buttons.
 2. **2-step Interactive First-Win Setup (`src/components/today/FirstWinSetup.tsx`):**
    - **Step 1 (One goal, auto-tracked):** Inputs for **1 Objective title** and **1 Key Result** with a derived `CompletionMode` selector pre-selected to `focus_pomodoros` (or `completed_tasks` / `habit`, with `manual` still selectable). Default small, reachable monthly target (`DEFAULT_KR_TARGET`).
    - **Step 2 (One immediate action):**
@@ -46,7 +46,7 @@ flowchart LR
      - For `habit`: creates and links the habit (`habitId` on the KR) so the user can tick Day 1 directly in the `Habits` panel.
    - **Walkthrough cleanup:** Keep `Walkthrough.tsx` intact for `Help & tour` (`relaunchMode: true`). Remove the `Math.random() < 0.15` random re-show in `shouldShowWalkthrough` (`src/lib/okr-storage.ts`, line 803) so `seen` behaves predictably without surprise popups.
 3. **Day 1–4 Cold-Start Guardrail (`src/lib/first-win.ts` + `DayPlanBody.tsx`):**
-   - Pure selector checks whether the active cycle is inside its opening window (`elapsedDays <= 4` from `CycleSpan.start`), has at least one objective/KR, and **every KR in the cycle is still at `0%`**.
+   - Pure selector checks whether the active cycle is inside its opening window (`elapsedDays <= 4`), has at least one objective/KR, and **every KR in the cycle is still at `0%`**. Count `elapsedDays` from the 1st of the cycle month, not from `CycleSpan.start`: a span can start up to 6 days before the 1st, while the cycle only becomes active on the 1st (see RFC 0002 §3).
    - Renders in `DayPlanBody`'s shared single-prompt slot (priority #1, taking precedence during Days 1–4 before RFC 0002's 25% drift gate opens): `No progress logged yet this cycle. Run one short session to move your first key result.` with a direct `Start focus` or `Add starter task` CTA and a `Dismiss` button.
 4. **Single-shot First-Move Confirmation (`0% -> >0%`):**
    - When `myokr-data-synced` fires (after a Pomodoro finishes in `SessionView`, a task completes, or a habit ticks) and the active cycle transitions from all-zero to having its first KR `>0%`, show one calm, non-blocking inline notice (`First key result is moving: <KR title> is now N%.`) — once per cycle, auto-dismissing or dismissible, with zero confetti or badge gamification.
@@ -101,7 +101,7 @@ flowchart LR
 ## 7. Build steps
 
 1. **Add pure activation & first-move helpers (`src/lib/first-win.ts`):** Implement cold-start window detection, first-move (`0% -> >0%`) transition detection, and `localStorage` flag helpers with pure-Node unit tests.
-2. **Refactor `DayPlanBody.tsx` empty state:** Preserve `Today`, `Focus streak`, `Habits`, and `Current cycle` panels when `displayed.length === 0`; add the shared Day 1–4 cold-start prompt slot (priority #1).
+2. **Refactor `DayPlanBody.tsx` empty state:** Preserve `Today`, `Focus streak`, `Habits`, and `Current cycle` panels when `displayed.length === 0`; plug the Day 1–4 cold-start prompt into the shared prompt slot built by RFC 0002 (priority #1).
 3. **Build `FirstWinSetup.tsx` & atomic starter creation:** Implement the 2-step inline setup creating 1 Objective + 1 derived KR + 1 starter task/habit in one Rule-11 `updateAutomergeDoc` mutation, plus non-blocking `Skip` (Rule 3).
 4. **Add single-shot First-Move confirmation & `shouldShowWalkthrough` cleanup:** Show the once-per-cycle `0% -> >0%` notice on `Day plan` / `Session` and remove the 15% random re-show in `src/lib/okr-storage.ts`.
 5. **Add `Cycle Cloning` starter prompt (`src/components/OKRApp.tsx`) & Playwright tests:** Offer 1-click starter task creation after cloning a cycle, and add Playwright coverage for fresh-user First-Win, Rule-3 non-blocking dismiss, cold-start guardrail, and cycle-clone continuity.

@@ -3,13 +3,17 @@ import { Plus, TrendingUp } from 'lucide-react';
 import '../styles/habits.css';
 import {
   loadHabits,
-  saveHabits,
+  addHabit,
+  setHabitTick,
+  setHabitStatus,
   buildHabitAnalytics,
   type Habit,
   type HabitStatus,
 } from '../lib/habit-storage';
 import { loadKeyResults, getEffectiveCurrentValue, loadObjectives, loadCycles } from '../lib/okr-storage';
 import { updateAutomergeDoc } from '../lib/automerge-storage';
+import { consumePendingHabitFocus } from '../lib/navigation';
+import { preferredScrollBehavior } from '../lib/a11y';
 import { generateId, getLocalDateString, loadTasks, loadSettings } from '../lib/pomodoro-storage';
 import ConfirmModal from './ConfirmModal';
 import LoadingState from './shared/LoadingState';
@@ -62,6 +66,24 @@ export default function HabitsApp({
     init();
   }, []);
 
+  // Day plan's Show habit sent us here (an empty plan has no Habits panel):
+  // point at that habit's row and focus its today cell, ready to tick.
+  const [highlightHabitId, setHighlightHabitId] = useState<string | null>(null);
+  useEffect(() => {
+    if (isLoading) return;
+    const habitId = consumePendingHabitFocus();
+    if (!habitId) return;
+    setHighlightHabitId(habitId);
+    requestAnimationFrame(() => {
+      const row = document.querySelector<HTMLElement>(`.habit-row[data-habit-id="${CSS.escape(habitId)}"]`);
+      row?.scrollIntoView({ block: 'center', behavior: preferredScrollBehavior() });
+      const target = row?.querySelector<HTMLElement>('.habit-cell.today') ?? row?.querySelector<HTMLElement>('button');
+      target?.focus({ preventScroll: true });
+    });
+    const t = setTimeout(() => setHighlightHabitId(null), 5000);
+    return () => clearTimeout(t);
+  }, [isLoading]);
+
   // Listen to background sync and reload data dynamically
   useEffect(() => {
     async function reloadData() {
@@ -78,7 +100,21 @@ export default function HabitsApp({
 
   const todayStr = getLocalDateString();
 
-  const createHabit = async (name: string) => {
+  // Rule 3: the view updates first and the in-place write (rule 11: never
+  // `d.habits = [...]` from this view's array) runs without blocking it; the
+  // stored list then replaces the optimistic one.
+  const persistHabits = (write: Promise<Habit[]>) => {
+    write
+      .then(stored => {
+        setHabits(stored);
+        window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+      })
+      .catch(err => {
+        console.error('Failed to save habits:', err);
+      });
+  };
+
+  const createHabit = (name: string) => {
     const newHabit: Habit = {
       id: generateId(),
       name,
@@ -87,15 +123,14 @@ export default function HabitsApp({
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    const updated = [...habits, newHabit];
-    setHabits(updated);
-    await saveHabits(updated);
-    window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+    setHabits(prev => [...prev, newHabit]);
+    persistHabits(addHabit(newHabit));
   };
 
-  const handleAddHabit = async () => {
-    if (!newHabitName.trim()) return;
-    await createHabit(newHabitName.trim());
+  const handleAddHabit = () => {
+    const name = newHabitName.trim();
+    if (!name) return;
+    createHabit(name);
     setNewHabitName('');
     setShowAddForm(false);
   };
@@ -104,39 +139,27 @@ export default function HabitsApp({
     setView(next);
   };
 
-  const handleToggleTick = async (habitId: string, dateStr: string) => {
-    const updated = habits.map(h => {
-      if (h.id === habitId) {
-        const ticks = h.ticks.includes(dateStr)
-          ? h.ticks.filter(t => t !== dateStr)
-          : [...h.ticks, dateStr].sort();
-        return {
-          ...h,
-          ticks,
-          updatedAt: new Date().toISOString()
-        };
+  // The click decides the target state from what the user sees, then sets it
+  // idempotently in place (rule 11).
+  const handleToggleTick = (habitId: string, dateStr: string) => {
+    const habit = habits.find(h => h.id === habitId);
+    if (!habit) return;
+    const ticked = !habit.ticks.includes(dateStr);
+    setHabits(prev => prev.map(h => (h.id === habitId
+      ? {
+        ...h,
+        ticks: ticked ? [...h.ticks, dateStr].sort() : h.ticks.filter(t => t !== dateStr),
+        updatedAt: new Date().toISOString(),
       }
-      return h;
-    });
-    setHabits(updated);
-    await saveHabits(updated);
-    window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+      : h)));
+    persistHabits(setHabitTick(habitId, dateStr, ticked));
   };
 
-  const handleUpdateStatus = async (habitId: string, status: HabitStatus) => {
-    const updated = habits.map(h => {
-      if (h.id === habitId) {
-        return {
-          ...h,
-          status,
-          updatedAt: new Date().toISOString()
-        };
-      }
-      return h;
-    });
-    setHabits(updated);
-    await saveHabits(updated);
-    window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+  const handleUpdateStatus = (habitId: string, status: HabitStatus) => {
+    setHabits(prev => prev.map(h => (h.id === habitId
+      ? { ...h, status, updatedAt: new Date().toISOString() }
+      : h)));
+    persistHabits(setHabitStatus(habitId, status));
   };
 
   const handleDeleteHabit = async (habitId: string) => {
@@ -265,6 +288,7 @@ export default function HabitsApp({
         onToggleTick={handleToggleTick}
         onUpdateStatus={handleUpdateStatus}
         onDelete={handleDeleteHabit}
+        highlightHabitId={highlightHabitId}
       />
 
       <div className="habits-bottom-grid">

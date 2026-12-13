@@ -85,15 +85,27 @@ export async function syncWithDropbox(clientId: string, refreshToken: string, fo
     // which sets FORCE_SYNC_OVERWRITE_FLAG) has completed before the flag is read.
     let finalBinary: Uint8Array = await getAutomergeBinary();
     const compactedSinceLastSync = localStorage.getItem(FORCE_SYNC_OVERWRITE_FLAG) === '1';
+    let merged = false;
 
     if (!forceUpload && !compactedSinceLastSync) {
       const remoteBinary = await downloadFromDropbox(clientId, refreshToken);
       if (remoteBinary && remoteBinary.length > 0) {
         finalBinary = await mergeExternalBinary(remoteBinary);
+        merged = true;
       }
     }
 
-    await uploadToDropbox(clientId, refreshToken, finalBinary);
+    try {
+      await uploadToDropbox(clientId, refreshToken, finalBinary);
+    } catch (uploadError) {
+      // The merge already changed the live doc. Callers announce the sync only
+      // on success, so tell open views to reload now; otherwise they keep the
+      // pre-merge data and can write it back over the merged edits.
+      if (merged && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+      }
+      throw uploadError;
+    }
     if (compactedSinceLastSync) {
       localStorage.removeItem(FORCE_SYNC_OVERWRITE_FLAG);
     }

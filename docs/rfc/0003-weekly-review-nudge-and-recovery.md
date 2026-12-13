@@ -49,6 +49,7 @@ stateDiagram-v2
    - Kept visually subtle (`--text-secondary`, hairline border, no loud accent) so it does not compete with the `NOW` card or the shared prompt slot.
 4. **Shared prompt slot & optional desktop notification:**
    - The `one_due` / `draft_in_progress` / `backlog_gap` prompt renders in `DayPlanBody`'s shared single-prompt slot (priority #2: below Day 1–4 cold-start in RFC 0004, above Calendar-Pace drift in RFC 0002).
+   - The slot is built by RFC 0002 and its contract applies here: one prompt per local day, chosen once; any action or dismissal empties the slot until tomorrow without handing over to a lower-priority prompt; after 3 dismissals in a row the slot backs off to at most once a week (see [RFC 0002 §3](./0002-drift-nudge-and-quick-rescue.md)).
    - Optional desktop nudge: When the app opens on or after Monday morning with `one_due` and OS notifications are already granted, send **at most one** desktop notification for that `weekStart` (deduped in `localStorage`). Never re-prompt for notification permission here.
 
 ### Screen sketch (Day plan top slot + quiet Current cycle footer)
