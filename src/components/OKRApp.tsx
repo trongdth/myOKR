@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Target, Plus } from 'lucide-react';
 import '../styles/okr.css';
 import {
@@ -29,6 +29,9 @@ export default function OKRApp() {
   const [cycles, setCycles] = useState<OKRCycle[]>([]);
   const [activeCycleId, setActiveCycleId] = useState<string>('');
   const [objectives, setObjectives] = useState<Objective[]>([]);
+  // What is on screen now, for a write that finishes later and must not judge by the render it started in.
+  const objectivesRef = useRef<Objective[]>(objectives);
+  objectivesRef.current = objectives;
   const [keyResults, setKeyResults] = useState<KeyResult[]>([]);
   const [tasks, setTasks] = useState<PomodoroTask[]>([]);
   const [habits, setHabits] = useState<Habit[]>([]);
@@ -292,9 +295,11 @@ export default function OKRApp() {
     }, nowIso)
       .then(res => {
         if (!res) return reloadFromDoc();
-        // What only the doc decides: the order among the cycle's goals.
-        setObjectives(prev => prev.map(o => (o.id === res.objective.id ? res.objective : o)));
-        setKeyResults(prev => prev.map(k => (k.id === res.keyResult.id ? res.keyResult : k)));
+        // The screen already shows these ids, and may have edits to them that the write did not see: only the
+        // order among the cycle's goals is the doc's to decide. If a reload while the write waited took the
+        // optimistic objective off the screen, the doc has it now: reload to bring it back.
+        if (!objectivesRef.current.some(o => o.id === res.objective.id)) return reloadFromDoc();
+        setObjectives(prev => prev.map(o => (o.id === res.objective.id && o.order !== res.objective.order ? { ...o, order: res.objective.order } : o)));
       })
       .catch(reconcileFailed);
   };

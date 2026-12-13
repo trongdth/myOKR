@@ -85,7 +85,25 @@ export function KrDraftControls({ draft }: { draft: KrDraftState }): ReactNode {
           ariaLabel="Key result type"
         />
       </span>
-      <span className="kr-num-group" ref={groupRef}>
+      <span
+        className="kr-num-group"
+        ref={groupRef}
+        // Escape closes an open popover from anywhere in the group, so it cannot be left open while Escape
+        // closes the form around it (ADR-0011 keeps Escape on the control that has focus).
+        onKeyDown={e => {
+          if (e.key === 'Escape' && openPart) {
+            e.preventDefault();
+            e.stopPropagation();
+            closePopover(openPart);
+          }
+        }}
+        // Tabbing out of the group closes it. A null relatedTarget is a click that focused nothing (WebKit does
+        // not focus a button on click): the click-outside handler already covers that.
+        onBlur={e => {
+          const next = e.relatedTarget as Node | null;
+          if (openPart && next && !e.currentTarget.contains(next)) setOpenPart(null);
+        }}
+      >
         <span className="kr-draft-value-wrap">
           <button
             ref={currentBadgeRef}

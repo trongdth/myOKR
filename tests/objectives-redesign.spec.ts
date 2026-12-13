@@ -102,6 +102,31 @@ test.describe('Objectives screen redesign (P7 revamp)', () => {
     await expect.poll(() => del.evaluate(el => getComputedStyle(el).opacity)).toBe('1');
   });
 
+  test('the value popover opens from the keyboard and Escape gives focus back to the value box', async ({ page }) => {
+    const kr = page.locator('.kr-row', { hasText: 'Complete 15 feature tickets' });
+    const badge = kr.locator('.kr-value-badge');
+    await expect(badge).toHaveAttribute('aria-haspopup', 'dialog');
+    await badge.focus();
+    await badge.press('Enter');
+    await expect(badge).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByRole('button', { name: 'Decrease' })).toBeFocused(); // it took focus
+
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.kr-value-popover')).toHaveCount(0);
+    await expect(badge).toBeFocused(); // not the page body
+    await expect(badge).toHaveAttribute('aria-expanded', 'false');
+    await expect(badge).toHaveText('9'); // nothing was written
+  });
+
+  test('Confirm in the value popover also gives focus back to the value box', async ({ page }) => {
+    const kr = page.locator('.kr-row', { hasText: 'Complete 15 feature tickets' });
+    await kr.locator('.kr-value-badge').click();
+    await page.locator('.kr-value-popover .kr-counter-btn', { hasText: '+' }).click();
+    await page.locator('.kr-popover-confirm').click();
+    await expect(kr.locator('.kr-value-badge')).toBeFocused();
+    await expect(kr.locator('.kr-value-badge')).toHaveText('10');
+  });
+
   test('value badge opens the value popover (manual mode adjusts current)', async ({ page }) => {
     const kr = page.locator('.kr-row', { hasText: 'Complete 15 feature tickets' });
     await kr.locator('.kr-value-badge').click();

@@ -332,6 +332,24 @@ test.describe('the empty-plan starter target (D17, R11)', () => {
     expect(target('2026-06-03', { krs, tasks })?.krId).toBe('kr-b');
   });
 
+  test('when every one was acted on today it is the first of them: an empty plan is never a dead end', () => {
+    // A new install finishes its one task: the key result moved, the plan is empty, and the form is how to keep going.
+    const krs = [kr('kr-a', 'o-1', 'completed_tasks'), kr('kr-b', 'o-1', 'focus_pomodoros')];
+    const tasks = [
+      task('t-a', 'kr-a', { isCompleted: true, completedAt: localNoon(2026, 6, 3) }),
+      task('t-b', 'kr-b', { isCompleted: true, completedAt: localNoon(2026, 6, 3) }),
+    ];
+    expect(target('2026-06-03', { krs, tasks })?.krId).toBe('kr-a');
+  });
+
+  test('but a snoozed or finished key result is never the fallback', () => {
+    const snoozed: SnoozeState = { v: 1, entries: { 'c-jun:kr-a': { snoozeUntil: '2026-06-04', count: 1 } } };
+    const tasks = [task('t-a', 'kr-a', { isCompleted: true, completedAt: localNoon(2026, 6, 3) })];
+    expect(target('2026-06-03', { krs: [kr('kr-a', 'o-1', 'focus_pomodoros')], tasks }, snoozed)).toBeNull();
+    const done = [kr('kr-a', 'o-1', 'completed_tasks', { targetValue: 1 })];
+    expect(target('2026-06-03', { krs: done, tasks })).toBeNull();
+  });
+
   test('skips a key result that is already done', () => {
     const krs = [kr('kr-a', 'o-1', 'completed_tasks', { targetValue: 1 }), kr('kr-b', 'o-1', 'focus_pomodoros')];
     const tasks = [task('t-a', 'kr-a', { isCompleted: true, completedAt: '2026-06-02T10:00:00.000Z' })];
@@ -461,6 +479,32 @@ test.describe('the first-move line (D4, R13)', () => {
     expect(line).toEqual({ krId: 'kr-focus', krTitle: 'KR kr-focus', value: 1, target: 20, unit: 'pomodoros' });
     expect(state.firstMove).toEqual({ month: '2026-06', krId: 'kr-focus', value: 1, date: '2026-06-03', hidden: false });
     expect(formatFirstMove(line!)).toBe('First progress this cycle: KR kr-focus, 1 of 20 pomodoros.');
+  });
+
+  test('progress made the day it was first seen at zero is a first move', () => {
+    const seen = step('2026-06-02', EMPTY_FIRST_WIN).state;
+    const { line, state } = step('2026-06-02', seen, [ran('2026-06-02')]);
+    expect(line?.krId).toBe('kr-focus');
+    expect(state.firstMove).toMatchObject({ date: '2026-06-02', hidden: false });
+  });
+
+  test('progress from earlier days, found when the screen is first opened later, is consumed without a line', () => {
+    // The app can start on Session: days of pomodoros pass with Day plan closed. "First progress" must not claim day 5.
+    const seen = step('2026-06-01', EMPTY_FIRST_WIN).state;
+    const { line, state } = step('2026-06-05', seen, [ran('2026-06-02'), ran('2026-06-03'), ran('2026-06-04')]);
+    expect(line).toBeNull();
+    expect(state.firstMove).toMatchObject({ month: '2026-06', date: '2026-06-05', hidden: true });
+    // And it never comes back for the cycle.
+    expect(step('2026-06-06', state, [ran('2026-06-02')]).line).toBeNull();
+  });
+
+  test("yesterday's record is not taken back when the key result reads zero today", () => {
+    const record = { month: '2026-06', krId: 'kr-focus', value: 1, date: '2026-06-03', hidden: false };
+    const state: FirstWinState = { ...EMPTY_FIRST_WIN, zeroSeen: { month: '2026-06', date: '2026-06-02' }, firstMove: record };
+    // No sessions in the data today (say a task was reopened): the record of the day it happened stays, so it cannot re-fire.
+    const out = step('2026-06-04', state, []);
+    expect(out.state.firstMove).toEqual(record);
+    expect(out.line).toBeNull();
   });
 
   test('the line is for that day only, and once per cycle', () => {

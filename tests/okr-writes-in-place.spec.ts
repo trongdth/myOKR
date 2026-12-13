@@ -179,6 +179,33 @@ test.describe('what the Objectives screen shows after a create finishes', () => 
     await expect(kr.locator('.kr-value-badge')).toHaveText('10');
   });
 
+  test('an edit to the new key result made while its create waited is kept', async ({ page }) => {
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(true));
+    await makeObjective(page, 'Made while waiting');
+    const kr = page.locator('.kr-row', { hasText: 'Made while waiting: key result' });
+    await kr.locator('.kr-value-badge').click();
+    await page.locator('.kr-value-popover .kr-counter-btn', { hasText: '+' }).click();
+    await page.locator('.kr-popover-confirm').click();
+    await expect(kr.locator('.kr-value-badge')).toHaveText('1');
+
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(false));
+    await expect.poll(async () =>
+      (await docNow(page)).keyResults.find((k: Loose) => k.title === 'Made while waiting: key result')?.currentValue).toBe(1);
+    await expect(kr.locator('.kr-value-badge')).toHaveText('1'); // the create finishing did not put its own copy back
+  });
+
+  test('a reload that lands while a create waits does not lose the new objective', async ({ page }) => {
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(true));
+    await makeObjective(page, 'Made while waiting');
+    // A sync reload reads the doc, which does not have it yet: the objective leaves the screen.
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('myokr-data-synced')));
+    await expect(page.getByText('Made while waiting', { exact: true })).toHaveCount(0);
+
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(false)); // the create lands
+    await expect(page.getByText('Made while waiting', { exact: true })).toBeVisible();
+    expect(titles((await docNow(page)).objectives)).toContain('Made while waiting');
+  });
+
   test('a create that was refused is taken off the screen again', async ({ page }) => {
     await page.evaluate(() => (window as any).__getQueueInfoForTesting().refuseNextUpdates(1));
     await page.locator('.okr-new-objective-btn').click();
@@ -190,6 +217,95 @@ test.describe('what the Objectives screen shows after a create finishes', () => 
     // It shows at once (rule 3); the doc never got it, so the screen reloads and it goes.
     await expect(page.getByText('Never saved', { exact: true })).toHaveCount(0);
     expect(titles((await docNow(page)).objectives)).not.toContain('Never saved');
+  });
+});
+
+// The phone's Rust bridge writes scalar strings, which JS reads back as ImmutableString objects (typeof
+// 'object'). A writer that judges an id by `typeof id === 'string'` on the raw element would treat every cycle,
+// objective and key result the phone wrote as not there: twin cycles, vanishing creates, a Copy that says the
+// source is gone, and a has-goals guard that lets a month be copied into twice.
+test.describe('a doc whose lists the phone wrote (its strings read back as immutable strings)', () => {
+  test.beforeEach(async ({ page }) => {
+    await open(page);
+    const base = await baseBytes(page);
+    const phone = onThePhone(base, (d) => {
+      for (const list of [d.cycles, d.objectives, d.keyResults]) {
+        for (const el of list) {
+          for (const key of Object.keys(el)) {
+            if (typeof el[key] === 'string') el[key] = new Automerge.ImmutableString(el[key]);
+          }
+        }
+      }
+    });
+    await mergeRemote(page, phone);
+  });
+
+  const goal = (over: Loose = {}) => ({
+    objective: { title: 'Ship the thing' },
+    keyResult: { title: 'Finish 20 focus pomodoros', mode: 'focus_pomodoros', targetValue: 20 },
+    ...over,
+  });
+
+  test('createGoal into a cycle the phone wrote adds the goal, and a month it wrote gets no twin', async ({ page }) => {
+    const out = await page.evaluate(async (g) => {
+      const okr = await import('/src/lib/okr-storage.ts');
+      const byId = await okr.createGoal({ cycleId: 'cycle-1' }, g as never);
+      const byMonth = await okr.createGoal({ month: 4, year: 2026 }, g as never);
+      return JSON.parse(JSON.stringify({ byId, byMonth }));
+    }, goal());
+    expect(out.byId).not.toBeNull();
+    expect(out.byMonth.cycle.id).toBe('cycle-1');
+    expect(out.byMonth.cycleCreated).toBe(false);
+    const doc = await docNow(page);
+    expect(doc.cycles.filter((c: Loose) => c.month === 4 && c.year === 2026)).toHaveLength(1);
+    expect(doc.objectives.filter((o: Loose) => o.cycleId === 'cycle-1')).toHaveLength(5); // the seed's 3 and the 2 added
+  });
+
+  test('appendKeyResult onto an objective the phone wrote lands, and ensureCycleForMonth finds the phone\'s cycle', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const okr = await import('/src/lib/okr-storage.ts');
+      const list = await okr.appendKeyResult({
+        id: 'kr-here', objectiveId: 'obj-1', title: 'Made here', targetValue: 5, currentValue: 0, unit: 'tasks',
+        confidence: 'not_set', completionMode: 'completed_tasks', order: 9, createdAt: '2026-05-10T00:00:00.000Z', updatedAt: '2026-05-10T00:00:00.000Z',
+      } as never);
+      const ensured = await okr.ensureCycleForMonth(4, 2026);
+      return JSON.parse(JSON.stringify({ list, ensured }));
+    });
+    expect(out.list).not.toBeNull();
+    expect(ids((await docNow(page)).keyResults)).toContain('kr-here');
+    expect(out.ensured.created).toBe(false);
+    expect(out.ensured.cycle.id).toBe('cycle-1');
+  });
+
+  test('assignTaskKeyResults finds a task the phone wrote', async ({ page }) => {
+    const base = await baseBytes(page);
+    const phone = onThePhone(base, (d) => {
+      for (const t of d.tasks) {
+        for (const key of Object.keys(t)) if (typeof t[key] === 'string') t[key] = new Automerge.ImmutableString(t[key]);
+      }
+    });
+    await mergeRemote(page, phone);
+    const taskId = (await docNow(page)).tasks[0].id as string;
+    await page.evaluate(async (id) => {
+      await (await import('/src/lib/pomodoro-storage.ts')).assignTaskKeyResults({ [id]: 'kr-linked-here' });
+    }, taskId);
+    expect((await docNow(page)).tasks.find((t: Loose) => t.id === taskId).keyResultId).toBe('kr-linked-here'); // not a link the seed already had
+  });
+
+  test('copyGoalsToMonth finds a source the phone wrote, and refuses a month the phone already filled', async ({ page }) => {
+    const before = await docNow(page);
+    const out = await page.evaluate(async () => {
+      const okr = await import('/src/lib/okr-storage.ts');
+      const into = await okr.copyGoalsToMonth('cycle-1', 6, 2026);
+      const again = await okr.copyGoalsToMonth('cycle-1', 4, 2026); // May has the phone's own goals
+      return JSON.parse(JSON.stringify({ into: into.status, again }));
+    });
+    expect(out.into).toBe('copied');
+    expect(out.again).toMatchObject({ status: 'refused', reason: 'has-goals' });
+    const after = await docNow(page);
+    expect(after.objectives.filter((o: Loose) => o.cycleId === 'cycle-1')).toHaveLength(
+      before.objectives.filter((o: Loose) => o.cycleId === 'cycle-1').length,
+    ); // the refused copy added nothing to May
   });
 });
 
@@ -613,6 +729,27 @@ test.describe('Day plan writers keep what another device added (rule 11)', () =>
     expect(doc.objectives).toHaveLength(7); // 3 seeded, 3 copied, 1 from the phone
   });
 
+  test('createGoal keeps a habit the phone added, next to its own', async ({ page }) => {
+    await open(page);
+    const base = await baseBytes(page);
+    const phone = onThePhone(base, (d) => {
+      d.habits.push({ id: 'h-phone', name: 'From the phone', status: 'in_progress', ticks: [], createdAt: AT, updatedAt: AT });
+    });
+    await page.evaluate(async () => {
+      const okr = await import('/src/lib/okr-storage.ts');
+      await okr.createGoal({ month: 4, year: 2026 }, {
+        objectiveId: 'o-h', keyResultId: 'kr-h', habitId: 'h-h',
+        objective: { title: 'Be calmer' },
+        keyResult: { title: 'Meditate 10 days', mode: 'habit', targetValue: 10 },
+        habit: { name: 'Meditate' },
+      } as never);
+    });
+    await mergeRemote(page, phone);
+    const doc = await docNow(page);
+    expect(ids(doc.habits)).toEqual(expect.arrayContaining(['h-phone', 'h-h']));
+    expect(doc.keyResults.find((k: Loose) => k.id === 'kr-h').habitId).toBe('h-h');
+  });
+
   test('appendKeyResult keeps a key result the phone added', async ({ page }) => {
     await open(page);
     const base = await baseBytes(page);
@@ -629,8 +766,40 @@ test.describe('Day plan writers keep what another device added (rule 11)', () =>
   });
 });
 
+test.describe('twin cycles at the writers', () => {
+  // The empty twin comes FIRST in the list, so a writer that takes the first cycle of the month picks it.
+  test.beforeEach(async ({ page }) => {
+    await open(page);
+    await page.evaluate(async () => {
+      await (window as any).__updateAutomergeDoc('test: an empty May twin, first in the list', (d: any) => {
+        d.cycles.unshift({ id: 'c-may-twin', name: 'May 2026', month: 4, year: 2026, isActive: false, createdAt: '2026-01-01T00:00:00.000Z' });
+      });
+    });
+  });
+
+  test('createGoal for a month goes to the twin that has goals', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const okr = await import('/src/lib/okr-storage.ts');
+      return JSON.parse(JSON.stringify(await okr.createGoal({ month: 4, year: 2026 }, {
+        objective: { title: 'Added' }, keyResult: { title: 'Its key result', mode: 'manual', targetValue: 5 },
+      } as never)));
+    });
+    expect(out.cycle.id).toBe('cycle-1');
+    expect(out.objective.cycleId).toBe('cycle-1');
+  });
+
+  test('a copy into a month is refused when ANY of its twins has goals', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const okr = await import('/src/lib/okr-storage.ts');
+      return JSON.parse(JSON.stringify(await okr.copyGoalsToMonth('cycle-1', 4, 2026)));
+    });
+    expect(out).toMatchObject({ status: 'refused', reason: 'has-goals' });
+    expect((await docNow(page)).objectives.filter((o: Loose) => o.cycleId === 'c-may-twin')).toHaveLength(0);
+  });
+});
+
 test.describe('twin cycles: two devices each created the cycle of a month before syncing', () => {
-  test('every lookup by month picks the same cycle, whichever side merged first', async ({ page }) => {
+  test('the picker takes the same cycle of a month, whichever side merged first', async ({ page }) => {
     await open(page);
     const base = await baseBytes(page);
     // The phone created June 2026 earlier than this device does.

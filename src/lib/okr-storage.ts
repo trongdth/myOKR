@@ -1,7 +1,7 @@
 // OKR storage helpers — Tauri Store plugin
 // Uses @tauri-apps/plugin-store for persistent JSON-based storage
 
-import { getAutomergeDoc, updateAutomergeDoc, sanitizeForAutomerge, type AppState } from './automerge-storage';
+import { getAutomergeDoc, updateAutomergeDoc, sanitizeForAutomerge, plainId, type AppState } from './automerge-storage';
 import { toLocalDateKey } from './pace';
 import { findReviewForWeek, isDraftReview } from './review-weeks';
 import { generateId } from './pomodoro-storage';
@@ -768,9 +768,9 @@ function plainList<T>(list: unknown, normalize: (x: unknown) => T | null): T[] {
 
 // The readers always give an id-less element an invented one, so the screens can show it. A writer
 // must not act on an id the doc does not hold (an objective filed under a cycle that is not there),
-// so these skip elements with no real id.
-const hasRealId = (x: unknown): boolean =>
-  !!x && typeof x === 'object' && typeof (x as { id?: unknown }).id === 'string' && (x as { id: string }).id.trim() !== '';
+// so these skip elements with no real id. The id is judged the way the readers see it (plainId): one the
+// phone wrote is an ImmutableString, not a string, and is just as real.
+const hasRealId = (x: unknown): boolean => plainId(x).trim() !== '';
 const storedCycles = (d: AppState) => plainList(d.cycles, x => (hasRealId(x) ? normalizeCycle(x) : null));
 const storedObjectives = (d: AppState) => plainList(d.objectives, x => (hasRealId(x) ? normalizeObjective(x) : null));
 const storedKeyResults = (d: AppState) => plainList(d.keyResults, normalizeKeyResult);
@@ -876,7 +876,7 @@ export async function createGoal(
     let habit: Habit | null = null;
     if (habitId) {
       const habits = listOf(d, 'habits') as Array<{ id?: string } | null>;
-      const storedHabit = habits.find(h => h && h.id === habitId);
+      const storedHabit = habits.find(h => plainId(h) === habitId);
       if (storedHabit) {
         habit = JSON.parse(JSON.stringify(storedHabit));
       } else if (goal.habit) {

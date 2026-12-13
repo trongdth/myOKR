@@ -850,9 +850,24 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     const target = opener ?? start ?? fallback;
     if (target) {
       target.focus();
-      pendingFocusRef.current = null;
+      // A focus that did not take (the page is inert behind the first-launch tour) stays pending: the 5-second
+      // confirmation timer clears it, and the tour closing asks again.
+      if (document.activeElement === target) pendingFocusRef.current = null;
     }
   }, []);
+
+  // The first-launch tour is a modal: when it closes while no setup is open (a second device's goals arrived
+  // meanwhile), focus would fall to the page body, so it goes to the first control in the NOW area.
+  useEffect(() => {
+    const onTourClosed = () => {
+      if (document.querySelector('.first-win')) return; // the setup takes it
+      if (document.activeElement && document.activeElement !== document.body) return;
+      pendingFocusRef.current = 'any';
+      requestAnimationFrame(tryPendingFocus);
+    };
+    window.addEventListener('myokr-walkthrough-closed', onTourClosed);
+    return () => window.removeEventListener('myokr-walkthrough-closed', onTourClosed);
+  }, [tryPendingFocus]);
   useEffect(() => {
     tryPendingFocus();
   }, [displayed, setupOpen, tryPendingFocus]);
@@ -897,6 +912,13 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
    * running or paused session keeps NOW). Never touches skippedIds: a skip is a
    * decision the strip never undoes.
    */
+  /**
+   * A focus session is running, or was started today and paused: it keeps NOW, so a cold-start task goes
+   * right after it. A running break is not one (the next pomodoro is not started), though the timer is
+   * running: with auto-start on a break follows every pomodoro.
+   */
+  const sessionBusy = sessionType === 'focus' && (sessionRunning || !!sessionFocusTaskId);
+
   const queueForToday = (taskId: string, opts: { front?: boolean } = {}) => {
     // An in-flight compute read the doc earlier; it must not save a plan
     // without this id. Invalidate it; the caller triggers a fresh one.
@@ -907,7 +929,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
       ? existing
       : { date: today, taskIds: displayed.map(t => t.id), skippedIds: [] as string[] };
     if (opts.front) {
-      saveTodayPlan({ ...base, date: today, taskIds: withTaskFirst(base.taskIds, taskId, sessionRunning || !!sessionFocusTaskId) });
+      saveTodayPlan({ ...base, date: today, taskIds: withTaskFirst(base.taskIds, taskId, sessionBusy) });
     } else if (!base.taskIds.includes(taskId)) {
       saveTodayPlan({ ...base, date: today, taskIds: [...base.taskIds, taskId] });
     }
@@ -926,9 +948,6 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
       row?.focus({ preventScroll: true }); // a plain focus() would cut the smooth scroll short
     });
   };
-
-  /** A running or paused session keeps NOW, so a cold-start task goes right after it. */
-  const sessionBusy = sessionRunning || !!sessionFocusTaskId;
 
   const handleRescueAddToToday = (taskId: string, taskTitle: string) => {
     const r = shownRescue;
@@ -1001,14 +1020,14 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
         console.error('Failed to recompute today list after a rescue:', err);
       });
     };
+    const isMoved = async () => (await loadTasks()).find(t => t.id === taskId)?.keyResultId === krId;
     void (async () => {
       try {
         // In place (rule 11); on success assignTaskKeyResults fires myokr-data-synced itself.
         await assignTaskKeyResults({ [taskId]: krId });
       } catch (err) {
         console.error('Failed to move the task to this cycle:', err);
-        const moved = (await loadTasks()).find(t => t.id === taskId)?.keyResultId === krId;
-        if (!moved) {
+        if (!(await isMoved())) {
           giveSlotBack(slotBefore, `Couldn't move "${taskTitle}". Try again.`);
           return;
         }
@@ -1016,6 +1035,14 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
         // event never fired) and retry the save.
         window.dispatchEvent(new CustomEvent('myokr-data-synced'));
         retrySave('the moved task', `Moved "${taskTitle}", but it is not saved to disk yet.`);
+        placeFirst();
+        return;
+      }
+      // A write that resolved is not a task that moved: the helper skips a task it cannot find (deleted
+      // elsewhere), and still resolves. Trust the doc, not the promise.
+      if (!(await isMoved())) {
+        giveSlotBack(slotBefore, `Couldn't move "${taskTitle}". Try again.`);
+        return;
       }
       placeFirst();
     })();
@@ -1134,12 +1161,15 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     }
   }, [slotReady, objectives.length, tasks.length, firstWin]);
 
-  // An untouched setup that opened by itself closes when goals arrive by sync, and says so: its
-  // focused field is gone, so focus goes to the first control that is left in the NOW area.
+  // An untouched setup that opened by itself closes when goals arrive by sync, and says so. Focus moves to the
+  // first control that is left in the NOW area only if it was in the setup (or nowhere): a user who is typing
+  // somewhere else keeps their place.
   useEffect(() => {
     if (setupOpen && setupOrigin === 'auto' && !setupTouchedRef.current && objectives.length > 0) {
+      const active = document.activeElement;
+      const lost = !active || active === document.body || !!active.closest('.first-win');
       setSetupOpen(false);
-      announce('Your goals arrived from sync. Setup closed.', 'any');
+      announce('Your goals arrived from sync. Setup closed.', lost ? 'any' : null);
     }
   }, [setupOpen, setupOrigin, objectives.length]);
 
@@ -1152,8 +1182,9 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   /** Step 1: the cycle (when the month has none), the objective, the key result and, for a habit, the habit. */
   const handleSetupCreateGoal = async (goal: FirstWinGoalInput): Promise<FirstWinGoalDone | null> => {
     setupTouchedRef.current = true;
-    // Latched when step 1 is submitted, so a half-finished setup never reopens by itself.
-    persistFirstWin(st => (st.setupDone ? st : { ...st, setupDone: true }));
+    // Latched when step 1 is submitted, so a half-finished setup never reopens by itself and the cold-start
+    // prompt stays quiet today even if the user leaves before step 2 (R15: setup handled the day).
+    persistFirstWin(st => finishSetup(st, getLocalDateString()));
     const { month, year } = todayCycleMonth(getLocalDateString()); // the month at save time, not at open time
     let done: FirstWinGoalDone | null = null;
     try {

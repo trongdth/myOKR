@@ -17,6 +17,25 @@ async function getAutomerge() {
 }
 
 /**
+ * The id of a doc element as a plain string, or '' when it has none. The phone's Rust bridge writes scalar
+ * strings, which JS reads back as ImmutableString objects (typeof 'object'), so `typeof el.id === 'string'`
+ * and `el.id === someId` are both false for an element it wrote. Anything that finds an element by id inside
+ * a change must go through this.
+ */
+export function plainId(el: unknown): string {
+  if (!el || typeof el !== 'object') return '';
+  const raw = (el as { id?: unknown }).id;
+  if (typeof raw === 'string') return raw;
+  if (raw === undefined || raw === null) return '';
+  try {
+    const flat: unknown = JSON.parse(JSON.stringify(raw));
+    return typeof flat === 'string' ? flat : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Automerge throws an error if any property is `undefined`.
  * This recursively strips `undefined` from objects and arrays.
  */

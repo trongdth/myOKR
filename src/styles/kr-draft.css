@@ -96,6 +96,27 @@
   background: var(--bg-hover);
 }
 
+/* The popover's controls sit flush inside its overflow:hidden box, so the ring is drawn inside them. */
+.kr-counter-btn:focus-visible,
+.kr-popover-cancel:focus-visible,
+.kr-popover-confirm:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
+/* Visually hidden, still announced: the stepper's spoken value (the visible counter is aria-hidden). */
+.kr-popover-spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .kr-counter-value {
   font-family: var(--font-mono);
   font-size: var(--text-heading);

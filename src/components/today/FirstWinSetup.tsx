@@ -55,7 +55,9 @@ interface FirstWinSetupProps {
 /**
  * RFC 0004 First-Win setup: one goal that tracks itself, then one action now.
  * It lives in the NOW area of Day plan, writes each step when it finishes, and
- * every step skips in one click. Only Start focus is a primary action here.
+ * every step skips in one click. Each step has one primary action (Next, Create
+ * goal or Start focus), the designed exception to Day plan's one primary; Skip,
+ * Cancel and Save for later are ghost buttons.
  */
 export default function FirstWinSetup({
   monthName, dismissLabel, sessionActive, onCreateGoal, onCreateTask, onStartTask, onClose, onAnnounce, onTouched,
@@ -63,6 +65,8 @@ export default function FirstWinSetup({
   const headingId = useId();
   const rootRef = useRef<HTMLElement>(null);
   const objectiveRef = useRef<HTMLInputElement>(null);
+  const krRef = useRef<HTMLInputElement>(null);
+  const habitRef = useRef<HTMLInputElement>(null);
   const taskRef = useRef<HTMLInputElement>(null);
   const ids = useRef({ objective: generateId(), keyResult: generateId(), habit: generateId(), task: generateId() });
   // A ref guard as well as state: two clicks in one frame both see busy === false.
@@ -119,7 +123,22 @@ export default function FirstWinSetup({
 
   const submitGoal = async (e: FormEvent) => {
     e.preventDefault();
-    if (!valid || busyRef.current) return;
+    if (busyRef.current) return;
+    // A primary that is not ready is aria-disabled, not disabled, so it stays reachable: pressing it, or
+    // Enter in a field, says what is missing and goes there. A disabled button would say nothing.
+    if (!valid) {
+      if (objectiveTitle.trim() === '') {
+        setError('Name the objective to continue.');
+        objectiveRef.current?.focus();
+      } else if (krTitle.trim() === '') {
+        setError('Name the key result to continue.');
+        krRef.current?.focus();
+      } else {
+        setError('Name the habit to continue.');
+        habitRef.current?.focus();
+      }
+      return;
+    }
     busyRef.current = true;
     setBusy(true);
     setError(null);
@@ -140,7 +159,12 @@ export default function FirstWinSetup({
     }
     busyRef.current = false;
     setBusy(false);
-    if (dismissedRef.current) return; // the user left while it saved: the goal lands, the screen stays put
+    if (dismissedRef.current) {
+      // The user left while it saved: the goal lands and the screen stays put, but a failure must not be
+      // silent after "still being saved".
+      if (!done) onAnnounce("Couldn't save your goal. Use Set a goal to try again.");
+      return;
+    }
     if (!done) {
       setError("Couldn't save the goal. Try again.");
       return;
@@ -155,8 +179,13 @@ export default function FirstWinSetup({
   };
 
   const submitTask = async (start: boolean) => {
+    if (!goal || busyRef.current) return;
     const title = taskTitle.trim();
-    if (!title || !goal || busyRef.current) return;
+    if (!title) {
+      setError('Type one first step to continue.');
+      taskRef.current?.focus();
+      return;
+    }
     busyRef.current = true;
     setBusy(true);
     setError(null);
@@ -168,7 +197,10 @@ export default function FirstWinSetup({
     }
     busyRef.current = false;
     setBusy(false);
-    if (dismissedRef.current) return;
+    if (dismissedRef.current) {
+      if (!ok) onAnnounce("Couldn't save your first step. Add it from the plan.");
+      return;
+    }
     if (!ok) {
       setError("Couldn't save the task. Try again.");
       return;
@@ -183,9 +215,10 @@ export default function FirstWinSetup({
       className="first-win"
       aria-labelledby={headingId}
       // Escape leaves, like the other inline forms (ADR-0011). A Select or popover that is open takes it first,
-      // and so does an input method: Escape while composing (Telex, VNI, kana) only cancels the composition.
+      // and so does an input method: Escape while composing (Telex, VNI, kana) only cancels the composition
+      // (Chromium marks it isComposing; WebKit fires it after compositionend with keyCode 229).
       onKeyDown={e => {
-        if (e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing) {
+        if (e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
           e.preventDefault();
           dismiss(goal);
         }
@@ -206,18 +239,19 @@ export default function FirstWinSetup({
               placeholder="e.g. Ship the v2 retention loop"
               value={objectiveTitle}
               maxLength={TITLE_MAX}
-              onChange={e => { onTouched?.(); setObjectiveTitle(e.target.value); }}
+              onChange={e => { onTouched?.(); setError(null); setObjectiveTitle(e.target.value); }}
             />
           </label>
           <label className="first-win-field">
             <span className="first-win-label">Key result</span>
             <input
+              ref={krRef}
               type="text"
               className="drift-nudge-input"
               placeholder="e.g. Finish 20 focus pomodoros"
               value={krTitle}
               maxLength={TITLE_MAX}
-              onChange={e => { onTouched?.(); setKrTitle(e.target.value); }}
+              onChange={e => { onTouched?.(); setError(null); setKrTitle(e.target.value); }}
             />
           </label>
           <div className="first-win-field" role="group" aria-label="Track by">
@@ -228,18 +262,19 @@ export default function FirstWinSetup({
             <label className="first-win-field">
               <span className="first-win-label">New habit</span>
               <input
+                ref={habitRef}
                 type="text"
                 className="drift-nudge-input"
                 value={habitValue}
                 maxLength={TITLE_MAX}
-                onChange={e => { onTouched?.(); setHabitName(e.target.value); }}
+                onChange={e => { onTouched?.(); setError(null); setHabitName(e.target.value); }}
               />
             </label>
           )}
 
           {error && <p className="first-win-error" role="alert">{error}</p>}
           <div className="first-win-actions">
-            <button type="submit" className="btn first-win-primary" disabled={!valid || busy}>
+            <button type="submit" className="btn first-win-primary" aria-disabled={!valid || busy}>
               {twoSteps ? 'Next: add first action' : 'Create goal'}
             </button>
             <button type="button" className="drift-nudge-btn" onClick={() => dismiss(null)}>
@@ -266,13 +301,13 @@ export default function FirstWinSetup({
               placeholder={`First step for ${goal?.krTitle ?? 'this key result'}`}
               value={taskTitle}
               maxLength={TITLE_MAX}
-              onChange={e => { onTouched?.(); setTaskTitle(e.target.value); }}
+              onChange={e => { onTouched?.(); setError(null); setTaskTitle(e.target.value); }}
             />
           </label>
           {error && <p className="first-win-error" role="alert">{error}</p>}
           <div className="first-win-actions">
             {!sessionActive && (
-              <button type="submit" className="btn first-win-primary" disabled={!taskTitle.trim() || busy}>
+              <button type="submit" className="btn first-win-primary" aria-disabled={!taskTitle.trim() || busy}>
                 <Play size={15} fill="currentColor" aria-hidden="true" />
                 <span>Start focus</span>
               </button>
@@ -281,12 +316,13 @@ export default function FirstWinSetup({
               type="button"
               className="drift-nudge-btn"
               onClick={() => submitTask(false)}
-              disabled={!taskTitle.trim() || busy}
+              aria-disabled={!taskTitle.trim() || busy}
             >
               Save for later
             </button>
+            {/* The goal is saved: leaving now is skipping the first step, not cancelling the setup. */}
             <button type="button" className="drift-nudge-btn" onClick={() => dismiss(goal)}>
-              {dismissLabel}
+              Skip
             </button>
           </div>
         </form>

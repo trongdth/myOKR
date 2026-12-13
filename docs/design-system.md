@@ -327,8 +327,12 @@ top at 900 to 1100px, first in the single column below 900px.
   goal`) and `Save for later` are ghost buttons. A `Habit` key result adds a
   `Habit` name field (it follows the key result's title until edited), the
   primary button reads `Create goal`, and there is no step 2 (the field says `New
-  habit`, because it makes one). A primary that cannot run yet is dimmed with a
-  `not-allowed` cursor, like the Objectives screen's Create. `Skip` and
+  habit`, because it makes one). Each step has one primary action (`Next`, `Create goal` or `Start focus`),
+  the designed exception to Day plan's one primary; a primary that cannot run
+  yet is `aria-disabled` (dimmed, `not-allowed` cursor, like the Objectives
+  screen's Create) rather than `disabled`, so it stays reachable and pressing it,
+  or Enter in a field, says what is missing and focuses it. After the goal is
+  saved the way out of step 2 is `Skip`, never `Cancel`. `Skip` and
   `Cancel` are never disabled by a save in flight (Rule 3); the buttons that
   wait on one are, and the form says `aria-busy`. Errors use `--color-risk`
   text. Below 900px a label sits above its field and the input
@@ -338,15 +342,20 @@ top at 900 to 1100px, first in the single column below 900px.
   step 2 focuses its task field; closing the first-launch tour (the App fires
   `myokr-walkthrough-closed`) moves focus into the setup instead of the page
   body; `Create goal` on a habit highlights its row in `Habits` and focuses it.
-  Escape leaves the setup like `Skip`/`Cancel` (a Select or popover that is
-  open takes it first). Leaving gives focus to the first control that is left,
+  Escape leaves the setup like `Skip`/`Cancel` (an open Select takes it first,
+  an open popover closes first from anywhere in its group, and Escape while an
+  input method is composing, or the keyCode 229 WebKit fires after it, does not
+  count). Leaving gives focus to the first control that is left,
   or back to `Set a goal` when the user opened the setup with it. Saving, closing
   (skipped, cancelled, or closed while a save still runs) and goals arriving by
   sync are announced in the polite live region. The key result controls
   (`KrDraftControls`) are keyboard and screen reader usable: the target box is a
   popover button (`aria-expanded`, its name carries the value), the popover is a
-  dialog that takes focus, closes on Escape and gives focus back to its box; the
-  derived current value is a disabled box that says it is counted automatically.
+  dialog that takes focus, closes on Escape or when focus leaves its group, and
+  gives focus back to its box (the Objectives screen's key result row does the
+  same); the stepper's value is spoken once the user pauses, not on every
+  hold-repeat tick; the derived current value is a disabled box that says it is
+  counted automatically.
 - **Empty plan card (`.today-nothing-queued`):** `Nothing queued for today.`
   (`--text-heading`), the starter form when a task can move a key result (the
   input takes its own row so the key result's name in its placeholder is not

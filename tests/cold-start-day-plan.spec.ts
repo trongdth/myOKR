@@ -272,6 +272,64 @@ test.describe('RFC 0004 cold-start prompt on Day plan', () => {
     await expect(page.locator('.today-upnext-title').first()).toHaveText('Draft essay 2');
   });
 
+  test('a running break is not a session in progress: the rescue task takes NOW', async ({ page }) => {
+    // With auto-start a break follows every pomodoro, and the timer runs through it. NOW is free then.
+    await open(page, { tasks: [PLAN_WEEK] });
+    await page.locator('[title="Session"]').first().click();
+    await page.locator('button.session-tab:has-text("Short Break")').click();
+    await page.locator('.timer-section button:has-text("Start")').click();
+    await expect(page.locator('.timer-section button:has-text("Pause")')).toBeVisible();
+    await page.locator('[title="Day plan"]').first().click();
+    await expect(strip(page)).toBeVisible();
+
+    await strip(page).getByRole('button', { name: 'Add starter task' }).click();
+    const input = strip(page).getByPlaceholder('First step for Finish 20 focus pomodoros');
+    await input.fill('Outline essay 1');
+    await input.press('Enter');
+
+    await expect(page.locator('.prompt-slot-confirm')).toContainText('Added "Outline essay 1" to today.');
+    await expect(page.locator('.today-now-title')).toHaveText('Outline essay 1');
+  });
+
+  test('while a session is paused after it was started today, the rescue task still goes right after NOW', async ({ page }) => {
+    await open(page, { tasks: [PLAN_WEEK] });
+    await page.locator('.today-btn-start').click(); // Session opens on the NOW task
+    await page.locator('.timer-section button:has-text("Start")').click();
+    await page.locator('.timer-section button:has-text("Pause")').click();
+    await expect(page.locator('.timer-section button:has-text("Start")')).toBeVisible(); // paused: the same button starts it again
+    await page.locator('[title="Day plan"]').first().click();
+    await expect(strip(page)).toBeVisible();
+
+    await strip(page).getByRole('button', { name: 'Add starter task' }).click();
+    const input = strip(page).getByPlaceholder('First step for Finish 20 focus pomodoros');
+    await input.fill('Outline essay 1');
+    await input.press('Enter');
+
+    await expect(page.locator('.prompt-slot-confirm')).toContainText('Added "Outline essay 1" to Up next.');
+    await expect(page.locator('.today-now-title')).toHaveText('Plan the week');
+  });
+
+  test('a task already finished in the cycle that is moved while it is gone elsewhere is given back, not announced as moved', async ({ page }) => {
+    await open(page, {
+      withMay: true,
+      tasks: [PLAN_WEEK, openTask('t-may', 'Essay 3', { keyResultId: 'kr-essays-may', bucket: 'backlog' })],
+      krs: [ESSAYS],
+    });
+    await expect(strip(page).locator('.drift-nudge-summary')).toContainText('"Essay 3" still counts for an earlier cycle.');
+    // The task is deleted on another device; no event reaches this screen, so it still offers the move.
+    await page.evaluate(async () => {
+      await (window as any).__updateAutomergeDoc('the task goes elsewhere', (d: any) => {
+        d.tasks.splice(d.tasks.findIndex((t: any) => t.id === 't-may'), 1);
+      });
+    });
+    await strip(page).getByRole('button', { name: 'Move to this cycle' }).click();
+
+    await expect(page.locator('.today-live-region')).toContainText('Couldn\'t move "Essay 3". Try again.');
+    await expect(strip(page)).toBeVisible();
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('myokr_today_plan') ?? 'null'));
+    expect(saved?.taskIds?.[0]).not.toBe('t-may');
+  });
+
   test('Not this cycle puts focus on the first control that is left', async ({ page }) => {
     await open(page, { tasks: [PLAN_WEEK] });
     await strip(page).getByRole('button', { name: 'Not this cycle' }).click();
@@ -463,7 +521,34 @@ test.describe('RFC 0004 first-progress line', () => {
     expect((await firstWinState(page)).zeroSeen).toBeNull();
   });
 
-  test('it sits under the slot and above the One change line', async ({ page }) => {
+  test('a first move that happens while the window is hidden records nothing, and shows when it comes back', async ({ page }) => {
+    // The window is hidden while the flag is set (closing myOKR hides it to the tray).
+    await page.addInitScript(() => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => (window.localStorage.getItem('test_window_hidden') === '1' ? 'hidden' : 'visible'),
+      });
+    });
+    await open(page, { tasks: [LINKED] });
+    await expect.poll(async () => (await firstWinState(page)).zeroSeen).not.toBeNull();
+    await page.evaluate(() => {
+      window.localStorage.setItem('test_window_hidden', '1');
+      document.dispatchEvent(new Event('visibilitychange')); // the window goes to the tray
+    });
+
+    await finishFirstPomodoro(page);
+    await expect(page.locator('.today-pomo-ring-content')).toContainText('1'); // the data is in
+    expect((await firstWinState(page)).firstMove).toBeNull(); // an unseen move must not use its line up
+    await expect(line(page)).toHaveCount(0);
+
+    await page.evaluate(() => {
+      window.localStorage.removeItem('test_window_hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect(line(page)).toBeVisible();
+  });
+
+  test('the first-progress line sits above the One change line and the panels', async ({ page }) => {
     // Mon 14 Dec: last week (7 to 13 Dec) was reviewed with an answer, so the One change line shows and no review prompt does.
     const answered = {
       id: 'r-dec-7', weekStartDate: '2026-12-07', weekEndDate: '2026-12-13', cycleId: 'c-dec',

@@ -121,6 +121,8 @@ bounded-time flush — no unbounded awaits, no skipping the flush.
 
 When mutating a single item (e.g. completing a pomodoro on an active task, toggling a todo), modify the target item in-place inside `updateAutomergeDoc` (e.g. `d.tasks[idx] = ...`) rather than overwriting `d.tasks` with a snapshot from React component state (`d.tasks = reactState`). Incident: `handleSessionComplete` closed over a stale `tasks` state array and called `saveTasks(updatedTasks)`, which executed `d.tasks = ...` and wiped out all tasks created while the timer was running.
 
+Finding an element by id inside a change goes through `plainId(el)` (`automerge-storage.ts`), never `typeof el.id === 'string'` or `el.id === id`: the phone's Rust bridge writes scalar strings, which JS reads back as `ImmutableString` objects, so both tests are false for anything the phone wrote (twin cycles, creates that vanish, a copy that says its source is gone). `tests/okr-writes-in-place.spec.ts` rewrites a doc's ids that way.
+
 ## Testing rules
 
 - Browser tests run against mocks wired in `vite.screenshots.config.ts`:

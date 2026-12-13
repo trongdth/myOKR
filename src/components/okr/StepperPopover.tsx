@@ -28,6 +28,13 @@ export default function StepperPopover({ title, value, min = 0, max, onConfirm, 
     firstRef.current?.focus({ preventScroll: true });
   }, []);
 
+  // Hold-repeat changes the value every 40 to 80 ms: it is spoken once the user pauses, not on every tick.
+  const [spoken, setSpoken] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setSpoken(temp), 400);
+    return () => clearTimeout(t);
+  }, [temp]);
+
   return (
     <div
       className="kr-value-popover"
@@ -46,7 +53,8 @@ export default function StepperPopover({ title, value, min = 0, max, onConfirm, 
       <div className="kr-popover-field">
         <div className="kr-popover-counter">
           <button ref={firstRef} type="button" className="kr-counter-btn" aria-label="Decrease" {...holdDec}>−</button>
-          <span className="kr-counter-value" aria-live="polite">{temp}</span>
+          <span className="kr-counter-value" aria-hidden="true">{temp}</span>
+          <span className="kr-popover-spoken" aria-live="polite">{spoken}</span>
           <button type="button" className="kr-counter-btn" aria-label="Increase" {...holdInc}>+</button>
         </div>
       </div>

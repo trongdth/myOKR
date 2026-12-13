@@ -319,21 +319,29 @@ export interface StarterTargetInput extends RescueInput {
 
 /**
  * The key result the empty plan's starter form adds a task for: the first one in
- * panel order that a task can move, skipping one the user snoozed today, already
- * acted on today, or has finished. Null when there is none.
+ * panel order that a task can move, skipping one the user snoozed today or has
+ * finished, and preferring one not acted on today. When every one was acted on today
+ * (the first task of a new install, just finished) it is the first of them: the form
+ * is the user's own way to keep going, not a prompt about a key result they already
+ * moved, and an empty plan must not be a dead end. Null when there is none.
  */
 export function starterTargetKr(input: StarterTargetInput): { krId: string; krTitle: string; objectiveId: string } | null {
   const { cycle, todayISO } = input;
   if (!cycle) return null;
+  let actedOn: { krId: string; krTitle: string; objectiveId: string } | null = null;
   for (const { kr, summary } of trackedInPanelOrder(input.snapshot, input.keyResults, input.habits)) {
     if (!TASK_MODES.includes(kr.completionMode)) continue;
     if (isSnoozed(input.snoozes, cycle.id, kr.id, todayISO)) continue;
     if (summary.target > 0 && summary.value >= summary.target) continue;
+    const candidate = { krId: kr.id, krTitle: kr.title, objectiveId: summary.objectiveId };
     const linkedIds = new Set(input.tasks.filter((t) => t.keyResultId === kr.id).map((t) => t.id));
-    if (actedOnToday(input, linkedIds, rolledOverTaskGroups(input, cycle, kr).flat())) continue;
-    return { krId: kr.id, krTitle: kr.title, objectiveId: summary.objectiveId };
+    if (actedOnToday(input, linkedIds, rolledOverTaskGroups(input, cycle, kr).flat())) {
+      actedOn ??= candidate;
+      continue;
+    }
+    return candidate;
   }
-  return null;
+  return actedOn;
 }
 
 /** First-Win setup opens by itself only for a user with no objectives and no tasks at all, who has not skipped it. */
@@ -418,13 +426,14 @@ export function stepFirstMove(input: FirstMoveInput): { state: FirstWinState; li
 
   if (!allZero && state.zeroSeen?.month === month && state.firstMove?.month !== month) {
     const first = tracked.find((t) => t.summary.value > 0)!;
-    // Progress that already existed the day before the sighting is not a first
-    // move (a stale doc that later merged it): it is consumed without a line.
-    const before = addDaysStr(state.zeroSeen.date, -1);
-    const predates = tracked.some((t) => krValueAsOf(t.kr, cycle, input.ctx, before, 0) > 0);
+    // Progress that existed before today is not today's first move: a stale doc that later merged it, or days of
+    // sessions while this screen was not open (the app can start on Session). It is consumed without a line, so a
+    // late "First progress this cycle" never claims a day it did not happen on.
+    const yesterday = addDaysStr(todayISO, -1);
+    const movedBeforeToday = tracked.some((t) => krValueAsOf(t.kr, cycle, input.ctx, yesterday, 0) > 0);
     state = {
       ...state,
-      firstMove: { month, krId: first.kr.id, value: first.summary.value, date: todayISO, hidden: predates },
+      firstMove: { month, krId: first.kr.id, value: first.summary.value, date: todayISO, hidden: movedBeforeToday },
     };
   }
 

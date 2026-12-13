@@ -277,9 +277,11 @@ test.describe('Visual regression (RFC 0004 Day plan surfaces)', () => {
     await page.waitForTimeout(500);
   }
 
+  // A tight tolerance: at 0.05 a whole prompt strip appearing or going (3% of the pixels) would still pass.
+  const TOLERANCE = 0.003;
   const shot = (page: Page, name: string) => expect(page).toHaveScreenshot(name, {
     fullPage: true,
-    maxDiffPixelRatio: 0.05,
+    maxDiffPixelRatio: TOLERANCE,
     mask: [page.locator('.timer-digits')],
   });
 
@@ -315,7 +317,7 @@ test.describe('Visual regression (RFC 0004 Day plan surfaces)', () => {
       const card = page.locator('.area-cycle');
       await expect(card.getByText('January has no goals yet.')).toBeVisible();
       await card.scrollIntoViewIfNeeded();
-      await expect(card).toHaveScreenshot(`new-month-${width}.png`, { maxDiffPixelRatio: 0.05 });
+      await expect(card).toHaveScreenshot(`new-month-${width}.png`, { maxDiffPixelRatio: TOLERANCE });
     });
 
     test(`cold-start prompt @${width}`, async ({ page }) => {

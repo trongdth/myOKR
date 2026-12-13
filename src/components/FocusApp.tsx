@@ -33,7 +33,11 @@ export default function FocusApp({ tab, requestedTaskId, onRequestedTaskConsumed
   // the day, so the label also follows local midnight.
   const loadActiveCycle = useCallback(() => {
     Promise.all([loadCycles(), loadObjectives()])
-      .then(([cycles, objectives]) => setActiveCycle(resolveTodayCycle(cycles, objectives, getLocalDateString())))
+      .then(([cycles, objectives]) => {
+        const next = resolveTodayCycle(cycles, objectives, getLocalDateString());
+        // Every focus and visibility event comes here: the same cycle again is not a new state.
+        setActiveCycle(prev => (prev && next && prev.id === next.id && prev.name === next.name && prev.month === next.month && prev.year === next.year ? prev : next));
+      })
       .catch(() => setActiveCycle(null));
   }, []);
   useEffect(() => {

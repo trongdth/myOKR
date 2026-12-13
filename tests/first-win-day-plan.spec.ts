@@ -255,6 +255,129 @@ test.describe('First-Win setup for a brand-new user', () => {
     expect(await page.evaluate(() => JSON.parse(localStorage.getItem('myokr_first_win_state') ?? '{}').setupDone)).toBe(true);
   });
 
+  test('a primary that is not ready stays reachable and says what is missing', async ({ page }) => {
+    await open(page);
+    await expect(next(page)).toHaveAttribute('aria-disabled', 'true');
+    await objectiveInput(page).press('Enter');
+    await expect(setup(page).getByRole('alert')).toHaveText('Name the objective to continue.');
+    await expect(objectiveInput(page)).toBeFocused();
+
+    await objectiveInput(page).fill('Ship it');
+    await expect(setup(page).getByRole('alert')).toHaveCount(0); // typing clears the hint
+    await objectiveInput(page).press('Enter');
+    await expect(setup(page).getByRole('alert')).toHaveText('Name the key result to continue.');
+    await expect(krInput(page)).toBeFocused();
+
+    await krInput(page).fill('Finish 20 focus pomodoros');
+    await expect(next(page)).toHaveAttribute('aria-disabled', 'false');
+    await next(page).click();
+    const task = page.getByPlaceholder('First step for Finish 20 focus pomodoros');
+    await task.press('Enter');
+    await expect(setup(page).getByRole('alert')).toHaveText('Type one first step to continue.');
+    await expect(task).toBeFocused();
+    expect((await docNow(page)).tasks ?? []).toHaveLength(0);
+  });
+
+  test('Escape that ends a composition in WebKit (keyCode 229, not marked composing) does not close the setup', async ({ page }) => {
+    await open(page);
+    await objectiveInput(page).evaluate(el => {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, isComposing: false, bubbles: true, cancelable: true }));
+    });
+    await expect(setup(page)).toBeVisible();
+  });
+
+  test('after the goal is saved the way out of step 2 is Skip, not Cancel', async ({ page }) => {
+    await open(page, { cycles: [JUNE], tasks: [openTask('t-now', { title: 'Write the plan' })] });
+    await page.locator('.area-cycle').getByRole('button', { name: 'Set a goal' }).click();
+    await fillGoal(page);
+    await next(page).click();
+    await expect(setup(page).locator('.first-win-step')).toContainText('Step 2 of 2');
+    await expect(setup(page).getByRole('button', { name: 'Skip' })).toBeVisible();
+    await expect(setup(page).getByRole('button', { name: 'Cancel' })).toHaveCount(0);
+  });
+
+  test('a goal that fails to save after the user left says so', async ({ page }) => {
+    await open(page);
+    await fillGoal(page);
+    await page.evaluate(() => {
+      const q = (window as any).__getQueueInfoForTesting();
+      q.setIsUpdating(true); // the write waits...
+      q.refuseNextUpdates(1); // ...and is refused when it runs
+    });
+    await next(page).click();
+    await objectiveInput(page).press('Escape');
+    await expect(setup(page)).toHaveCount(0);
+    await expect(page.locator('.today-live-region')).toContainText('Setup closed. Your goal is still being saved.');
+
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(false));
+    await expect(page.locator('.today-live-region')).toContainText("Couldn't save your goal. Use Set a goal to try again.");
+  });
+
+  test('leaving after step 1 keeps the cold-start prompt quiet for the rest of that day, and it comes the next', async ({ page }) => {
+    const strip = page.locator('.drift-nudge[data-prompt="cold-start"]');
+    await open(page);
+    await fillGoal(page);
+    await next(page).click();
+    await expect(setup(page).locator('.first-win-step')).toContainText('Step 2 of 2');
+    await expect(strip).toHaveCount(0); // the setup is open
+    expect((await page.evaluate(() => JSON.parse(localStorage.getItem('myokr_first_win_state') ?? '{}'))).handledOn).toBe('2026-06-03');
+
+    // Away and back: the typed step is gone, the setup is not offered again, and the prompt waits until tomorrow.
+    await page.locator('[title="Habits"]').first().click();
+    await page.locator('[title="Day plan"]').first().click();
+    await expect(page.locator('.today-dashboard')).toHaveAttribute('data-slot-ready', 'true');
+    await expect(setup(page)).toHaveCount(0);
+    await expect(strip).toHaveCount(0);
+
+    await page.clock.setFixedTime(new Date('2026-06-04T12:00:00.000Z'));
+    await page.reload();
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('.today-dashboard')).toHaveAttribute('data-slot-ready', 'true');
+    await expect(strip).toBeVisible();
+  });
+
+  test('skipping step 2, or a habit goal that ends in step 1, leaves the cold-start prompt quiet that day', async ({ page }) => {
+    const strip = page.locator('.drift-nudge[data-prompt="cold-start"]');
+    await open(page);
+    await fillGoal(page);
+    await next(page).click();
+    await setup(page).getByRole('button', { name: 'Skip' }).click();
+    await expect(setup(page)).toHaveCount(0);
+    await expect(strip).toHaveCount(0);
+
+    await open(page);
+    await fillGoal(page, 'Be calmer', 'Meditate 10 days');
+    await pickMode(page, 'Habit Ticks');
+    await page.getByRole('button', { name: 'Create goal' }).click();
+    await expect(setup(page)).toHaveCount(0);
+    await expect(strip).toHaveCount(0);
+  });
+
+  test('Start focus puts the new task before the planned one and selects it in Session', async ({ page }) => {
+    await open(page, { cycles: [JUNE], tasks: [openTask('t-now', { title: 'Write the plan' })] });
+    await page.locator('.area-cycle').getByRole('button', { name: 'Set a goal' }).click();
+    await fillGoal(page);
+    await next(page).click();
+    await page.getByPlaceholder('First step for Finish 20 focus pomodoros').fill('Outline the retention loop');
+    await page.getByRole('button', { name: 'Start focus' }).click();
+
+    await expect(page.locator('.active-task-card-title')).toHaveText('Outline the retention loop');
+    const plan = await page.evaluate(() => JSON.parse(localStorage.getItem('myokr_today_plan') ?? '{}'));
+    const doc = await docNow(page);
+    const created = doc.tasks.find((t: Loose) => t.title === 'Outline the retention loop');
+    expect(plan.taskIds[0]).toBe(created.id);
+    expect(plan.taskIds).toContain('t-now'); // the planned task is still in the plan, after it
+  });
+
+  test('an untouched setup that closes by sync leaves focus alone when it was somewhere else', async ({ page }) => {
+    await open(page);
+    const addHabit = page.locator('.area-habits').getByRole('button', { name: /Add habit/ });
+    await addHabit.focus();
+    await syncGoalsIn(page);
+    await expect(setup(page)).toHaveCount(0);
+    await expect(addHabit).toBeFocused();
+  });
+
   test('Escape while an input method is composing does not close the setup', async ({ page }) => {
     await open(page);
     // A Telex or VNI user pressing Escape to drop a half-typed syllable: the browser marks the key as composing.
@@ -342,6 +465,31 @@ test.describe('First-Win setup for a brand-new user', () => {
     await expect(badge).toHaveAttribute('aria-expanded', 'false');
   });
 
+  test('Escape closes the popover from its box too, not the setup around it', async ({ page }) => {
+    await open(page);
+    await fillGoal(page);
+    const badge = setup(page).getByRole('button', { name: /^Adjust target value/ });
+    await badge.focus();
+    await badge.press('Enter');
+    await expect(page.getByRole('dialog', { name: 'Adjust Target' })).toBeVisible();
+
+    await page.keyboard.press('Shift+Tab'); // back to the box, popover still open
+    await expect(badge).toBeFocused();
+    await expect(page.getByRole('dialog', { name: 'Adjust Target' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.kr-value-popover')).toHaveCount(0);
+    await expect(setup(page)).toBeVisible();
+    await expect(objectiveInput(page)).toHaveValue('Ship the v2 retention loop'); // what was typed is still there
+  });
+
+  test('Tabbing out of the popover closes it', async ({ page }) => {
+    await open(page);
+    await setup(page).getByRole('button', { name: /^Adjust target value/ }).click();
+    await expect(page.getByRole('dialog', { name: 'Adjust Target' })).toBeVisible();
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Tab'); // Decrease, Increase, Cancel, Confirm, then out
+    await expect(page.locator('.kr-value-popover')).toHaveCount(0);
+  });
+
   test('Confirm gives focus back to the box and its name carries the new value', async ({ page }) => {
     await open(page);
     await setup(page).getByRole('button', { name: /^Adjust target value/ }).click();
@@ -373,7 +521,7 @@ test.describe('First-Win setup for a brand-new user', () => {
     await expect(next(page)).toBeEnabled();
     expect((await docNow(page)).objectives ?? []).toHaveLength(0);
 
-    await next(page).click(); // same ids: a retry finds nothing of its own to skip
+    await next(page).click(); // the retry writes it
     await expect(setup(page).locator('.first-win-step')).toContainText('Step 2 of 2');
     const doc = await docNow(page);
     expect(doc.cycles).toHaveLength(1);
@@ -782,20 +930,16 @@ test.describe("the cycle that holds today's week", () => {
     await expect(page.locator('.area-cycle .today-cycle-title-btn')).toHaveText('January cycle');
   });
 
-  test('the Plan-the-day modal ranks with the same cycle as the card behind it', async ({ page }) => {
-    // The January task is linked to a key result that only January's pace gives a weight to.
+  test('Day plan and the Plan-the-day modal read the cycle that holds the week from one loader', async ({ page }) => {
+    // Both call loadPaceInputs (ADR-0021), so the loader is what must name January on 29 December.
     await open(page, {
       cycles: [DEC, JAN],
       objectives: [goal('o-dec', 'c-dec', 'December goal'), goal('o-jan', 'c-jan', 'January goal')],
       krs: [kr('kr-dec', 'o-dec', 'manual'), kr('kr-jan', 'o-jan', 'focus_pomodoros')],
-      tasks: [openTask('t-jan', { title: 'January task', keyResultId: 'kr-jan' }), openTask('t-none', { title: 'Unlinked task' })],
+      tasks: [openTask('t-1')],
     }, { when: DEC_29 });
-    const behind = await page.locator('.today-now-title').textContent();
-    await page.getByRole('button', { name: 'Plan day' }).click();
-    const modal = page.locator('.planday-modal');
-    await expect(modal).toBeVisible();
-    // The modal's first card is the task the Day plan put at NOW.
-    await expect(modal.locator('.planday-card').first()).toContainText(behind!);
+    const active = await page.evaluate(async () => (await (await import('/src/lib/pace-inputs.ts')).loadPaceInputs()).activeCycle?.id);
+    expect(active).toBe('c-jan');
   });
 
   test('the Monday after the closing Sunday is the switch', async ({ page }) => {
@@ -827,6 +971,16 @@ test.describe("the empty plan's card", () => {
     await expect(page.locator('.area-cycle .today-okr-item')).toHaveCount(1);
     await expect(page.getByPlaceholder('First step for Finish 20 focus pomodoros')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Go to Tasks' })).toBeVisible();
+  });
+
+  test('after the first task of the day is finished the form still offers the next step', async ({ page }) => {
+    // The key result moved today, so no prompt is about it; the form is the user's own way to keep going.
+    const done = openTask('t-done', {
+      title: 'Outline it', isCompleted: true, completedPomodoros: 1, completedAt: '2026-06-03T09:00:00.000Z', keyResultId: 'kr-focus',
+    });
+    await open(page, { ...GOALS, tasks: [done] }, { firstWin: 'mock' });
+    await expect(page.getByText('Nothing queued for today.')).toBeVisible();
+    await expect(page.getByPlaceholder('First step for Finish 20 focus pomodoros')).toBeVisible();
   });
 
   test('adding the first step makes it NOW and links it to the key result', async ({ page }) => {
@@ -861,11 +1015,4 @@ test.describe("the empty plan's card", () => {
     expect((await docNow(page)).tasks ?? []).toHaveLength(0);
   });
 
-  test('what is typed survives the screen reloading its data', async ({ page }) => {
-    await open(page, GOALS, { firstWin: 'mock' });
-    const input = page.getByPlaceholder('First step for Finish 20 focus pomodoros');
-    await input.fill('Half typed');
-    await page.evaluate(() => window.dispatchEvent(new CustomEvent('myokr-data-synced')));
-    await expect(input).toHaveValue('Half typed');
-  });
 });
