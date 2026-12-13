@@ -1,6 +1,5 @@
 import { loadHabits, type Habit } from './habit-storage';
 import {
-  getActiveCycle,
   loadCycles,
   loadKeyResults,
   loadObjectives,
@@ -11,6 +10,7 @@ import {
   type WeeklyReview,
 } from './okr-storage';
 import { computeCyclePaceSnapshot, type CyclePaceSnapshot } from './pace';
+import { resolveTodayCycle } from './month-cycle';
 import {
   getLocalDateString,
   loadHistory,
@@ -25,6 +25,7 @@ export interface PaceInputsSnapshot {
   tasks: PomodoroTask[];
   keyResults: KeyResult[];
   objectives: Objective[];
+  /** The cycle that holds today's week (month-cycle.ts), or null when that month has none. */
   activeCycle: OKRCycle | null;
   /** Every cycle: the drift nudge looks up rolled-over work in earlier ones. */
   cycles: OKRCycle[];
@@ -41,11 +42,10 @@ export interface PaceInputsSnapshot {
  * Plan day modal so both surfaces compute identical `krPaceMap` rankings.
  */
 export async function loadPaceInputs(): Promise<PaceInputsSnapshot> {
-  const [tasks, keyResults, objectives, activeCycle, cycles, settings, habits, history, reviews] = await Promise.all([
+  const [tasks, keyResults, objectives, cycles, settings, habits, history, reviews] = await Promise.all([
     loadTasks(),
     loadKeyResults(),
     loadObjectives(),
-    getActiveCycle(),
     loadCycles(),
     loadSettings(),
     loadHabits(),
@@ -53,6 +53,7 @@ export async function loadPaceInputs(): Promise<PaceInputsSnapshot> {
     loadReviews(),
   ]);
   const todayStr = getLocalDateString();
+  const activeCycle = resolveTodayCycle(cycles, objectives, todayStr);
   const paceSnapshot = computeCyclePaceSnapshot(
     activeCycle,
     objectives,

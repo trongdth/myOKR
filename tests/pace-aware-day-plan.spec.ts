@@ -350,9 +350,10 @@ test.describe('RFC 0001: Pace-aware Day plan & Current cycle card', () => {
     await expect(page.locator('.obj-rollup-number')).toHaveText(/^75%/);
   });
 
-  test('closed cycle trailing day excludes post-close activity, keeps Pace 100% tick inside track, and empties krPaceMap', async ({ page }) => {
-    // Sep 2026 closes Sun 2026-09-27; 2026-09-29 is trailing in calendar September
-    await page.clock.setFixedTime(new Date('2026-09-29T12:00:00.000Z'));
+  test('closed cycle on its closing day excludes post-close activity, keeps Pace 100% tick inside track, and empties krPaceMap', async ({ page }) => {
+    // Sep 2026 closes Sun 2026-09-27, the last day of its span. Day plan shows the cycle that holds
+    // today's week (RFC 0004), so Mon 09-28 already belongs to October and this is the last day it is September.
+    await page.clock.setFixedTime(new Date('2026-09-27T12:00:00.000Z'));
     await page.goto('/');
     await page.waitForLoadState('networkidle');
     await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10000 });

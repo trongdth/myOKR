@@ -196,7 +196,7 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     await expect(strip(page)).toHaveCount(0); // queued today: already acted on
 
     await page.locator('.today-btn-skip').click();
-    await expect(page.getByText('No tasks in your daily plan')).toBeVisible();
+    await expect(page.getByText('Nothing queued for today.')).toBeVisible();
     await expect(strip(page)).toHaveCount(0);
   });
 
@@ -235,10 +235,12 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
 
   test('the strip shows above an empty plan, and a starter task becomes NOW', async ({ page }) => {
     await open(page, { tasks: [] });
-    await expect(page.getByText('No tasks in your daily plan')).toBeVisible();
+    await expect(page.getByText('Nothing queued for today.')).toBeVisible();
     const stripBox = await strip(page).boundingBox();
-    const emptyBox = await page.locator('.today-empty-wrap').boundingBox();
+    const emptyBox = await page.locator('.today-nothing-queued').boundingBox();
     expect(stripBox && emptyBox && stripBox.y < emptyBox.y).toBe(true);
+    // The strip offers the starter task, so the card's own starter form steps aside: one ask at a time.
+    await expect(page.locator('.today-nothing-queued .drift-nudge-input')).toHaveCount(0);
 
     await strip(page).getByRole('button', { name: 'Add starter task' }).click();
     await strip(page).getByPlaceholder('First step for Write four essays').fill('Outline essay 1');
@@ -338,16 +340,17 @@ test.describe('RFC 0002 drift nudge on Day plan', () => {
     }],
   });
 
-  test('with an empty plan there is no Habits panel, so Show habit opens the Habits screen', async ({ page }) => {
+  test('with an empty plan the Habits panel stays (RFC 0004), so Show habit highlights its row there', async ({ page }) => {
     await open(page, MEDITATE_SEED([]));
-    await expect(page.getByText('No tasks in your daily plan')).toBeVisible();
+    await expect(page.getByText('Nothing queued for today.')).toBeVisible();
 
     await strip(page).getByRole('button', { name: 'Show habit' }).click();
 
-    await expect(page.locator('.habits-container')).toBeVisible();
-    const row = page.locator('.habit-row[data-habit-id="h-med"]').first();
+    const row = page.locator('.today-habit-item[data-habit-id="h-med"]');
     await expect(row).toHaveClass(/drift-highlight/);
-    await expect(row.locator('.habit-cell.today')).toBeFocused();
+    await expect(row).toBeFocused();
+    // It stays on Day plan: the Habits screen is not opened.
+    await expect(page.locator('.habits-container')).toHaveCount(0);
   });
 
   test('when the pinned key result is acted on elsewhere, the slot stays empty for the day', async ({ page }) => {

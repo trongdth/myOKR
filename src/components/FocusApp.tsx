@@ -6,7 +6,9 @@ import HabitsApp from './HabitsApp';
 import FocusTabStrip, { FocusHeader, type FocusTab } from './focus/FocusTabStrip';
 import PlanDayModal from './focus/PlanDayModal';
 import { cycleWeekLabel } from './pomodoro/PlanTabStrip';
-import { getActiveCycle, type OKRCycle } from '../lib/okr-storage';
+import { loadCycles, loadObjectives, type OKRCycle } from '../lib/okr-storage';
+import { resolveTodayCycle } from '../lib/month-cycle';
+import { getLocalDateString } from '../lib/pomodoro-storage';
 import { saveTodayPlan, type TodayPlan } from '../lib/today-focus';
 import '../styles/focus.css';
 
@@ -28,7 +30,9 @@ export default function FocusApp({ tab, requestedTaskId, onRequestedTaskConsumed
 
   useEffect(() => {
     const load = () => {
-      getActiveCycle().then(setActiveCycle).catch(() => setActiveCycle(null));
+      Promise.all([loadCycles(), loadObjectives()])
+        .then(([cycles, objectives]) => setActiveCycle(resolveTodayCycle(cycles, objectives, getLocalDateString())))
+        .catch(() => setActiveCycle(null));
     };
     load();
     window.addEventListener('myokr-data-synced', load);
