@@ -17,6 +17,8 @@ Even with pace bars visible (RFC 0001), noticing a lagging key result and doing 
 
 A pure selector picks **at most one** key result per local day. The shared prompt slot shows it at the top of `Day plan`, above everything else, including the empty plan.
 
+> **Amended by [RFC 0004](./0004-day-1-to-4-first-win-activation.md):** the empty plan's own starter form is a card in the `NOW` area, not a slot prompt, and the `Habits`, `Today` and `Current cycle` panels stay on an empty plan, so `Show habit` highlights the row in the `Habits` panel instead of opening the `Habits` screen. The rule that a rescue never replaces the `NOW` task is amended for the cold-start prompt and First-Win only: their tasks become `NOW` (right after a running or paused session). The drift nudge still queues at the end of `Up next`.
+
 ```mermaid
 flowchart TD
   Start["Day plan renders"] --> Used{"Slot already used today,<br/>or in weekly backoff?"}

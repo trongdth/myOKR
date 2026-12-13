@@ -242,9 +242,10 @@ Today follows the `okr.css` / `review.css` precedent: semantic colors via
 ### Prompt slot and drift nudge strip (RFC 0002, 2026-12-13)
 
 The shared prompt slot is the first row of `.today-dashboard`, full width at
-every tier and above the empty plan (`.today-empty-wrap`), so it shows even
-when nothing is queued. It holds at most one prompt per local day (RFC 0004
-cold-start, then RFC 0003 weekly review, then the RFC 0002 drift nudge).
+every tier and above the `NOW` area, so it shows even when nothing is queued
+(the empty plan keeps every panel, see the RFC 0004 section below). It holds at
+most one prompt per local day (RFC 0004 cold-start, then RFC 0003 weekly
+review, then the RFC 0002 drift nudge).
 
 - **Surface:** `.drift-nudge` is a flat hairline card (`--bg-card`,
   `--border-subtle`, 14px radius), like `.today-card-panel`. **No colored left
@@ -302,6 +303,63 @@ cold-start prompt, before the drift nudge. It only ever asks about last week.
   width, right-aligned. The footer moves with the Cycle panel (into the bottom
   strip at 900–1100px).
 
+### First-Win, the empty plan and the cold-start prompt (RFC 0004, 2026-12-14)
+
+`Day plan` never swaps its body for an empty state. `Today`, `Habits` and
+`Current cycle` always render; only the `NOW` grid area (`grid-area: now`)
+varies: `.first-win` while the setup is open, else the `NOW` card, else
+`.today-nothing-queued`. All three are flat hairline cards (`--bg-card`,
+`--border-subtle`, 14px radius, 20px 22px padding) and follow the `NOW` card's
+placement at every tier: top of the hero row at 1100px and wider, full width on
+top at 900 to 1100px, first in the single column below 900px.
+
+- **First-Win setup (`.first-win`):** title `Start this month with one
+  measurable goal` (`--text-heading`, 600), then `Step 1 of 2: Objective & key
+  result` in `--text-sm` `--text-muted`. Each field is a label (88px,
+  `--text-secondary`) beside a `.drift-nudge-input`; `Track by` reuses the key
+  result draft controls (`KrDraftControls`, styled by `src/styles/kr-draft.css`
+  so it looks right when this is the first screen a user opens, before the
+  lazy Objectives screen loads) and defaults to `Pomodoros`, target 20, here
+  only. **One primary action per step:** `Next: add first action` in step 1,
+  `Start focus` in step 2; `Skip` (`Cancel` when the user opened it with `Set a
+  goal`) and `Save for later` are ghost buttons. A `Habit` key result adds a
+  `Habit` name field (it follows the key result's title until edited), the
+  primary button reads `Create goal`, and there is no step 2. Errors use
+  `--color-risk` text. Below 900px a label sits above its field and the input
+  must not keep its row `flex-basis` (`flex: none`), or that basis becomes the
+  input's height in a column.
+- **Focus and announcements:** opening the setup focuses the objective field;
+  step 2 focuses its task field; closing the first-launch tour (the App fires
+  `myokr-walkthrough-closed`) moves focus into the setup instead of the page
+  body; `Create goal` on a habit highlights its row in `Habits` and focuses it.
+  Every transition is announced in the polite live region.
+- **Empty plan card (`.today-nothing-queued`):** `Nothing queued for today.`
+  (`--text-heading`), the starter form when a task can move a key result (the
+  input takes its own row so the key result's name in its placeholder is not
+  clipped; `Add task` and `Go to Tasks` sit side by side under it), and
+  `Go to Tasks` alone otherwise. The form steps aside while the slot shows a
+  prompt that offers its own task rescue, never while it has text or focus, so
+  the plan never shows two starter buttons.
+- **Current cycle with no goals (`.today-cycle-empty`):** `<Month> has no goals
+  yet.` (`--text-sm`, `--text-muted`) and two link-styled actions with a `+`
+  icon in `--color-primary`: `Copy <Previous month>'s goals` (only when an
+  earlier cycle has goals) and `Set a goal`. While the setup is open the card
+  shows its text only: one ask at a time. "This month" is the cycle that holds
+  today's week, so in the last days of a month it is already next month's.
+- **Cold-start strip:** the drift strip's surface and classes with
+  `.cold-start-nudge` (`data-prompt="cold-start"`). Title, then a grey `Not
+  started` label in `--text-muted` (words, not color; amber and the status
+  colors are not used), then `No progress yet this cycle.` and a hint that
+  follows the key result (`One focus session gets it moving.`, `Finishing one
+  task gets it moving.`, `One tick of <habit> gets it moving.`) and the rescue
+  question. It never says a key result lapsed. Ghost buttons only: the rescue
+  and `Not this cycle`.
+- **First-progress line (`.today-first-move`):** the One change line's
+  styling, directly under the slot and above the One change line:
+  `First progress this cycle: <key result>, 1 of 20 pomodoros.` with a 28px
+  ghost `X` that hides it for the day. A line of text, not a card, not a
+  prompt, no confetti.
+
 ## Icons
 
 - **Library:** `lucide-react` — the single icon set. The sidebar's hand-inlined
@@ -326,7 +384,9 @@ cold-start prompt, before the drift nudge. It only ever asks about last week.
 Shared `<EmptyState>` primitive: icon + heading + message + **3 one-click starter
 actions**. An empty state must offer a next step, never a dead end.
 
-Applied to: Review ("do 2 reviews first" → starter actions), OKR empty. Habits
+Applied to: Review ("do 2 reviews first" → starter actions), OKR empty. `Day plan`
+no longer uses it: an empty plan keeps its panels and shows the `Nothing queued
+for today.` card (RFC 0004 section above). Habits
 shipped its own take on 2026-08-08 (tracker): the starter suggestions became an
 **always-visible** `SuggestedHabits` chip panel (mockup authority) — see the
 Habits tracker section below.

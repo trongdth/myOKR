@@ -4,6 +4,8 @@
 
 **Status:** Draft (Desktop-only; `mobile/` is out of scope)
 
+> **Amended by [RFC 0004](./0004-day-1-to-4-first-win-activation.md):** `Day plan`, `PlanDayModal` and the Focus tab label now show the cycle that holds today's week (`resolveTodayCycle`, `src/lib/month-cycle.ts`), which in the last days of a month is already next month's cycle. A tool that reports what `Day plan` shows must use that rule; `Plan` and `Progress` keep `resolveCurrentCycle`. Cycles can also exist twice for one month (two devices); `pickMonthCycle` is the one tie-break (goals first, then the oldest, then the lowest id).
+
 This RFC adds a local TypeScript MCP server (`stdio`) that lets a user's own AI client read live `myOKR` data across all three core sections: `Focus`, `Plan`, and `Progress` (Analytics). It delivers AI-assisted weekly reviews, daily planning, and pace diagnostics with zero risk of corrupting `myokr-data.automerge`.
 
 ## 2. Why

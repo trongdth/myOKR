@@ -18,6 +18,8 @@ Weekly check-ins are the main retention anchor for personal OKRs, yet the `Curre
 
 A pure selector looks at one week only: **last week**, the Monday to Sunday that ended most recently. Older weeks are never a target; they only change the wording.
 
+> **Amended by [RFC 0004](./0004-day-1-to-4-first-win-activation.md):** the cold-start prompt is first in the slot, ahead of this one, and has its own cap (3 shown days and one `Not this cycle` per cycle), outside the drift-only weekly backoff. The `Current cycle` footer and the `One change` line show on the empty plan too, which now keeps its panels. The first-progress line sits directly under the slot, above the `One change` line.
+
 ```mermaid
 stateDiagram-v2
   [*] --> not_eligible

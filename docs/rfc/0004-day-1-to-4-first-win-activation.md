@@ -2,7 +2,7 @@
 
 ## 1. Status & goal
 
-**Status:** Approved (Desktop-only; `mobile/` is out of scope; shares the `Day plan` prompt slot with [RFC 0002](./0002-drift-nudge-and-quick-rescue.md) and [RFC 0003](./0003-weekly-review-nudge-and-recovery.md), and amends both: see §6). Settled on 2026-12-13 in a four-round grilling session and four adversarial design reviews.
+**Status:** Built (Desktop-only; `mobile/` is out of scope; shares the `Day plan` prompt slot with [RFC 0002](./0002-drift-nudge-and-quick-rescue.md) and [RFC 0003](./0003-weekly-review-nudge-and-recovery.md), and amends both: see §6). Settled on 2026-12-13 in a four-round grilling session and four adversarial design reviews; built on 2026-12-14. The design now lives in `docs/design-system.md` (Today screen).
 
 This RFC helps a new solo user, and a user starting a new month, move their first key result above `0%` in the first days, with a short setup loop that ends in one real action. It replaces the dead-end empty `Day plan` with a setup the user can finish in one minute and a calm prompt for the first week.
 
