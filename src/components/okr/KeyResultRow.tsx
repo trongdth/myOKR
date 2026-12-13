@@ -69,10 +69,13 @@ export default function KeyResultRow({ kr, tasks, focusDurationMinutes, onUpdate
 
   // The popover takes focus when it opens, so closing it from the keyboard gives focus back to the value box
   // instead of dropping it to the page. A click outside leaves focus where the click put it.
+  // A manual key result opens it from its value box; a derived one (whose box is locked) from its progress line,
+  // which is therefore a keyboard control there.
   const badgeRef = useRef<HTMLButtonElement>(null);
+  const lineRef = useRef<HTMLDivElement>(null);
   const closeValuePopover = () => {
     setShowValuePopover(false);
-    badgeRef.current?.focus();
+    (showCurrentAdjuster ? badgeRef : lineRef).current?.focus();
   };
   const closeOnEscape = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape' && showValuePopover) {
@@ -161,15 +164,43 @@ export default function KeyResultRow({ kr, tasks, focusDurationMinutes, onUpdate
         aria-label={`Current value ${effectiveCurrent} of ${kr.targetValue}`}
         aria-haspopup={showCurrentAdjuster ? 'dialog' : undefined}
         aria-expanded={showCurrentAdjuster ? showValuePopover : undefined}
+        disabled={!showCurrentAdjuster}
       >
         {effectiveCurrent}
       </button>
 
       {/* Column 3: / target + progress bar + percent */}
-      <div className="kr-target-group" style={{ position: 'relative' }} ref={valueRef} onKeyDown={closeOnEscape}>
+      <div
+        className="kr-target-group"
+        style={{ position: 'relative' }}
+        ref={valueRef}
+        onKeyDown={closeOnEscape}
+        // Tabbing out of the popover closes it (not onto the value box, where Escape-return puts focus, and not a
+        // click that focused nothing: the click-outside handler covers that).
+        onBlur={e => {
+          const next = e.relatedTarget as Node | null;
+          if (showValuePopover && next && !e.currentTarget.contains(next) && next !== badgeRef.current) setShowValuePopover(false);
+        }}
+      >
         <div
+          ref={lineRef}
           className="kr-progress-line"
           onClick={e => { e.stopPropagation(); openValuePopover(); }}
+          // Derived key results have no other way in from the keyboard: their value box is locked.
+          {...(showCurrentAdjuster ? {} : {
+            role: 'button',
+            tabIndex: 0,
+            'aria-label': `Adjust target value, ${kr.targetValue}`,
+            'aria-haspopup': 'dialog' as const,
+            'aria-expanded': showValuePopover,
+            onKeyDown: (e: React.KeyboardEvent) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.stopPropagation();
+                openValuePopover();
+              }
+            },
+          })}
         >
           <span className="kr-target-text">/ {kr.targetValue}</span>
           <div className="kr-progress-bar">

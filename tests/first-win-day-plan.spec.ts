@@ -92,6 +92,8 @@ const setup = (page: Page) => page.locator('.first-win');
 const objectiveInput = (page: Page) => page.getByPlaceholder('e.g. Ship the v2 retention loop');
 const krInput = (page: Page) => page.getByPlaceholder('e.g. Finish 20 focus pomodoros');
 const next = (page: Page) => page.getByRole('button', { name: 'Next: add first action' });
+/** Step 2's task field: its header names the key result, so its placeholder is an example (a long name clipped it). */
+const stepTwoInput = (page: Page) => page.getByPlaceholder('e.g. Draft the first section');
 
 async function fillGoal(page: Page, objective = 'Ship the v2 retention loop', keyResult = 'Finish 20 focus pomodoros') {
   await objectiveInput(page).fill(objective);
@@ -138,7 +140,7 @@ test.describe('First-Win setup for a brand-new user', () => {
     await next(page).click();
 
     await expect(setup(page).getByText('Step 2 of 2: One first step for Finish 20 focus pomodoros')).toBeVisible();
-    await expect(page.getByPlaceholder('First step for Finish 20 focus pomodoros')).toBeFocused();
+    await expect(stepTwoInput(page)).toBeFocused();
     await expect(page.locator('.today-live-region')).toContainText('Goal saved. Step 2 of 2');
 
     const doc = await docNow(page);
@@ -159,7 +161,7 @@ test.describe('First-Win setup for a brand-new user', () => {
     await open(page);
     await fillGoal(page);
     await next(page).click();
-    await page.getByPlaceholder('First step for Finish 20 focus pomodoros').fill('Outline the retention loop');
+    await stepTwoInput(page).fill('Outline the retention loop');
     await page.getByRole('button', { name: 'Save for later' }).click();
 
     await expect(setup(page)).toHaveCount(0);
@@ -180,7 +182,7 @@ test.describe('First-Win setup for a brand-new user', () => {
     await open(page);
     await fillGoal(page);
     await next(page).click();
-    await page.getByPlaceholder('First step for Finish 20 focus pomodoros').fill('Outline the retention loop');
+    await stepTwoInput(page).fill('Outline the retention loop');
     await page.getByRole('button', { name: 'Start focus' }).click();
 
     await expect.poll(() => page.evaluate(() => localStorage.getItem('myokr_active_section'))).toBe('session');
@@ -271,10 +273,61 @@ test.describe('First-Win setup for a brand-new user', () => {
     await krInput(page).fill('Finish 20 focus pomodoros');
     await expect(next(page)).toHaveAttribute('aria-disabled', 'false');
     await next(page).click();
-    const task = page.getByPlaceholder('First step for Finish 20 focus pomodoros');
+    const task = stepTwoInput(page);
     await task.press('Enter');
     await expect(setup(page).getByRole('alert')).toHaveText('Type one first step to continue.');
     await expect(task).toBeFocused();
+    expect((await docNow(page)).tasks ?? []).toHaveLength(0);
+  });
+
+  test('a dimmed primary keeps its muted label under the pointer', async ({ page }) => {
+    await open(page);
+    const color = () => next(page).evaluate(el => getComputedStyle(el).color);
+    const atRest = await color();
+    await next(page).hover();
+    expect(await color()).toBe(atRest); // .btn:hover would switch it to the on-primary color over a dimmed background
+    await next(page).click({ force: true }); // a real pointer press on it still says what is missing
+    await expect(setup(page).getByRole('alert')).toHaveText('Name the objective to continue.');
+  });
+
+  test('a hint is tied to its field and said again when the same key is pressed again', async ({ page }) => {
+    await open(page);
+    await objectiveInput(page).press('Enter');
+    await expect(objectiveInput(page)).toHaveAttribute('aria-invalid', 'true');
+    await expect(objectiveInput(page)).toHaveAccessibleDescription('Name the objective to continue.');
+    const first = await setup(page).getByRole('alert').elementHandle();
+    await objectiveInput(page).press('Enter');
+    // A new element each time, so a screen reader says it again (the same words in the same node are silent).
+    expect(await first!.evaluate(node => node.isConnected)).toBe(false);
+    await expect(setup(page).getByRole('alert')).toHaveText('Name the objective to continue.');
+    await objectiveInput(page).fill('Ship it');
+    await expect(objectiveInput(page)).not.toHaveAttribute('aria-invalid', 'true');
+  });
+
+  test('a hint about the habit name goes when the type changes and the field with it', async ({ page }) => {
+    await open(page);
+    await fillGoal(page, 'Be calmer', 'Meditate 10 days');
+    await pickMode(page, 'Habit Ticks');
+    await setup(page).getByLabel('New habit').fill('');
+    await setup(page).getByLabel('New habit').press('Enter');
+    await expect(setup(page).getByRole('alert')).toHaveText('Name the habit to continue.');
+    await expect(setup(page).getByLabel('New habit')).toBeFocused();
+
+    await pickMode(page, 'Pomodoros'); // the habit field is gone, so is what was said about it
+    await expect(setup(page).getByRole('alert')).toHaveCount(0);
+    await expect(next(page)).toHaveAttribute('aria-disabled', 'false');
+  });
+
+  test('Save for later with nothing typed, pressed from the keyboard, says so and goes to the field', async ({ page }) => {
+    await open(page);
+    await fillGoal(page);
+    await next(page).click();
+    const later = setup(page).getByRole('button', { name: 'Save for later' });
+    await later.focus();
+    await expect(later).toHaveAttribute('aria-disabled', 'true');
+    await later.press('Enter');
+    await expect(setup(page).getByRole('alert')).toHaveText('Type one first step to continue.');
+    await expect(stepTwoInput(page)).toBeFocused(); // from the button: a real move
     expect((await docNow(page)).tasks ?? []).toHaveLength(0);
   });
 
@@ -311,6 +364,28 @@ test.describe('First-Win setup for a brand-new user', () => {
 
     await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(false));
     await expect(page.locator('.today-live-region')).toContainText("Couldn't save your goal. Use Set a goal to try again.");
+    // Not only for assistive technology: the card is gone, so the visible line has to say it.
+    await expect(page.locator('.prompt-slot-confirm')).toContainText("Couldn't save your goal.");
+  });
+
+  test('a first step that fails to save after the user left says so, on screen too', async ({ page }) => {
+    await open(page);
+    await fillGoal(page);
+    await next(page).click();
+    await stepTwoInput(page).fill('Outline it');
+    await page.evaluate(() => {
+      const q = (window as any).__getQueueInfoForTesting();
+      q.setIsUpdating(true);
+      q.refuseNextUpdates(1);
+    });
+    await setup(page).getByRole('button', { name: 'Save for later' }).click();
+    await stepTwoInput(page).press('Escape');
+    await expect(setup(page)).toHaveCount(0);
+
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(false));
+    await expect(page.locator('.today-live-region')).toContainText("Couldn't save your first step.");
+    await expect(page.locator('.prompt-slot-confirm')).toContainText("Couldn't save your first step.");
+    expect((await docNow(page)).tasks ?? []).toHaveLength(0);
   });
 
   test('leaving after step 1 keeps the cold-start prompt quiet for the rest of that day, and it comes the next', async ({ page }) => {
@@ -358,7 +433,7 @@ test.describe('First-Win setup for a brand-new user', () => {
     await page.locator('.area-cycle').getByRole('button', { name: 'Set a goal' }).click();
     await fillGoal(page);
     await next(page).click();
-    await page.getByPlaceholder('First step for Finish 20 focus pomodoros').fill('Outline the retention loop');
+    await stepTwoInput(page).fill('Outline the retention loop');
     await page.getByRole('button', { name: 'Start focus' }).click();
 
     await expect(page.locator('.active-task-card-title')).toHaveText('Outline the retention loop');
@@ -427,7 +502,7 @@ test.describe('First-Win setup for a brand-new user', () => {
 
     await expect(setup(page)).toHaveCount(0);
     await expect(page.locator('.today-live-region')).toContainText('Your goals arrived from sync. Setup closed.');
-    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false); // focus did not fall to the page
+    await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(false); // focus did not fall to the page
     await expect(page.locator('.area-cycle .today-okr-item')).toHaveCount(1);
   });
 
@@ -533,7 +608,7 @@ test.describe('First-Win setup for a brand-new user', () => {
     await open(page);
     await fillGoal(page);
     await next(page).click();
-    const input = page.getByPlaceholder('First step for Finish 20 focus pomodoros');
+    const input = stepTwoInput(page);
     await input.fill('Outline it');
     await refuseNext(page);
     await setup(page).getByRole('button', { name: 'Save for later' }).click();
@@ -634,7 +709,7 @@ test.describe('First-Win setup for a brand-new user', () => {
     await open(page);
     await fillGoal(page);
     await next(page).click();
-    await page.getByPlaceholder('First step for Finish 20 focus pomodoros').fill('Outline it');
+    await stepTwoInput(page).fill('Outline it');
     await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(true));
     await setup(page).getByRole('button', { name: 'Start focus' }).click(); // the write waits
 
@@ -654,7 +729,12 @@ test.describe('First-Win setup for a brand-new user', () => {
   test('a double click on Next writes the goal once', async ({ page }) => {
     await open(page);
     await fillGoal(page);
+    // With the queue stalled, a second submit that got past the guard would be a second queued write
+    // (the stable ids would hide it afterwards: the retry finds its own goal and adds nothing).
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(true));
     await next(page).dblclick();
+    expect(await page.evaluate(() => (window as any).__getQueueInfoForTesting().getQueueLength())).toBe(1);
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(false));
     await expect(setup(page).getByText('Step 2 of 2')).toBeVisible();
     const doc = await docNow(page);
     expect(doc.objectives).toHaveLength(1);
@@ -694,11 +774,11 @@ test.describe('First-Win setup for a brand-new user', () => {
     await page.locator('.area-cycle').getByRole('button', { name: 'Set a goal' }).click();
     await fillGoal(page);
     await next(page).click();
-    await expect(page.getByPlaceholder('First step for Finish 20 focus pomodoros')).toBeVisible();
+    await expect(stepTwoInput(page)).toBeVisible();
 
     // Start focus would credit the pomodoro in progress to the new task.
     await expect(setup(page).getByRole('button', { name: 'Start focus' })).toHaveCount(0);
-    await page.getByPlaceholder('First step for Finish 20 focus pomodoros').fill('Outline it');
+    await stepTwoInput(page).fill('Outline it');
     await setup(page).getByRole('button', { name: 'Save for later' }).click();
     await expect(setup(page)).toHaveCount(0);
     // It joins the end of Up next: the running session keeps NOW.
@@ -714,6 +794,33 @@ test.describe('First-Win setup for a brand-new user', () => {
     await button.click();
     await expect(setup(page)).toBeInViewport();
     await expect(objectiveInput(page)).toBeFocused();
+  });
+
+  test('closing the tour after goals arrived by sync puts focus on a real control, not the page body', async ({ page }) => {
+    await page.clock.setFixedTime(JUN_3);
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10000 });
+    await page.evaluate(async () => {
+      const okr = await import('/src/lib/okr-storage.ts');
+      const pomo = await import('/src/lib/pomodoro-storage.ts');
+      await okr.saveCycles([]); await okr.saveObjectives([]); await okr.saveKeyResults([]);
+      await pomo.saveTasks([]);
+      localStorage.setItem('myokr_first_win_state', JSON.stringify({ v: 1, setupDone: false, handledOn: null, coldStart: null, zeroSeen: null, firstMove: null }));
+      await (window as any).__updateAutomergeDoc('first launch', (d: any) => { d.walkthroughState = 'not_seen'; });
+      await (window as any).__flushAutomergeQueue(2000);
+    });
+    await page.reload();
+    await page.waitForLoadState('networkidle');
+    const overlay = page.locator('.walkthrough-overlay');
+    await expect(overlay).toBeVisible();
+    await expect(setup(page)).toBeVisible(); // auto-opened behind the tour
+
+    await syncGoalsIn(page); // a second device's goals arrive while the tour is open: the untouched setup closes
+    await expect(setup(page)).toHaveCount(0);
+    await page.locator('.walkthrough-btn-start').click();
+    await expect(overlay).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(false);
   });
 
   test('closing the first-launch tour moves focus into the setup', async ({ page }) => {
@@ -841,7 +948,7 @@ test.describe('the Current cycle card when a month has no goals', () => {
     await open(page, MAY_GOALS);
     await page.locator('.area-cycle').getByRole('button', { name: "Copy May's goals" }).click();
     await expect(page.locator('.area-cycle .today-okr-item')).toHaveCount(2);
-    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+    await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(false);
   });
 
   test('a month that got goals elsewhere is not copied into twice', async ({ page }) => {
@@ -940,6 +1047,22 @@ test.describe("the cycle that holds today's week", () => {
     }, { when: DEC_29 });
     const active = await page.evaluate(async () => (await (await import('/src/lib/pace-inputs.ts')).loadPaceInputs()).activeCycle?.id);
     expect(active).toBe('c-jan');
+  });
+
+  test('an older empty twin of the month does not hide the goals of the other: card, copy and tab agree', async ({ page }) => {
+    // Two devices each made the month; the empty twin is older and FIRST in the list. The month's cycle is
+    // the one that has goals, so the card lists them, offers no Copy and no "no goals yet".
+    const emptyTwin = { id: 'c-jan-empty', name: 'January 2027', month: 0, year: 2027, isActive: false, createdAt: '2026-11-01T00:00:00.000Z' };
+    await open(page, {
+      cycles: [emptyTwin, DEC, JAN],
+      objectives: [goal('o-dec', 'c-dec', 'December goal'), goal('o-jan', 'c-jan', 'January goal')],
+      krs: [kr('kr-dec', 'o-dec', 'manual'), kr('kr-jan', 'o-jan', 'manual')],
+      tasks: [openTask('t-1')],
+    }, { when: DEC_29 });
+    const cycle = page.locator('.area-cycle');
+    await expect(cycle.getByText('January goal')).toBeVisible();
+    await expect(cycle.getByText(/has no goals yet/)).toHaveCount(0);
+    await expect(cycle.getByRole('button', { name: /^Copy / })).toHaveCount(0);
   });
 
   test('the Monday after the closing Sunday is the switch', async ({ page }) => {

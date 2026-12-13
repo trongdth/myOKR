@@ -309,7 +309,7 @@ test.describe('RFC 0004 cold-start prompt on Day plan', () => {
     await expect(page.locator('.today-now-title')).toHaveText('Plan the week');
   });
 
-  test('a task already finished in the cycle that is moved while it is gone elsewhere is given back, not announced as moved', async ({ page }) => {
+  test('a task deleted on another device is given back when moved, not announced as moved', async ({ page }) => {
     await open(page, {
       withMay: true,
       tasks: [PLAN_WEEK, openTask('t-may', 'Essay 3', { keyResultId: 'kr-essays-may', bucket: 'backlog' })],
@@ -505,7 +505,7 @@ test.describe('RFC 0004 first-progress line', () => {
     await expect(line(page)).toHaveCount(0);
   });
 
-  test('it is gone the next day, and it never comes back for the same cycle', async ({ page }) => {
+  test('it is gone the next day', async ({ page }) => {
     await open(page, { tasks: [LINKED] });
     await expect.poll(async () => (await firstWinState(page)).zeroSeen).not.toBeNull();
     await finishFirstPomodoro(page);
@@ -537,7 +537,9 @@ test.describe('RFC 0004 first-progress line', () => {
     });
 
     await finishFirstPomodoro(page);
-    await expect(page.locator('.today-pomo-ring-content')).toContainText('1'); // the data is in
+    // The data is in: the ring reads 1 of the budget (a bare 'contains 1' is already true of 0/13).
+    await expect(page.locator('.today-pomo-ring-content .today-stat-value')).toHaveText(/^1\//);
+    await page.waitForTimeout(400); // time for an effect that should not run to run
     expect((await firstWinState(page)).firstMove).toBeNull(); // an unseen move must not use its line up
     await expect(line(page)).toHaveCount(0);
 

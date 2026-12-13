@@ -772,6 +772,9 @@ function plainList<T>(list: unknown, normalize: (x: unknown) => T | null): T[] {
 // phone wrote is an ImmutableString, not a string, and is just as real.
 const hasRealId = (x: unknown): boolean => plainId(x).trim() !== '';
 const storedCycles = (d: AppState) => plainList(d.cycles, x => (hasRealId(x) ? normalizeCycle(x) : null));
+// Which cycle of a month has goals is decided the way the screens see it: an objective with no usable id still
+// shows (the readers invent an id), so it still counts for its cycle. Only finding something BY id uses the strict list.
+const objectiveRefs = (d: AppState) => plainList(d.objectives, normalizeObjective);
 const storedObjectives = (d: AppState) => plainList(d.objectives, x => (hasRealId(x) ? normalizeObjective(x) : null));
 const storedKeyResults = (d: AppState) => plainList(d.keyResults, normalizeKeyResult);
 
@@ -832,7 +835,7 @@ export async function createGoal(
       cycle = cycles.find(c => c.id === target.cycleId);
       if (!cycle) return; // deleted elsewhere
     } else {
-      cycle = pickMonthCycle(cycles, target.month, target.year, objectives) ?? undefined;
+      cycle = pickMonthCycle(cycles, target.month, target.year, objectiveRefs(d)) ?? undefined;
       if (!cycle) {
         cycle = newMonthCycle(target.month, target.year, now);
         listOf(d, 'cycles').push(sanitizeForAutomerge(cycle));
@@ -927,7 +930,7 @@ export async function ensureCycleForMonth(
   const out: { value: { cycle: OKRCycle; created: boolean; cycles: OKRCycle[] } | null } = { value: null };
   await updateAutomergeDoc('Ensure cycle for month', (d) => {
     const cycles = storedCycles(d);
-    const existing = pickMonthCycle(cycles, month, year, storedObjectives(d));
+    const existing = pickMonthCycle(cycles, month, year, objectiveRefs(d));
     if (existing) {
       out.value = { cycle: existing, created: false, cycles };
       return;
@@ -964,8 +967,9 @@ export type GoalsCopy =
 function writeClonedGoals(d: AppState, built: { cycle: OKRCycle; objectives: Objective[]; keyResults: KeyResult[] }): GoalsCopy {
   const cycles = storedCycles(d);
   const objectives0 = storedObjectives(d);
-  const existing = pickMonthCycle(cycles, built.cycle.month, built.cycle.year, objectives0);
-  const hasGoals = existing ? objectives0.some(o => o.cycleId === existing.id) : false;
+  const refs = objectiveRefs(d);
+  const existing = pickMonthCycle(cycles, built.cycle.month, built.cycle.year, refs);
+  const hasGoals = existing ? refs.some(o => o.cycleId === existing.id) : false;
   if (hasGoals) return { status: 'refused', reason: 'has-goals', cycle: existing };
   if (built.objectives.length === 0) return { status: 'refused', reason: 'nothing-to-copy', cycle: existing };
 

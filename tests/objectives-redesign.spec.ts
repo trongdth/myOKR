@@ -118,6 +118,40 @@ test.describe('Objectives screen redesign (P7 revamp)', () => {
     await expect(badge).toHaveText('9'); // nothing was written
   });
 
+  test('Escape from the value box closes an open popover, and Tabbing out of it closes it too', async ({ page }) => {
+    const kr = page.locator('.kr-row', { hasText: 'Complete 15 feature tickets' });
+    const badge = kr.locator('.kr-value-badge');
+    await badge.focus();
+    await badge.press('Enter');
+    await expect(page.locator('.kr-value-popover')).toBeVisible();
+    await page.keyboard.press('Shift+Tab'); // back to the box; the popover stays open
+    await expect(badge).toBeFocused();
+    await expect(page.locator('.kr-value-popover')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.kr-value-popover')).toHaveCount(0);
+    await expect(badge).toBeFocused();
+
+    await badge.press('Enter');
+    await expect(page.locator('.kr-value-popover')).toBeVisible();
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Tab'); // Decrease, Increase, Cancel, Confirm, then out
+    await expect(page.locator('.kr-value-popover')).toHaveCount(0);
+  });
+
+  test('a derived key result has a keyboard route to its target popover, and Escape gives focus back to it', async ({ page }) => {
+    const kr = page.locator('.kr-row', { hasText: 'Complete 40 focus hours' });
+    await expect(kr.locator('.kr-value-badge')).toBeDisabled(); // its locked box is not a dead tab stop
+    const control = kr.getByRole('button', { name: /^Adjust target value, 40/ });
+    await control.focus();
+    await control.press('Enter');
+    await expect(control).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByRole('dialog', { name: 'Adjust Target' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Decrease' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.kr-value-popover')).toHaveCount(0);
+    await expect(control).toBeFocused();
+    await expect(control).toHaveAttribute('aria-expanded', 'false');
+  });
+
   test('Confirm in the value popover also gives focus back to the value box', async ({ page }) => {
     const kr = page.locator('.kr-row', { hasText: 'Complete 15 feature tickets' });
     await kr.locator('.kr-value-badge').click();

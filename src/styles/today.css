@@ -1146,8 +1146,8 @@
 /* ===== RFC 0004: First-Win setup, the empty plan's card, the cold-start strip =====
    The cold-start strip is the drift strip's surface (same classes). First-Win and
    the empty plan's card take the NOW grid area: flat hairline surfaces, ghost
-   buttons, and Start focus (only in First-Win's second step) as the one primary
-   action. Tokens only. */
+   buttons, and one primary action per First-Win step (Next, Create goal or Start
+   focus). Tokens only. */
 .first-win,
 .today-nothing-queued {
   grid-area: now;
@@ -1239,9 +1239,11 @@
   cursor: not-allowed;
 }
 
-/* It stays reachable (aria-disabled), so a pointer over it must not light it up either. */
+/* It stays reachable (aria-disabled), so a pointer over it must not light it up either: .btn:hover:not(:disabled)
+   would otherwise switch the label to the on-primary color over this dimmed background. */
 .first-win-primary[aria-disabled="true"]:hover {
   background: color-mix(in srgb, var(--color-primary) 22%, var(--bg-tertiary));
+  color: var(--text-muted);
   transform: none;
 }
 

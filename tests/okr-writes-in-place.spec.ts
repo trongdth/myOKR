@@ -766,6 +766,28 @@ test.describe('Day plan writers keep what another device added (rule 11)', () =>
   });
 });
 
+test.describe('the writers pick a month the way the screens do', () => {
+  test('a newer twin whose only goal has no usable id still counts as the one that has goals', async ({ page }) => {
+    await open(page);
+    await page.evaluate(async () => {
+      await (window as any).__updateAutomergeDoc('test: twins, the newer one holding a goal with no id', (d: any) => {
+        d.cycles.push({ id: 'c-twin-a', name: 'August 2026', month: 7, year: 2026, isActive: false, createdAt: '2026-05-01T00:00:00.000Z' });
+        d.cycles.push({ id: 'c-twin-b', name: 'August 2026', month: 7, year: 2026, isActive: false, createdAt: '2026-05-02T00:00:00.000Z' });
+        d.objectives.push({ id: '', cycleId: 'c-twin-b', title: 'A goal written with no id', order: 0, createdAt: '2026-05-02T00:00:00.000Z' });
+      });
+    });
+    const out = await page.evaluate(async () => {
+      const okr = await import('/src/lib/okr-storage.ts');
+      const { pickMonthCycle } = await import('/src/lib/month-cycle.ts');
+      const reader = pickMonthCycle(await okr.loadCycles(), 7, 2026, await okr.loadObjectives())?.id;
+      const writer = (await okr.ensureCycleForMonth(7, 2026)).cycle.id;
+      return { reader, writer };
+    });
+    expect(out.reader).toBe('c-twin-b'); // the screens show a goal under it
+    expect(out.writer).toBe(out.reader); // so a write must not flip to the other twin and hide it
+  });
+});
+
 test.describe('twin cycles at the writers', () => {
   // The empty twin comes FIRST in the list, so a writer that takes the first cycle of the month picks it.
   test.beforeEach(async ({ page }) => {

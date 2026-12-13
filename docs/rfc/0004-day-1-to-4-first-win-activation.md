@@ -86,7 +86,7 @@ flowchart TD
 
 ## 5. Safety
 
-- **Rule 3 (UI never blocks on persistence):** `Skip`, `Cancel` and `Not this cycle` act first and persist after, and `Skip` and `Cancel` stay available while a save is in flight: a save that finishes after the user left still lands, but moves nothing (no step 2, no Session, no focus). Step 2 opens only after step 1 is confirmed stored, because its task links to that key result; the buttons that wait on a save are disabled and the form says `aria-busy`.
+- **Rule 3 (UI never blocks on persistence):** `Skip`, `Cancel` and `Not this cycle` act first and persist after, and `Skip` and `Cancel` stay available while a save is in flight: a save that finishes after the user left still lands, but moves nothing (no step 2, no Session, no focus). Step 2 opens only after step 1 is confirmed stored, because its task links to that key result; the buttons that wait on a save say `aria-disabled` and the form says `aria-busy`.
 - **Rules 1, 7 and 11:** creates push in place and never assign over a root list; every pushed element is sanitized; ids are chosen once per step, with a ref guard and a busy state on every button, so a double click adds nothing.
 - **Fatigue budget:** one prompt per day (the slot contract is unchanged); the cold-start prompt shows on at most 3 days per cycle and ends with one dismissal; the first-progress line shows once per cycle; First-Win does not reopen by itself after a skip.
 - **Honesty:** the cold-start copy never claims a lapse, a hint names what actually moves the key result, the first-progress line is derived from the data, and a key result that falls back to zero takes its line back.

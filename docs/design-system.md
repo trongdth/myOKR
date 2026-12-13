@@ -329,9 +329,15 @@ top at 900 to 1100px, first in the single column below 900px.
   primary button reads `Create goal`, and there is no step 2 (the field says `New
   habit`, because it makes one). Each step has one primary action (`Next`, `Create goal` or `Start focus`),
   the designed exception to Day plan's one primary; a primary that cannot run
-  yet is `aria-disabled` (dimmed, `not-allowed` cursor, like the Objectives
-  screen's Create) rather than `disabled`, so it stays reachable and pressing it,
-  or Enter in a field, says what is missing and focuses it. After the goal is
+  yet is `aria-disabled` (dimmed, `not-allowed` cursor, the same muted label
+  under a pointer, like the Objectives screen's Create) rather than `disabled`,
+  so it stays reachable and pressing it, or Enter in a field, says what is
+  missing and focuses it. The hint is a `role="alert"` paragraph that is a new
+  element each time (said again on a repeated press), tied to its field with
+  `aria-invalid` and `aria-describedby`, and cleared when the user types or
+  changes the type. Step 2's task field has an example for a placeholder, not the
+  key result's name: its header already names it, and a long name clipped in a
+  focused input. After the goal is
   saved the way out of step 2 is `Skip`, never `Cancel`. `Skip` and
   `Cancel` are never disabled by a save in flight (Rule 3); the buttons that
   wait on one are, and the form says `aria-busy`. Errors use `--color-risk`
@@ -353,7 +359,8 @@ top at 900 to 1100px, first in the single column below 900px.
   popover button (`aria-expanded`, its name carries the value), the popover is a
   dialog that takes focus, closes on Escape or when focus leaves its group, and
   gives focus back to its box (the Objectives screen's key result row does the
-  same); the stepper's value is spoken once the user pauses, not on every
+  same, and a derived key result, whose value box is locked, opens its target
+  popover from its progress line, a keyboard control); the stepper's value is spoken once the user pauses, not on every
   hold-repeat tick; the derived current value is a disabled box that says it is
   counted automatically.
 - **Empty plan card (`.today-nothing-queued`):** `Nothing queued for today.`

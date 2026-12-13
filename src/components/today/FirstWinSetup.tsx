@@ -47,7 +47,8 @@ interface FirstWinSetupProps {
   onStartTask: (taskId: string) => void;
   /** The flow ended. `goal` is set once step 1 was saved; `saving` when the user left while a save was still running. */
   onClose: (how: FirstWinClose, goal: FirstWinGoalDone | null, opts?: { saving?: boolean }) => void;
-  onAnnounce: (message: string) => void;
+  /** Said to assistive technology; `visible` also shows it on screen (a failure after the user left has no card to say it). */
+  onAnnounce: (message: string, opts?: { visible?: boolean }) => void;
   /** The user typed in a field: a sync that brings goals in must not close the setup. */
   onTouched?: () => void;
 }
@@ -86,13 +87,33 @@ export default function FirstWinSetup({
   const [taskTitle, setTaskTitle] = useState('');
   const [goal, setGoal] = useState<FirstWinGoalDone | null>(null);
   const [busy, setBusy] = useState(false);
+  const errorId = useId();
   const [error, setError] = useState<string | null>(null);
+  // A hint says which field it is about (aria-invalid, aria-describedby) and is a new element each time, so
+  // pressing Enter twice in the same empty field says it twice instead of once.
+  const [hintFor, setHintFor] = useState<'objective' | 'kr' | 'habit' | 'task' | null>(null);
+  const [errorSeq, setErrorSeq] = useState(0);
+  const clearError = () => {
+    setError(null);
+    setHintFor(null);
+  };
+  const raise = (message: string, field: 'objective' | 'kr' | 'habit' | 'task' | null = null) => {
+    setError(message);
+    setHintFor(field);
+    setErrorSeq(n => n + 1);
+  };
   const draft = useKrDraft('focus_pomodoros');
 
   const isHabit = draft.mode === 'habit';
   const twoSteps = draft.mode !== 'habit' && draft.mode !== 'manual';
   const habitValue = habitName ?? krTitle;
   const valid = objectiveTitle.trim() !== '' && krTitle.trim() !== '' && (!isHabit || habitValue.trim() !== '');
+
+  // Picking another type can remove the field a hint is about: it goes with it.
+  useEffect(() => {
+    clearError();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the mode changing matters
+  }, [draft.mode]);
 
   // Opening brings it into view (a no-op where it already is) and focuses its first field.
   useEffect(() => {
@@ -128,20 +149,20 @@ export default function FirstWinSetup({
     // Enter in a field, says what is missing and goes there. A disabled button would say nothing.
     if (!valid) {
       if (objectiveTitle.trim() === '') {
-        setError('Name the objective to continue.');
+        raise('Name the objective to continue.', 'objective');
         objectiveRef.current?.focus();
       } else if (krTitle.trim() === '') {
-        setError('Name the key result to continue.');
+        raise('Name the key result to continue.', 'kr');
         krRef.current?.focus();
       } else {
-        setError('Name the habit to continue.');
+        raise('Name the habit to continue.', 'habit');
         habitRef.current?.focus();
       }
       return;
     }
     busyRef.current = true;
     setBusy(true);
-    setError(null);
+    clearError();
     let done: FirstWinGoalDone | null = null;
     try {
       done = await onCreateGoal({
@@ -162,11 +183,11 @@ export default function FirstWinSetup({
     if (dismissedRef.current) {
       // The user left while it saved: the goal lands and the screen stays put, but a failure must not be
       // silent after "still being saved".
-      if (!done) onAnnounce("Couldn't save your goal. Use Set a goal to try again.");
+      if (!done) onAnnounce("Couldn't save your goal. Use Set a goal to try again.", { visible: true });
       return;
     }
     if (!done) {
-      setError("Couldn't save the goal. Try again.");
+      raise("Couldn't save the goal. Try again.");
       return;
     }
     setGoal(done);
@@ -182,13 +203,13 @@ export default function FirstWinSetup({
     if (!goal || busyRef.current) return;
     const title = taskTitle.trim();
     if (!title) {
-      setError('Type one first step to continue.');
+      raise('Type one first step to continue.', 'task');
       taskRef.current?.focus();
       return;
     }
     busyRef.current = true;
     setBusy(true);
-    setError(null);
+    clearError();
     let ok = false;
     try {
       ok = await onCreateTask({ taskId: ids.current.task, title, krId: goal.krId, start });
@@ -198,11 +219,11 @@ export default function FirstWinSetup({
     busyRef.current = false;
     setBusy(false);
     if (dismissedRef.current) {
-      if (!ok) onAnnounce("Couldn't save your first step. Add it from the plan.");
+      if (!ok) onAnnounce("Couldn't save your first step. Add it from the plan.", { visible: true });
       return;
     }
     if (!ok) {
-      setError("Couldn't save the task. Try again.");
+      raise("Couldn't save the task. Try again.");
       return;
     }
     onClose('task', goal);
@@ -235,11 +256,13 @@ export default function FirstWinSetup({
             <input
               ref={objectiveRef}
               type="text"
+              aria-invalid={hintFor === 'objective' || undefined}
+              aria-describedby={hintFor === 'objective' ? errorId : undefined}
               className="drift-nudge-input"
               placeholder="e.g. Ship the v2 retention loop"
               value={objectiveTitle}
               maxLength={TITLE_MAX}
-              onChange={e => { onTouched?.(); setError(null); setObjectiveTitle(e.target.value); }}
+              onChange={e => { onTouched?.(); clearError(); setObjectiveTitle(e.target.value); }}
             />
           </label>
           <label className="first-win-field">
@@ -247,11 +270,13 @@ export default function FirstWinSetup({
             <input
               ref={krRef}
               type="text"
+              aria-invalid={hintFor === 'kr' || undefined}
+              aria-describedby={hintFor === 'kr' ? errorId : undefined}
               className="drift-nudge-input"
               placeholder="e.g. Finish 20 focus pomodoros"
               value={krTitle}
               maxLength={TITLE_MAX}
-              onChange={e => { onTouched?.(); setError(null); setKrTitle(e.target.value); }}
+              onChange={e => { onTouched?.(); clearError(); setKrTitle(e.target.value); }}
             />
           </label>
           <div className="first-win-field" role="group" aria-label="Track by">
@@ -264,15 +289,17 @@ export default function FirstWinSetup({
               <input
                 ref={habitRef}
                 type="text"
+                aria-invalid={hintFor === 'habit' || undefined}
+                aria-describedby={hintFor === 'habit' ? errorId : undefined}
                 className="drift-nudge-input"
                 value={habitValue}
                 maxLength={TITLE_MAX}
-                onChange={e => { onTouched?.(); setError(null); setHabitName(e.target.value); }}
+                onChange={e => { onTouched?.(); clearError(); setHabitName(e.target.value); }}
               />
             </label>
           )}
 
-          {error && <p className="first-win-error" role="alert">{error}</p>}
+          {error && <p id={errorId} key={errorSeq} className="first-win-error" role="alert">{error}</p>}
           <div className="first-win-actions">
             <button type="submit" className="btn first-win-primary" aria-disabled={!valid || busy}>
               {twoSteps ? 'Next: add first action' : 'Create goal'}
@@ -297,14 +324,16 @@ export default function FirstWinSetup({
             <input
               ref={taskRef}
               type="text"
+              aria-invalid={hintFor === 'task' || undefined}
+              aria-describedby={hintFor === 'task' ? errorId : undefined}
               className="drift-nudge-input"
-              placeholder={`First step for ${goal?.krTitle ?? 'this key result'}`}
+              placeholder="e.g. Draft the first section"
               value={taskTitle}
               maxLength={TITLE_MAX}
-              onChange={e => { onTouched?.(); setError(null); setTaskTitle(e.target.value); }}
+              onChange={e => { onTouched?.(); clearError(); setTaskTitle(e.target.value); }}
             />
           </label>
-          {error && <p className="first-win-error" role="alert">{error}</p>}
+          {error && <p id={errorId} key={errorSeq} className="first-win-error" role="alert">{error}</p>}
           <div className="first-win-actions">
             {!sessionActive && (
               <button type="submit" className="btn first-win-primary" aria-disabled={!taskTitle.trim() || busy}>

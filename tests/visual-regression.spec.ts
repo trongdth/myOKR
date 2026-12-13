@@ -277,8 +277,9 @@ test.describe('Visual regression (RFC 0004 Day plan surfaces)', () => {
     await page.waitForTimeout(500);
   }
 
-  // A tight tolerance: at 0.05 a whole prompt strip appearing or going (3% of the pixels) would still pass.
-  const TOLERANCE = 0.003;
+  // Tighter than the older scenes (5%), which let a whole prompt strip appearing or going (3% of the pixels) pass,
+  // yet loose enough for antialiasing differences between the machine that rendered a baseline and the one that checks it.
+  const TOLERANCE = 0.01;
   const shot = (page: Page, name: string) => expect(page).toHaveScreenshot(name, {
     fullPage: true,
     maxDiffPixelRatio: TOLERANCE,

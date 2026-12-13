@@ -872,6 +872,26 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     tryPendingFocus();
   }, [displayed, setupOpen, tryPendingFocus]);
 
+  /**
+   * Point at a habit's row and focus it. A row that has not rendered yet (the goal was just saved, and the
+   * panels reload from the doc) is retried for a few frames, then focus goes to the first control in the NOW
+   * area rather than the page body.
+   */
+  const focusHabitRow = (habitId: string, framesLeft = 12) => {
+    const row = document.querySelector<HTMLElement>(`.today-habit-item[data-habit-id="${CSS.escape(habitId)}"]`);
+    if (row) {
+      row.scrollIntoView({ block: 'center', behavior: preferredScrollBehavior() });
+      row.focus({ preventScroll: true }); // a plain focus() would cut the smooth scroll short
+      return;
+    }
+    if (framesLeft > 0) {
+      requestAnimationFrame(() => focusHabitRow(habitId, framesLeft - 1));
+      return;
+    }
+    pendingFocusRef.current = 'any';
+    tryPendingFocus();
+  };
+
   const announce = (message: string, focus: 'start' | 'any' | 'set-goal' | null) => {
     setSlotConfirm(message);
     setAnnouncement(message);
@@ -942,11 +962,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     // The Habits panel always shows (an empty plan keeps its panels): point at the row.
     announce(`${habitName} is highlighted in Habits.`, null);
     setHighlightHabitId(habitId);
-    requestAnimationFrame(() => {
-      const row = document.querySelector<HTMLElement>(`.today-habit-item[data-habit-id="${CSS.escape(habitId)}"]`);
-      row?.scrollIntoView({ block: 'center', behavior: preferredScrollBehavior() });
-      row?.focus({ preventScroll: true }); // a plain focus() would cut the smooth scroll short
-    });
+    requestAnimationFrame(() => focusHabitRow(habitId));
   };
 
   const handleRescueAddToToday = (taskId: string, taskTitle: string) => {
@@ -1241,11 +1257,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
         null,
       );
       setHighlightHabitId(habitId);
-      requestAnimationFrame(() => {
-        const row = document.querySelector<HTMLElement>(`.today-habit-item[data-habit-id="${CSS.escape(habitId)}"]`);
-        row?.scrollIntoView({ block: 'center', behavior: preferredScrollBehavior() });
-        row?.focus({ preventScroll: true });
-      });
+      requestAnimationFrame(() => focusHabitRow(habitId));
     } else if (how === 'goal') {
       announce('Goal saved.', 'any');
     } else if (how === 'skip') {
@@ -1449,7 +1461,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
                 onCreateTask={handleSetupCreateTask}
                 onStartTask={handleStart}
                 onClose={handleSetupClose}
-                onAnnounce={setAnnouncement}
+                onAnnounce={(message, opts) => (opts?.visible ? announce(message, null) : setAnnouncement(message))}
                 onTouched={() => { setupTouchedRef.current = true; }}
               />
             ) : nowTask ? (

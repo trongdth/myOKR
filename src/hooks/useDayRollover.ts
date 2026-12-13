@@ -16,8 +16,11 @@ export function useDayRollover(refresh: () => void): void {
       const now = new Date();
       const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1);
       timer = setTimeout(() => {
-        run();
-        schedule();
+        try {
+          run();
+        } finally {
+          schedule(); // a refresh that throws must not end the chain: tomorrow's midnight still comes
+        }
       }, Math.max(1000, next.getTime() - now.getTime()));
     };
     const onVisibility = () => {
