@@ -1,4 +1,4 @@
-import type { FormEvent, Ref } from 'react';
+import type { FormEvent, ReactNode, Ref } from 'react';
 
 /** Starter task titles are short, single-line names. */
 const TITLE_MAX = 200;
@@ -15,6 +15,8 @@ interface StarterTaskFormProps {
   onCancel?: () => void;
   inputRef?: Ref<HTMLInputElement>;
   ariaLabel?: string;
+  /** Extra controls after the buttons, in the same row (the empty plan's `Go to Tasks`). */
+  children?: ReactNode;
 }
 
 /**
@@ -25,7 +27,7 @@ interface StarterTaskFormProps {
  * act on the input only (ADR-0011).
  */
 export default function StarterTaskForm({
-  value, onChange, placeholder, busy, onSubmit, onCancel, inputRef, ariaLabel = 'Starter task title',
+  value, onChange, placeholder, busy, onSubmit, onCancel, inputRef, ariaLabel = 'Starter task title', children,
 }: StarterTaskFormProps) {
   const trimmed = value.trim();
 
@@ -59,6 +61,7 @@ export default function StarterTaskForm({
           Cancel
         </button>
       )}
+      {children}
     </form>
   );
 }

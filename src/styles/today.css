@@ -1232,6 +1232,12 @@
   flex: 0 1 auto;
 }
 
+/* The input takes its own row, so the key result's name in its placeholder is not clipped;
+   Add task and Go to Tasks sit side by side under it. */
+.today-nothing-queued .drift-nudge-input {
+  flex: 1 1 100%;
+}
+
 .today-cycle-empty {
   display: flex;
   flex-direction: column;
@@ -1255,6 +1261,11 @@
     flex-direction: column;
     align-items: stretch;
     gap: 6px;
+  }
+
+  /* The row's flex-basis would otherwise become the input's height in a column. */
+  .first-win-field .drift-nudge-input {
+    flex: none;
   }
 
   .first-win-label {

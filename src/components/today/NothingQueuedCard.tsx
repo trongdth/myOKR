@@ -26,11 +26,12 @@ export default function NothingQueuedCard({ target, value, onChange, busy, onAdd
   const titleId = useId();
   const [focused, setFocused] = useState(false);
   const showForm = !!target && (!stepAside || value.trim() !== '' || focused);
+  const goToTasks = <button type="button" className="drift-nudge-btn" onClick={onGoToTasks}>Go to Tasks</button>;
 
   return (
     <section className="today-nothing-queued" aria-labelledby={titleId}>
       <h2 id={titleId} className="today-nothing-queued-title">Nothing queued for today.</h2>
-      {showForm && target && (
+      {showForm && target ? (
         <div onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>
           <StarterTaskForm
             value={value}
@@ -38,13 +39,14 @@ export default function NothingQueuedCard({ target, value, onChange, busy, onAdd
             placeholder={`First step for ${target.krTitle}`}
             busy={busy}
             onSubmit={onAddTask}
-            ariaLabel="First step title"
-          />
+            ariaLabel={`First step for ${target.krTitle}`}
+          >
+            {goToTasks}
+          </StarterTaskForm>
         </div>
+      ) : (
+        <div className="today-nothing-queued-actions">{goToTasks}</div>
       )}
-      <div className="today-nothing-queued-actions">
-        <button type="button" className="drift-nudge-btn" onClick={onGoToTasks}>Go to Tasks</button>
-      </div>
     </section>
   );
 }
