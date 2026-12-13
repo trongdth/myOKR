@@ -541,13 +541,13 @@ export function mergeExternalBinary(remoteBinary: Uint8Array): Promise<Uint8Arra
         // through a plain merge: every root key would be a conflict with an
         // unpredictable winner, and the loser's whole list becomes invisible
         // (rule 6). Adopt the remote and add the local items to it instead.
-        const foreign = !timed('sharesHistory', () => sharesHistory(Automerge, localDoc, remoteDoc));
-        if (foreign) {
+        const related = timed('sharesHistory', () => sharesHistory(Automerge, localDoc, remoteDoc));
+        if (!related) {
           console.warn('[automerge] remote shares no history with this device: adopting it and keeping local items by id');
         }
-        const merged = foreign
-          ? timed('fold(local into remote)', () => foldLocalIntoRemote(Automerge, remoteDoc, localDoc))
-          : Automerge.merge(localDoc, remoteDoc);
+        const merged = related
+          ? Automerge.merge(localDoc, remoteDoc)
+          : timed('fold(local into remote)', () => foldLocalIntoRemote(Automerge, localDoc, remoteDoc));
         currentDoc = merged;
         // Persist as ONE full snapshot, not appended incremental chunks: a
         // merge can pull in a large foreign history (e.g. a remote written

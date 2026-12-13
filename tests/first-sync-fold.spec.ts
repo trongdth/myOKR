@@ -27,8 +27,8 @@ const REMOTE_ACTOR = '00'.repeat(16);
 const LOCAL_ACTOR = 'ff'.repeat(16);
 const remoteOf = (edit?: (d: Loose) => void, init: Loose = EMPTY) => docOf(REMOTE_ACTOR, init, edit);
 const localOf = (edit?: (d: Loose) => void, init: Loose = EMPTY) => docOf(LOCAL_ACTOR, init, edit);
-const fold = (remote: Automerge.Doc<Loose>, local: Automerge.Doc<Loose>) =>
-  foldLocalIntoRemote(Automerge, remote as any, local as any) as unknown as Automerge.Doc<Loose>;
+const fold = (local: Automerge.Doc<Loose>, remote: Automerge.Doc<Loose>) =>
+  foldLocalIntoRemote(Automerge, local as any, remote as any) as unknown as Automerge.Doc<Loose>;
 const plain = (doc: unknown): Loose => JSON.parse(JSON.stringify(doc));
 const ids = (list: Array<{ id: string }>) => list.map((x) => x.id);
 
@@ -92,7 +92,7 @@ test.describe('foldLocalIntoRemote', () => {
     // The failure this guards against: the local lists win a plain merge.
     expect(plain(Automerge.merge(Automerge.clone(local), remote)).habits.map((h: Loose) => h.id)).toEqual(['h-local']);
 
-    const out = plain(fold(remote, local));
+    const out = plain(fold(local, remote));
     expect(ids(out.habits)).toEqual(['h-remote', 'h-local']);
     expect(ids(out.tasks)).toEqual(['t-remote', 't-local']);
     expect(ids(out.cycles)).toEqual(['c-remote', 'c-local']);
@@ -104,40 +104,74 @@ test.describe('foldLocalIntoRemote', () => {
   test('an item on both sides keeps the remote version and is not duplicated', () => {
     const remote = remoteOf((d) => { d.habits.push(habit('h-1', 'Remote name')); });
     const local = localOf((d) => { d.habits.push(habit('h-1', 'Local name')); });
-    const out = plain(fold(remote, local));
+    const out = plain(fold(local, remote));
     expect(out.habits).toHaveLength(1);
     expect(out.habits[0].name).toBe('Remote name');
   });
 
-  test("the remote's settings, walkthrough state and timer state win", () => {
+  test("the remote's settings and walkthrough state win", () => {
     const remote = remoteOf(undefined, { ...EMPTY, settings: { focusDuration: 33 }, walkthroughState: 'dismissed' });
     const local = localOf(undefined, { ...EMPTY, settings: { focusDuration: 50 }, walkthroughState: 'not_seen' });
-    const out = plain(fold(remote, local));
+    const out = plain(fold(local, remote));
     expect(out.settings.focusDuration).toBe(33);
     expect(out.walkthroughState).toBe('dismissed');
+  });
+
+  test('timerState stays the local one', () => {
+    const timer = {
+      sessionType: 'focus', timeLeft: 100, isRunning: false, lastUpdated: AT, activeTaskId: null, completedPomos: 0, sessionStartedAt: null,
+    };
+    const remote = remoteOf(undefined, { ...EMPTY, timerState: null });
+    const local = localOf(undefined, { ...EMPTY, timerState: timer });
+    expect(plain(fold(local, remote)).timerState).toEqual(timer);
   });
 
   test('a key the remote lacks is created, or copied from the local doc', () => {
     const remote = docOf(REMOTE_ACTOR, { tasks: [task('t-remote')] });
     const local = localOf((d) => { d.habits.push(habit('h-local')); }, { ...EMPTY, settings: { focusDuration: 50 } });
-    const out = plain(fold(remote, local));
+    const out = plain(fold(local, remote));
     expect(ids(out.tasks)).toEqual(['t-remote']);
     expect(ids(out.habits)).toEqual(['h-local']);
     expect(out.settings.focusDuration).toBe(50);
     expect(out.walkthroughState).toBe('not_seen');
   });
 
-  test('skips malformed items that have no id', () => {
-    const remote = remoteOf();
-    const local = localOf((d) => { d.habits.push(habit('h-ok'), { name: 'no id' }); });
-    expect(ids(plain(fold(remote, local)).habits)).toEqual(['h-ok']);
+  test('items without an id are kept once, told apart by content', () => {
+    // The loaders give an id-less item a random id, so it is visible in the app: dropping it would lose data.
+    const remote = remoteOf((d) => { d.habits.push({ name: 'on both sides, no id' }); });
+    const local = localOf((d) => {
+      d.habits.push({ name: 'on both sides, no id' }, { name: 'only local, no id' }, habit('h-ok'));
+    });
+    const once = fold(local, remote);
+    expect(plain(once).habits.map((h: Loose) => h.name)).toEqual(['on both sides, no id', 'only local, no id', 'h-ok']);
+    // Folding again changes nothing, so copies cannot pile up.
+    expect(plain(fold(local, once)).habits).toHaveLength(3);
+  });
+
+  test('a root key it does not know is folded too, so a new key is never silently dropped', () => {
+    const remote = remoteOf((d) => {
+      d.projects = [{ id: 'p-remote' }];
+      d.tags = ['a'];
+      d.prefs = { theme: 'light' };
+    });
+    const local = localOf((d) => {
+      d.projects = [{ id: 'p-local' }, { id: 'p-remote' }];
+      d.tags = ['a', 'b'];
+      d.prefs = { theme: 'dark' };
+      d.flags = { beta: true };
+    });
+    const out = plain(fold(local, remote));
+    expect(ids(out.projects)).toEqual(['p-remote', 'p-local']); // lists are united, by id or else by content
+    expect(out.tags).toEqual(['a', 'b']);
+    expect(out.prefs).toEqual({ theme: 'light' }); // any other value: the remote wins
+    expect(out.flags).toEqual({ beta: true }); // a key the remote lacks is copied
   });
 
   test('is idempotent: folding the same local doc again adds nothing', () => {
     const remote = remoteOf((d) => { d.habits.push(habit('h-remote')); });
     const local = localOf((d) => { d.habits.push(habit('h-local')); d.tasks.push(task('t-local')); });
-    const once = fold(remote, local);
-    const twice = fold(once, local);
+    const once = fold(local, remote);
+    const twice = fold(local, once);
     expect(plain(twice)).toEqual(plain(once));
   });
 
@@ -145,14 +179,14 @@ test.describe('foldLocalIntoRemote', () => {
     const remote = remoteOf((d) => { d.habits.push(habit('h-remote')); });
     const local = localOf((d) => { d.habits.push(habit('h-local')); });
     const before = plain(local);
-    fold(remote, local);
+    fold(local, remote);
     expect(plain(local)).toEqual(before);
   });
 
   test('the result shares history with the remote, so a later plain merge keeps both sides', () => {
     const remote = remoteOf((d) => { d.habits.push(habit('h-1', 'Read')); });
     const local = localOf();
-    let mine = fold(remote, local);
+    let mine = fold(local, remote);
     expect(sharesHistory(Automerge, mine as any, remote as any)).toBe(true);
 
     // This device ticks the habit; the other renames it, on top of what it uploaded.
@@ -165,7 +199,7 @@ test.describe('foldLocalIntoRemote', () => {
   test('saves as one loadable snapshot', () => {
     const remote = remoteOf((d) => { d.habits.push(habit('h-remote')); });
     const local = localOf((d) => { d.habits.push(habit('h-local')); });
-    const bytes = Automerge.save(fold(remote, local));
+    const bytes = Automerge.save(fold(local, remote));
     expect(ids(plain(Automerge.load<Loose>(bytes)).habits)).toEqual(['h-remote', 'h-local']);
   });
 
@@ -180,7 +214,7 @@ test.describe('foldLocalIntoRemote', () => {
         d.objectives.push(objective('o-local', 'c-local', 1));
         d.reviews.push({ id: 'r-local', cycleId: 'c-local', weekStartDate: '2031-01-06', entries: [] });
       });
-      const out = plain(fold(remote, local));
+      const out = plain(fold(local, remote));
       expect(ids(out.cycles)).toEqual(['c-remote']);
       expect(out.objectives.map((o: Loose) => [o.id, o.cycleId])).toEqual([
         ['o-remote', 'c-remote'],
@@ -195,7 +229,7 @@ test.describe('foldLocalIntoRemote', () => {
         d.cycles.push(cycle('c-local', 1, 2031));
         d.objectives.push(objective('o-local', 'c-local'));
       });
-      const out = plain(fold(remote, local));
+      const out = plain(fold(local, remote));
       expect(ids(out.cycles)).toEqual(['c-remote', 'c-local']);
       expect(out.objectives[0].cycleId).toBe('c-local');
     });
@@ -203,7 +237,20 @@ test.describe('foldLocalIntoRemote', () => {
     test('the same month in another year is not the same cycle', () => {
       const remote = remoteOf((d) => { d.cycles.push(cycle('c-remote', 0, 2031)); });
       const local = localOf((d) => { d.cycles.push(cycle('c-local', 0, 2032)); });
-      expect(ids(plain(fold(remote, local)).cycles)).toEqual(['c-remote', 'c-local']);
+      expect(ids(plain(fold(local, remote)).cycles)).toEqual(['c-remote', 'c-local']);
+    });
+
+    test('twin cycles of this device are both kept when the remote has none for that month', () => {
+      // Only the remote's own cycles adopt a local one; the fold must not merge this device's twins into each other.
+      const remote = remoteOf();
+      const local = localOf((d) => {
+        d.cycles.push({ ...cycle('c-l1', 0, 2031), createdAt: '2031-01-05T00:00:00.000Z' });
+        d.cycles.push({ ...cycle('c-l2', 0, 2031), createdAt: '2031-01-03T00:00:00.000Z' });
+        d.objectives.push(objective('o-1', 'c-l1'), objective('o-2', 'c-l2'));
+      });
+      const out = plain(fold(local, remote));
+      expect(ids(out.cycles)).toEqual(['c-l1', 'c-l2']);
+      expect(out.objectives.map((o: Loose) => [o.id, o.cycleId])).toEqual([['o-1', 'c-l1'], ['o-2', 'c-l2']]);
     });
 
     test('a cycle both sides already have (same id) is not duplicated or remapped', () => {
@@ -212,7 +259,7 @@ test.describe('foldLocalIntoRemote', () => {
         d.cycles.push(cycle('c-1', 0, 2031));
         d.objectives.push(objective('o-local', 'c-1'));
       });
-      const out = plain(fold(remote, local));
+      const out = plain(fold(local, remote));
       expect(ids(out.cycles)).toEqual(['c-1']);
       expect(out.objectives[0].cycleId).toBe('c-1');
     });
@@ -226,7 +273,7 @@ test.describe('foldLocalIntoRemote', () => {
       const local = localOf((d) => {
         d.history.push({ date: day, completedPomodoros: 1, totalFocusMinutes: 25, tasksCompleted: 1, sessions: [focus(day, 9)] });
       });
-      expect(plain(fold(remote, local)).history).toEqual(plain(local).history);
+      expect(plain(fold(local, remote)).history).toEqual(plain(local).history);
     });
 
     test('on a shared day the sessions are united and the totals add up', () => {
@@ -239,7 +286,7 @@ test.describe('foldLocalIntoRemote', () => {
           sessions: [focus(day, 9), focus(day, 14), { ...focus(day, 15), type: 'break' }],
         });
       });
-      const out = plain(fold(remote, local));
+      const out = plain(fold(local, remote));
       expect(out.history).toHaveLength(1);
       const rec = out.history[0];
       // 9:00 is on both sides; 14:00 and the 15:00 break are new.
@@ -250,11 +297,45 @@ test.describe('foldLocalIntoRemote', () => {
       expect(rec.tasksCompleted).toBe(3);
     });
 
+    test('a record without a date is kept once, told apart by content', () => {
+      const orphan = { completedPomodoros: 1, totalFocusMinutes: 25, tasksCompleted: 0, sessions: [] };
+      const remote = remoteOf((d) => { d.history.push(orphan); });
+      const local = localOf((d) => { d.history.push(orphan, { ...orphan, completedPomodoros: 2 }); });
+      const once = fold(local, remote);
+      expect(plain(once).history.map((r: Loose) => r.completedPomodoros)).toEqual([1, 2]);
+      expect(plain(fold(local, once)).history).toHaveLength(2);
+    });
+
+    test('a history as long as a compacted remote folds in linear time', () => {
+      // A remote another device compacted holds the same days as this device, so every local day is a shared day.
+      const days = 1000;
+      const history = Array.from({ length: days }, (_, i) => {
+        const date = new Date(Date.UTC(2028, 0, 1 + i)).toISOString().slice(0, 10);
+        return {
+          date, completedPomodoros: 6, totalFocusMinutes: 150, tasksCompleted: 2,
+          sessions: [8, 9, 10, 11, 12, 13].map((hour) => focus(date, hour)),
+        };
+      });
+      const remote = remoteOf(undefined, { ...EMPTY, history });
+      const local = localOf(undefined, { ...EMPTY, history });
+
+      const started = Date.now();
+      const folded = fold(local, remote);
+      const elapsed = Date.now() - started;
+
+      // Looking each local day up in the remote list was quadratic: about 9 s for 1000 days.
+      expect(elapsed).toBeLessThan(1500);
+      const out = plain(folded);
+      expect(out.history).toHaveLength(days);
+      expect(out.history[0].sessions).toHaveLength(6);
+      expect(out.history[days - 1].completedPomodoros).toBe(6);
+    });
+
     test('a shared day whose local sessions are all on the remote adds nothing', () => {
       const same = { date: day, completedPomodoros: 1, totalFocusMinutes: 25, tasksCompleted: 0, sessions: [focus(day, 9)] };
       const remote = remoteOf((d) => { d.history.push(same); });
       const local = localOf((d) => { d.history.push(same); });
-      expect(plain(fold(remote, local)).history).toEqual([same]);
+      expect(plain(fold(local, remote)).history).toEqual([same]);
     });
   });
 });
