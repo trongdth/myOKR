@@ -182,9 +182,10 @@ export default function FirstWinSetup({
       ref={rootRef}
       className="first-win"
       aria-labelledby={headingId}
-      // Escape leaves, like the other inline forms (ADR-0011). A Select or popover that is open takes it first.
+      // Escape leaves, like the other inline forms (ADR-0011). A Select or popover that is open takes it first,
+      // and so does an input method: Escape while composing (Telex, VNI, kana) only cancels the composition.
       onKeyDown={e => {
-        if (e.key === 'Escape' && !e.defaultPrevented) {
+        if (e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing) {
           e.preventDefault();
           dismiss(goal);
         }

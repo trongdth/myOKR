@@ -255,6 +255,17 @@ test.describe('First-Win setup for a brand-new user', () => {
     expect(await page.evaluate(() => JSON.parse(localStorage.getItem('myokr_first_win_state') ?? '{}').setupDone)).toBe(true);
   });
 
+  test('Escape while an input method is composing does not close the setup', async ({ page }) => {
+    await open(page);
+    // A Telex or VNI user pressing Escape to drop a half-typed syllable: the browser marks the key as composing.
+    await objectiveInput(page).evaluate(el => {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true }));
+    });
+    await expect(setup(page)).toBeVisible();
+    await objectiveInput(page).press('Escape'); // the same key outside a composition leaves
+    await expect(setup(page)).toHaveCount(0);
+  });
+
   test('Cancel and Escape on a setup the user opened give focus back to Set a goal', async ({ page }) => {
     await open(page, { cycles: [JUNE], tasks: [openTask('t-now', { title: 'Write the plan' })] });
     const opener = page.locator('.area-cycle').getByRole('button', { name: 'Set a goal' });
