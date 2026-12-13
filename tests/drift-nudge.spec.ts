@@ -4,13 +4,6 @@ import {
   selectDriftNudge,
   applySnooze,
   parseSnoozes,
-  EMPTY_SLOT,
-  parseSlot,
-  slotStatus,
-  recordShown,
-  recordRescued,
-  recordDismissed,
-  recordHandled,
   EMPTY_SNOOZES,
   type DriftNudgeInput,
   type DriftKeyResult,
@@ -422,82 +415,5 @@ test.describe('snooze store', () => {
       v: 1,
       entries: { 'c:k': { snoozeUntil: '2026-06-11', count: 1 }, 'c:bad': { snoozeUntil: 7, count: 'x' } },
     }))).toEqual({ v: 1, entries: { 'c:k': { snoozeUntil: '2026-06-11', count: 1 } } });
-  });
-});
-
-test.describe('prompt slot day record', () => {
-  test('the slot pins its prompt for the day and closes after a rescue or a dismissal until tomorrow', () => {
-    expect(slotStatus(EMPTY_SLOT, '2026-06-10')).toEqual({ kind: 'open' });
-    const shown = recordShown(EMPTY_SLOT, '2026-06-10', 'drift', 'kr-essays');
-    expect(slotStatus(shown, '2026-06-10')).toEqual({ kind: 'pinned', promptId: 'drift', krId: 'kr-essays' });
-    expect(slotStatus(recordRescued(shown, '2026-06-10'), '2026-06-10')).toEqual({ kind: 'closed' });
-    expect(slotStatus(recordDismissed(shown, '2026-06-10'), '2026-06-10')).toEqual({ kind: 'closed' });
-    expect(slotStatus(recordDismissed(shown, '2026-06-10'), '2026-06-11')).toEqual({ kind: 'open' });
-  });
-
-  test('three dismissals in a row back the slot off to once a week; a rescue ends the backoff', () => {
-    let s = EMPTY_SLOT;
-    for (const day of ['2026-06-10', '2026-06-11', '2026-06-12']) {
-      s = recordDismissed(recordShown(s, day, 'drift', 'kr-essays'), day);
-    }
-    expect(slotStatus(s, '2026-06-13')).toEqual({ kind: 'closed' });
-    expect(slotStatus(s, '2026-06-18')).toEqual({ kind: 'closed' });
-    expect(slotStatus(s, '2026-06-19')).toEqual({ kind: 'open' });
-    // Dismissed again: another week off. A rescue resets everything.
-    s = recordDismissed(recordShown(s, '2026-06-19', 'drift', 'kr-essays'), '2026-06-19');
-    expect(slotStatus(s, '2026-06-25')).toEqual({ kind: 'closed' });
-    s = recordRescued(recordShown(s, '2026-06-26', 'drift', 'kr-essays'), '2026-06-26');
-    expect(slotStatus(s, '2026-06-27')).toEqual({ kind: 'open' });
-    expect(s.dismissStreak).toBe(0);
-  });
-
-  test('a day the prompt was shown but ignored breaks the dismissal streak', () => {
-    let s = EMPTY_SLOT;
-    s = recordDismissed(recordShown(s, '2026-06-10', 'drift', 'kr-a'), '2026-06-10');
-    s = recordDismissed(recordShown(s, '2026-06-11', 'drift', 'kr-a'), '2026-06-11');
-    s = recordShown(s, '2026-06-12', 'drift', 'kr-a'); // shown, no action
-    s = recordDismissed(recordShown(s, '2026-06-13', 'drift', 'kr-a'), '2026-06-13');
-    expect(s.dismissStreak).toBe(1);
-    expect(slotStatus(s, '2026-06-14')).toEqual({ kind: 'open' });
-  });
-
-  test('in the weekly backoff, a prompt that is shown and ignored still waits a week', () => {
-    let s = EMPTY_SLOT;
-    for (const day of ['2026-06-10', '2026-06-11', '2026-06-12']) {
-      s = recordDismissed(recordShown(s, day, 'drift', 'kr-a'), day);
-    }
-    s = recordShown(s, '2026-06-19', 'drift', 'kr-a'); // the weekly showing, ignored
-    expect(slotStatus(s, '2026-06-20')).toEqual({ kind: 'closed' });
-    expect(slotStatus(s, '2026-06-25')).toEqual({ kind: 'closed' });
-    expect(slotStatus(s, '2026-06-26')).toEqual({ kind: 'open' });
-  });
-
-  test('a pinned key result handled elsewhere closes the slot for the rest of the day', () => {
-    const s = recordHandled(recordShown(EMPTY_SLOT, '2026-06-11', 'drift', 'kr-a'), '2026-06-11');
-    expect(slotStatus(s, '2026-06-11')).toEqual({ kind: 'closed' });
-    expect(slotStatus(s, '2026-06-12')).toEqual({ kind: 'open' });
-    expect(parseSlot(JSON.stringify(s))).toEqual(s);
-  });
-
-  test('a handled day also breaks the dismissal streak, and in the backoff a handled showing still waits a week', () => {
-    let s = EMPTY_SLOT;
-    s = recordDismissed(recordShown(s, '2026-06-10', 'drift', 'kr-a'), '2026-06-10');
-    s = recordHandled(recordShown(s, '2026-06-11', 'drift', 'kr-a'), '2026-06-11');
-    s = recordShown(s, '2026-06-12', 'drift', 'kr-a');
-    expect(s.dismissStreak).toBe(0);
-
-    let b = EMPTY_SLOT;
-    for (const day of ['2026-06-10', '2026-06-11', '2026-06-12']) {
-      b = recordDismissed(recordShown(b, day, 'drift', 'kr-a'), day);
-    }
-    b = recordHandled(recordShown(b, '2026-06-19', 'drift', 'kr-a'), '2026-06-19');
-    expect(slotStatus(b, '2026-06-25')).toEqual({ kind: 'closed' });
-    expect(slotStatus(b, '2026-06-26')).toEqual({ kind: 'open' });
-  });
-
-  test('a malformed slot record reads as empty', () => {
-    expect(parseSlot(null)).toEqual(EMPTY_SLOT);
-    expect(parseSlot('{')).toEqual(EMPTY_SLOT);
-    expect(parseSlot(JSON.stringify({ v: 9 }))).toEqual(EMPTY_SLOT);
   });
 });

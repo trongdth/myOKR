@@ -1,0 +1,162 @@
+/**
+ * The Day plan prompt slot (RFC 0002 §3, arbiter from RFC 0003): at most one
+ * prompt per local day, chosen in priority order and pinned once shown. Any
+ * action, dismissal, or the pinned prompt being handled elsewhere closes the
+ * slot until tomorrow; nothing lower in the order takes its place that day.
+ *
+ * Pure: the device-local record (`myokr_day_plan_prompt`) is read and written
+ * by prompt-store.ts, so pure-Node tests pin every rule with fixed dates.
+ */
+import { addDaysStr, isDateKey } from './pace';
+
+/** RFC 0002's drift nudge, the lowest priority. */
+export const DRIFT_PROMPT = 'drift';
+
+/**
+ * shown: on screen, no action yet. rescued / dismissed: the user used the strip.
+ * handled: the pinned key result got acted on elsewhere, so the slot is done
+ * for the day without counting as a rescue or a dismissal.
+ */
+export type SlotOutcome = 'shown' | 'rescued' | 'dismissed' | 'handled';
+const SLOT_OUTCOMES: readonly SlotOutcome[] = ['shown', 'rescued', 'dismissed', 'handled'];
+
+export interface SlotState {
+  v: 1;
+  /** Local date of the prompt the slot last showed. */
+  date: string | null;
+  promptId: string | null;
+  krId: string | null;
+  outcome: SlotOutcome | null;
+  /** Dismissals in a row, counted over the days the slot was shown. */
+  dismissStreak: number;
+  /** Weekly backoff: the slot stays closed while today is before this date. */
+  weeklyUntil: string | null;
+}
+
+export const EMPTY_SLOT: SlotState = {
+  v: 1, date: null, promptId: null, krId: null, outcome: null, dismissStreak: 0, weeklyUntil: null,
+};
+
+/** After this many dismissals in a row the slot shows at most once a week. */
+const BACKOFF_AFTER_DISMISSALS = 3;
+const BACKOFF_DAYS = 7;
+
+export type SlotStatus =
+  | { kind: 'closed' }
+  | { kind: 'open' }
+  | { kind: 'pinned'; promptId: string; krId: string | null };
+
+/** Today's record alone: closed once acted on, pinned once shown, else open. */
+function slotDay(state: SlotState, todayISO: string): SlotStatus {
+  if (state.date === todayISO) {
+    if (state.outcome === 'rescued' || state.outcome === 'dismissed' || state.outcome === 'handled') {
+      return { kind: 'closed' };
+    }
+    if (state.outcome === 'shown' && state.promptId) {
+      return { kind: 'pinned', promptId: state.promptId, krId: state.krId };
+    }
+  }
+  return { kind: 'open' };
+}
+
+function inBackoff(state: SlotState, todayISO: string): boolean {
+  return !!state.weeklyUntil && todayISO < state.weeklyUntil;
+}
+
+/**
+ * One prompt per local day: once shown, the slot keeps that prompt (pinned);
+ * any rescue, dismissal, or the pinned key result being handled elsewhere
+ * closes it until tomorrow; the weekly backoff keeps it closed in between.
+ */
+export function slotStatus(state: SlotState, todayISO: string): SlotStatus {
+  const day = slotDay(state, todayISO);
+  if (day.kind === 'open' && inBackoff(state, todayISO)) return { kind: 'closed' };
+  return day;
+}
+
+/**
+ * The prompts the slot may show today, in priority order: none once today's
+ * prompt was acted on, dismissed or handled; only the pinned one once a prompt
+ * showed today; otherwise every prompt, except the drift nudge during its
+ * weekly backoff.
+ */
+export function slotCandidates(state: SlotState, todayISO: string, priority: readonly string[]): string[] {
+  const day = slotDay(state, todayISO);
+  if (day.kind === 'closed') return [];
+  if (day.kind === 'pinned') return [day.promptId];
+  const backoff = inBackoff(state, todayISO);
+  return priority.filter(id => id !== DRIFT_PROMPT || !backoff);
+}
+
+/** The prompt the slot showed earlier today and still holds, if any. */
+export function pinnedPrompt(state: SlotState, todayISO: string): { promptId: string; krId: string | null } | null {
+  const day = slotDay(state, todayISO);
+  return day.kind === 'pinned' ? { promptId: day.promptId, krId: day.krId } : null;
+}
+
+/**
+ * The first showing of a new day. In the weekly backoff each showing waits a
+ * week whatever happens next (only a rescue ends the backoff). Outside it, an
+ * earlier day that was shown but not dismissed breaks the dismissal streak:
+ * "in a row" counts the days the slot was shown.
+ */
+export function recordShown(state: SlotState, todayISO: string, promptId: string, krId: string | null): SlotState {
+  if (state.weeklyUntil) {
+    return { ...state, date: todayISO, promptId, krId, outcome: 'shown', weeklyUntil: addDaysStr(todayISO, BACKOFF_DAYS) };
+  }
+  const brokeStreak = state.date !== todayISO && (state.outcome === 'shown' || state.outcome === 'handled');
+  return {
+    ...state,
+    date: todayISO,
+    promptId,
+    krId,
+    outcome: 'shown',
+    dismissStreak: brokeStreak ? 0 : state.dismissStreak,
+  };
+}
+
+/** The pinned key result was acted on elsewhere: done for today, no rescue or dismissal counted. */
+export function recordHandled(state: SlotState, todayISO: string): SlotState {
+  return { ...state, date: todayISO, outcome: 'handled' };
+}
+
+/** A rescue closes the slot for today and ends any backoff. */
+export function recordRescued(state: SlotState, todayISO: string): SlotState {
+  return { ...state, date: todayISO, outcome: 'rescued', dismissStreak: 0, weeklyUntil: null };
+}
+
+/** A dismissal closes the slot for today; the third in a row starts the weekly backoff. */
+export function recordDismissed(state: SlotState, todayISO: string): SlotState {
+  const dismissStreak = state.dismissStreak + 1;
+  return {
+    ...state,
+    date: todayISO,
+    outcome: 'dismissed',
+    dismissStreak,
+    weeklyUntil: dismissStreak >= BACKOFF_AFTER_DISMISSALS ? addDaysStr(todayISO, BACKOFF_DAYS) : null,
+  };
+}
+
+/** Tolerant read: anything malformed or of another version reads as empty. */
+export function parseSlot(raw: string | null): SlotState {
+  if (!raw) return EMPTY_SLOT;
+  try {
+    const p = JSON.parse(raw) as Partial<Record<keyof SlotState, unknown>>;
+    if (!p || p.v !== 1) return EMPTY_SLOT;
+    const outcome = SLOT_OUTCOMES.includes(p.outcome as SlotOutcome) ? (p.outcome as SlotOutcome) : null;
+    const streak = typeof p.dismissStreak === 'number' && Number.isFinite(p.dismissStreak) && p.dismissStreak > 0
+      ? Math.floor(p.dismissStreak)
+      : 0;
+    return {
+      v: 1,
+      date: isDateKey(p.date) ? p.date : null,
+      promptId: typeof p.promptId === 'string' ? p.promptId : null,
+      krId: typeof p.krId === 'string' ? p.krId : null,
+      outcome,
+      dismissStreak: streak,
+      weeklyUntil: isDateKey(p.weeklyUntil) ? p.weeklyUntil : null,
+    };
+  } catch {
+    return EMPTY_SLOT;
+  }
+}

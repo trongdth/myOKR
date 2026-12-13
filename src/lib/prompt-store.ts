@@ -1,15 +1,11 @@
 /**
- * Device-local stores for the Day plan prompt slot (RFC 0002). Thin adapters
- * over the pure parse/apply functions in drift-nudge.ts. Persistence rule 8:
- * every localStorage access is wrapped, and an in-memory copy keeps the slot
+ * Device-local stores for the Day plan prompt slot (RFC 0002, RFC 0003). Thin
+ * adapters over the pure parse functions. Persistence rule 8: every
+ * localStorage access is wrapped, and an in-memory copy keeps the slot
  * dismissible for this session even when a write fails (quota, privacy mode).
  */
-import {
-  parseSlot,
-  parseSnoozes,
-  type SlotState,
-  type SnoozeState,
-} from './drift-nudge';
+import { parseSnoozes, type SnoozeState } from './drift-nudge';
+import { parseSlot, type SlotState } from './prompt-slot';
 
 const SNOOZE_KEY = 'myokr_drift_nudge_dismissed';
 const SLOT_KEY = 'myokr_day_plan_prompt';

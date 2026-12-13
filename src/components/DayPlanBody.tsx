@@ -38,18 +38,22 @@ import {
 import {
   applySnooze,
   formatDayLabel,
+  selectDriftNudge,
+  snoozeKey,
+  type DriftNudge,
+  type SnoozeState,
+} from '../lib/drift-nudge';
+import {
+  DRIFT_PROMPT,
+  pinnedPrompt,
   recordDismissed,
   recordHandled,
   recordRescued,
   recordShown,
-  selectDriftNudge,
-  slotStatus,
-  snoozeKey,
-  type DriftNudge,
+  slotCandidates,
   type SlotState,
-  type SnoozeState,
-} from '../lib/drift-nudge';
-import { loadSlot, loadSnoozes, saveSlot, saveSnoozes } from '../lib/drift-nudge-store';
+} from '../lib/prompt-slot';
+import { loadSlot, loadSnoozes, saveSlot, saveSnoozes } from '../lib/prompt-store';
 import {
   clampPct,
   computeCyclePaceSnapshot,
@@ -74,8 +78,8 @@ import LoadingState from './shared/LoadingState';
 import { EmptyState } from './shared/EmptyState';
 import '../styles/today.css';
 
-/** The slot id of this RFC's prompt (RFC 0003/0004 add their own). */
-const DRIFT_PROMPT = 'drift';
+/** The prompts this view can show in the slot, highest priority first. */
+const SLOT_PRIORITY = [DRIFT_PROMPT];
 /** How long the confirmation stays where the strip was. */
 const SLOT_CONFIRM_MS = 5000;
 
@@ -566,9 +570,8 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
 
   const driftNudge = useMemo<DriftNudge | null>(() => {
     if (!driftReady || !settings || !activeCycle) return null;
-    const slot = slotStatus(slotState, todayStr);
-    if (slot.kind === 'closed') return null;
-    if (slot.kind === 'pinned' && slot.promptId !== DRIFT_PROMPT) return null;
+    if (!slotCandidates(slotState, todayStr, SLOT_PRIORITY).includes(DRIFT_PROMPT)) return null;
+    const pinned = pinnedPrompt(slotState, todayStr);
     const ranked = rankTasks(tasks, keyResults, settings, skippedIds, { krPaceMap: paceSnapshot.krPaceMap });
     return selectDriftNudge({
       todayISO: todayStr,
@@ -588,7 +591,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
       activeTaskId: sessionFocusTaskId,
       budgetUsedUp: getCompletedPomodorosToday(history) >= getDailyPomodoroBudget(settings),
       snoozes,
-      pinnedKrId: slot.kind === 'pinned' ? slot.krId : null,
+      pinnedKrId: pinned?.promptId === DRIFT_PROMPT ? pinned.krId : null,
     });
   }, [
     driftReady, settings, activeCycle, slotState, todayStr, todayKey, tasks, keyResults, skippedIds,
@@ -598,7 +601,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   // The first time a nudge shows today, pin its key result: the slot keeps it
   // all day, and when it stops qualifying nothing else takes its place.
   useEffect(() => {
-    if (!driftNudge || slotStatus(slotState, driftNudge.dateISO).kind !== 'open') return;
+    if (!driftNudge || pinnedPrompt(slotState, driftNudge.dateISO)) return;
     const next = recordShown(slotState, driftNudge.dateISO, DRIFT_PROMPT, driftNudge.krId);
     setSlotState(next);
     saveSlot(next);
@@ -609,8 +612,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   // another Session task picked). Nothing else takes its place.
   useEffect(() => {
     if (!driftReady || driftNudge || lockedNudge) return;
-    const slot = slotStatus(slotState, todayStr);
-    if (slot.kind !== 'pinned' || slot.promptId !== DRIFT_PROMPT) return;
+    if (pinnedPrompt(slotState, todayStr)?.promptId !== DRIFT_PROMPT) return;
     const next = recordHandled(slotState, todayStr);
     setSlotState(next);
     saveSlot(next);
