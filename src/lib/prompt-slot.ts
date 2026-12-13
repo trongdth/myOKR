@@ -11,6 +11,8 @@ import { addDaysStr, isDateKey } from './pace';
 
 /** RFC 0002's drift nudge, the lowest priority. */
 export const DRIFT_PROMPT = 'drift';
+/** RFC 0003's weekly review prompt, ahead of the drift nudge. */
+export const REVIEW_PROMPT = 'weekly-review';
 
 /**
  * shown: on screen, no action yet. rescued / dismissed: the user used the strip.

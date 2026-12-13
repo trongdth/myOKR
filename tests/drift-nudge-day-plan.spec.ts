@@ -48,11 +48,18 @@ async function seed(page: Page, s: Seed) {
       ...(s.withMay ? [{ ...essays, id: 'kr-essays-may', objectiveId: 'o-write-may', createdAt: may, updatedAt: may }] : []),
       ...(s.krs ?? [essays]),
     ] as never);
-    await okr.saveReviews([]);
+    // Last week (Jun 8–14 for every date here) is reviewed, so RFC 0003's weekly
+    // review prompt, which outranks the drift nudge, leaves the slot to it. No
+    // entries: an On track score would hide the key result from the nudge.
+    await okr.saveReviews([{
+      id: 'r-jun-8', weekStartDate: '2026-06-08', weekEndDate: '2026-06-14', cycleId: 'c-jun',
+      completedAt: '2026-06-15T09:00:00.000Z', entries: [], prompts: [],
+      pomodoroStats: { totalPomodoros: 0, totalFocusMinutes: 0, tasksCompleted: 0, pomodorosByKeyResult: {} },
+    }] as never);
     await habit.saveHabits((s.habits ?? []) as never);
     await pomo.saveTasks((s.tasks ?? []) as never);
     await pomo.saveHistory([]);
-    for (const key of ['myokr_today_plan', 'myokr_drift_nudge_dismissed', 'myokr_day_plan_prompt']) {
+    for (const key of ['myokr_today_plan', 'myokr_drift_nudge_dismissed', 'myokr_day_plan_prompt', 'myokr_review_nudge_state']) {
       window.localStorage.removeItem(key);
     }
   }, { s, at: AT, essays: ESSAYS });
