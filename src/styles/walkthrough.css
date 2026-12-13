@@ -445,32 +445,12 @@ dialog.walkthrough-overlay::backdrop {
 .walkthrough-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 16px;
   padding: 16px 24px;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-secondary);
   flex-shrink: 0;
-}
-
-.walkthrough-footer:not(:has(.walkthrough-dont-show)) {
-  justify-content: flex-end;
-}
-
-.walkthrough-dont-show {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--text-sm);
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.walkthrough-dont-show input[type="checkbox"] {
-  width: 15px;
-  height: 15px;
-  accent-color: var(--color-focus);
-  cursor: pointer;
 }
 
 /* ===== GET STARTED / DONE BUTTON ===== */

@@ -788,8 +788,12 @@ export async function saveWalkthroughState(state: WalkthroughState): Promise<voi
   });
 }
 
+/**
+ * The tour shows by itself on a first launch only. 'seen' and 'dismissed' both
+ * mean it was shown once; they used to differ (a seen tour came back at random,
+ * a surprise popup), and the state keeps both values so old docs and mobile
+ * stay valid. Help & tour opens it on demand.
+ */
 export function shouldShowWalkthrough(state: WalkthroughState): boolean {
-  if (state === 'not_seen') return true;
-  if (state === 'dismissed') return false;
-  return Math.random() < 0.15;
+  return state === 'not_seen';
 }

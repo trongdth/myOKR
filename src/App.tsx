@@ -248,10 +248,11 @@ export default function App() {
     };
   }, [isSyncConnected]);
 
-  const handleWalkthroughComplete = (dismissed: boolean) => {
+  const handleWalkthroughComplete = () => {
+    // Rule 3: close first, persist after. A seen tour never comes back by itself.
     setShowWalkthrough(false);
-    const newState: WalkthroughState = dismissed ? 'dismissed' : 'seen';
-    saveWalkthroughState(newState).catch(console.error);
+    const seen: WalkthroughState = 'seen';
+    saveWalkthroughState(seen).catch(console.error);
   };
 
   const handleLaunchTour = () => {
