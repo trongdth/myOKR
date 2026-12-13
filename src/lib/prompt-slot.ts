@@ -14,8 +14,11 @@ export const DRIFT_PROMPT = 'drift';
 /** RFC 0003's weekly review prompt, ahead of the drift nudge. */
 export const REVIEW_PROMPT = 'weekly-review';
 
-/** The prompts this build can show in the slot (RFC 0004 adds its cold-start prompt). */
-export type SlotPromptId = typeof DRIFT_PROMPT | typeof REVIEW_PROMPT;
+/** RFC 0004's cold-start prompt, the highest priority: the first week of a cycle with nothing moved. */
+export const COLD_START_PROMPT = 'cold-start';
+
+/** The prompts this build can show in the slot. */
+export type SlotPromptId = typeof DRIFT_PROMPT | typeof REVIEW_PROMPT | typeof COLD_START_PROMPT;
 
 /**
  * shown: on screen, no action yet. rescued / dismissed: the user used the strip.

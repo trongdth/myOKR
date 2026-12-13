@@ -117,7 +117,7 @@ export function snoozeKey(cycleId: string, keyResultId: string): string {
   return `${cycleId}:${keyResultId}`;
 }
 
-function isSnoozed(snoozes: SnoozeState, cycleId: string, keyResultId: string, todayISO: string): boolean {
+export function isSnoozed(snoozes: SnoozeState, cycleId: string, keyResultId: string, todayISO: string): boolean {
   const entry = snoozes.entries[snoozeKey(cycleId, keyResultId)];
   return !!entry && todayISO < entry.snoozeUntil;
 }
