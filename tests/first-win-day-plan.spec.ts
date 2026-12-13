@@ -261,6 +261,28 @@ test.describe('First-Win setup for a brand-new user', () => {
     await expect(page.locator('.today-now-title')).toHaveText('Write the plan');
   });
 
+  test('while a session is running, step 2 offers only Save for later', async ({ page }) => {
+    await open(page, { cycles: [JUNE], tasks: [openTask('t-now', { title: 'Write the plan' })] });
+    await page.locator('.today-btn-start').click(); // Session opens on the NOW task
+    await page.locator('.timer-section button:has-text("Start")').click();
+    await expect(page.locator('.timer-section button:has-text("Pause")')).toBeVisible();
+    await page.locator('[title="Day plan"]').first().click();
+
+    await page.locator('.area-cycle').getByRole('button', { name: 'Set a goal' }).click();
+    await fillGoal(page);
+    await next(page).click();
+    await expect(page.getByPlaceholder('First step for Finish 20 focus pomodoros')).toBeVisible();
+
+    // Start focus would credit the pomodoro in progress to the new task.
+    await expect(setup(page).getByRole('button', { name: 'Start focus' })).toHaveCount(0);
+    await page.getByPlaceholder('First step for Finish 20 focus pomodoros').fill('Outline it');
+    await setup(page).getByRole('button', { name: 'Save for later' }).click();
+    await expect(setup(page)).toHaveCount(0);
+    // It joins the end of Up next: the running session keeps NOW.
+    await expect(page.locator('.today-now-title')).toHaveText('Write the plan');
+    await expect(page.locator('.today-upnext-title').last()).toHaveText('Outline it');
+  });
+
   test('at 860px Set a goal brings the setup into view and focuses it', async ({ page }) => {
     await page.setViewportSize({ width: 860, height: 640 });
     await open(page, { cycles: [JUNE], tasks: [openTask('t-now', { title: 'Write the plan' })] });

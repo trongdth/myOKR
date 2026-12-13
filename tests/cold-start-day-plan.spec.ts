@@ -171,6 +171,24 @@ test.describe('RFC 0004 cold-start prompt on Day plan', () => {
     expect(await page.evaluate(() => localStorage.getItem('myokr_drift_nudge_dismissed'))).toBeNull();
   });
 
+  test('while a session is running, a rescue task goes right after NOW instead of taking it', async ({ page }) => {
+    await open(page, { tasks: [PLAN_WEEK] });
+    await page.locator('.today-btn-start').click(); // Session opens on the NOW task
+    await page.locator('.timer-section button:has-text("Start")').click();
+    await expect(page.locator('.timer-section button:has-text("Pause")')).toBeVisible();
+    await page.locator('[title="Day plan"]').first().click();
+    await expect(strip(page)).toBeVisible(); // the running task is not linked to the key result
+
+    await strip(page).getByRole('button', { name: 'Add starter task' }).click();
+    const input = strip(page).getByPlaceholder('First step for Finish 20 focus pomodoros');
+    await input.fill('Outline essay 1');
+    await input.press('Enter');
+
+    await expect(page.locator('.prompt-slot-confirm')).toContainText('Added "Outline essay 1" to Up next.');
+    await expect(page.locator('.today-now-title')).toHaveText('Plan the week');
+    await expect(page.locator('.today-upnext-title').first()).toHaveText('Outline essay 1');
+  });
+
   test('Add to today puts the linked task at NOW', async ({ page }) => {
     // Five 3-pomodoro Do tasks fill the 13-pomodoro budget; the linked Decide task is left out of the plan.
     const busy = [1, 2, 3, 4, 5].map(i => openTask(`t-busy-${i}`, `Busy ${i}`, { estimatedPomodoros: 3 }));
