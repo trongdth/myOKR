@@ -27,17 +27,17 @@ const FOLD_MESSAGE = 'Merge local data into a remote doc with no shared history'
 /**
  * True when the two docs have at least one change in common (a common
  * ancestor, or one is ahead of the other). Containment of a whole doc is two
- * head lookups. Otherwise the scan lists the metadata of every change of
- * `local` (no ops are decoded) until one is found in `remote`: a hit at the
- * first change for concurrent edits, every change for unrelated docs. That is
- * linear in the history, and small next to loading the remote, which the sync
- * has already done.
+ * head lookups. Otherwise the scan lists the metadata of every change of `a`
+ * (no ops are decoded) until one is found in `b`. It must not stop at the
+ * first change: a doc that once absorbed an unrelated one has two roots. The
+ * scan is linear in the history of `a`, so pass the smaller doc as `a`; the
+ * answer is the same either way.
  */
-export function sharesHistory(Automerge: AutomergeLib, local: Doc, remote: Doc): boolean {
-  if (Automerge.hasHeads(local, Automerge.getHeads(remote))) return true;
-  if (Automerge.hasHeads(remote, Automerge.getHeads(local))) return true;
-  for (const meta of Automerge.getChangesMetaSince(local, [])) {
-    if (Automerge.hasHeads(remote, [meta.hash])) return true;
+export function sharesHistory(Automerge: AutomergeLib, a: Doc, b: Doc): boolean {
+  if (Automerge.hasHeads(a, Automerge.getHeads(b))) return true;
+  if (Automerge.hasHeads(b, Automerge.getHeads(a))) return true;
+  for (const meta of Automerge.getChangesMetaSince(a, [])) {
+    if (Automerge.hasHeads(b, [meta.hash])) return true;
   }
   return false;
 }
@@ -58,9 +58,14 @@ interface Target {
   view: Loose;
 }
 
+/**
+ * A plain copy of a doc. A value JSON cannot copy (a 64-bit integer reads back
+ * as a BigInt) makes this throw: the sync then stops with a clear message and
+ * nothing changes, rather than guess at the value.
+ */
 const plainCopy = (doc: Doc): Loose => JSON.parse(JSON.stringify(doc));
 
-/** The remote doc, plus every item of the local doc it does not have. The local doc is left as it was. */
+/** The remote doc, plus every item of the local doc it does not have. */
 export function foldLocalIntoRemote(Automerge: AutomergeLib, local: Doc, remote: Doc): Doc {
   // Plain copies: values of another doc cannot be assigned into this one, and
   // the JSON round trip also drops `undefined`, which Automerge refuses (rule 7).
@@ -76,7 +81,7 @@ export function foldLocalIntoRemote(Automerge: AutomergeLib, local: Doc, remote:
     pushMissing(t, 'habits', mine.habits);
     foldHistory(t, mine.history);
     // The live timer is this device's (it lives in localStorage); the doc field is a leftover.
-    if (mine.timerState !== undefined && JSON.stringify(mine.timerState) !== JSON.stringify(view.timerState ?? null)) {
+    if (mine.timerState !== undefined && contentKey(mine.timerState) !== contentKey(view.timerState ?? null)) {
       t.draft.timerState = mine.timerState;
       view.timerState = mine.timerState;
     }
@@ -88,12 +93,30 @@ export function foldLocalIntoRemote(Automerge: AutomergeLib, local: Doc, remote:
   });
 }
 
-/** An id is a non-empty string: the loaders give a blank id a random one, so such an item has none. */
+/**
+ * An id is a non-blank string. The loaders treat a blank one as missing
+ * (cycles and objectives get a random one), so such an item is told apart by
+ * its content, like one with no id.
+ */
 const hasId = (x: unknown): x is Loose & { id: string } =>
   !!x && typeof (x as Loose).id === 'string' && (x as Loose).id.trim() !== '';
 
-/** An item with no id is told apart by its content. */
-const contentKey = (x: unknown): string => JSON.stringify(x);
+const byKey = ([a]: [string, unknown], [b]: [string, unknown]): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * An item with no id is told apart by its content: its JSON with the keys of
+ * every object sorted. A doc edited in memory lists keys as they were added
+ * and a loaded one lists them sorted, so the plain JSON of the same item can
+ * differ between this device and the remote.
+ */
+const contentKey = (x: unknown): string =>
+  JSON.stringify(x, (_key, value) =>
+    value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(byKey)) : value);
+
+const own = (o: Loose, key: string): boolean => Object.prototype.hasOwnProperty.call(o, key);
+
+/** Keys `sanitizeForAutomerge` drops too. */
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /** Adding many values one by one is slow; one call per chunk is about twice as fast. */
 const CHUNK = 500;
@@ -140,13 +163,18 @@ function pushMissing(t: Target, key: string, items: unknown, adjust?: (item: Loo
   pushAll(list.view, fresh);
 }
 
-/** A root key without a rule of its own: lists are united, anything else keeps the remote's value, a key the remote lacks is copied. */
+/**
+ * A root key without a rule of its own: lists are united, anything else keeps
+ * the remote's value, and a key the remote lacks (or holds as null) is copied.
+ * Presence is the remote's own key: `toString` is not one.
+ */
 function foldOther(t: Target, key: string, value: unknown): void {
-  if (value === undefined) return;
-  if (t.view[key] === undefined) {
+  if (value === undefined || UNSAFE_KEYS.has(key)) return;
+  const there = own(t.view, key) ? t.view[key] : undefined;
+  if (there === undefined || (there === null && value !== null)) {
     t.draft[key] = value;
     t.view[key] = value;
-  } else if (Array.isArray(value) && Array.isArray(t.view[key])) {
+  } else if (Array.isArray(value) && Array.isArray(there)) {
     pushMissing(t, key, value);
   }
 }
@@ -230,12 +258,18 @@ const weekOf = (r: unknown): string | null => {
 };
 const isDraft = (r: Loose): boolean => !r.completedAt;
 
+/** `haveIds` after a review is swapped for another: the old id is free again, the new one taken. */
+function swapId(haveIds: Set<string>, was: Loose, now: Loose): void {
+  if (hasId(was)) haveIds.delete(was.id);
+  if (hasId(now)) haveIds.add(now.id);
+}
+
 /**
- * The app keeps one review per week, and finishing one replaces a draft
- * (`saveCompletedReview`), so a week is a review's identity, not its id. A
- * week the remote already has keeps its review, except that this device's
- * finished review replaces the remote's draft. Reviews of other weeks are
- * added like any item.
+ * The app keeps one review per week, and finishing one replaces a draft in
+ * place and keeps its id (`draft-<week>`), so a week is a review's identity,
+ * and the week rule comes before the id. A week the remote already has keeps
+ * its review, except that this device's finished review replaces the remote's
+ * draft. Reviews of other weeks are added like any item.
  */
 function foldReviews(t: Target, items: unknown, cycleIds: Map<string, string>): void {
   if (!Array.isArray(items) || items.length === 0) return;
@@ -255,12 +289,12 @@ function foldReviews(t: Target, items: unknown, cycleIds: Map<string, string>): 
   const freshAtWeek = new Map<string, number>();
   for (const item of items) {
     if (item && typeof item === 'object') remapCycleId(item, cycleIds);
-    if (hasId(item) && haveIds.has(item.id)) continue;
     const week = weekOf(item);
     if (week) {
       const at = atWeek.get(week);
       if (at !== undefined) {
         if (isDraft(list.view[at]) && !isDraft(item)) {
+          swapId(haveIds, list.view[at], item);
           list.draft[at] = item;
           list.view[at] = item;
         }
@@ -268,18 +302,22 @@ function foldReviews(t: Target, items: unknown, cycleIds: Map<string, string>): 
       }
       const earlier = freshAtWeek.get(week);
       if (earlier !== undefined) {
-        if (isDraft(fresh[earlier]) && !isDraft(item)) fresh[earlier] = item;
+        if (isDraft(fresh[earlier]) && !isDraft(item)) {
+          swapId(haveIds, fresh[earlier], item);
+          fresh[earlier] = item;
+        }
         continue;
       }
-      freshAtWeek.set(week, fresh.length);
     }
     if (hasId(item)) {
+      if (haveIds.has(item.id)) continue;
       haveIds.add(item.id);
     } else {
       const content = contentKey(item);
       if (haveContent.has(content)) continue;
       haveContent.add(content);
     }
+    if (week) freshAtWeek.set(week, fresh.length);
     fresh.push(item);
   }
   pushAll(list.draft, fresh);

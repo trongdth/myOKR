@@ -29,7 +29,7 @@ function cloudDoc(build: (d: Loose) => void): number[] {
     d.history = [];
     d.habits = [];
     d.settings = { focusDuration: 33 };
-    d.walkthroughState = 'dismissed';
+    d.walkthroughState = 'seen'; // the mock seed is 'dismissed'
     d.timerState = null;
   });
   doc = Automerge.change(doc, build);
@@ -66,10 +66,15 @@ async function snapshot(page: Page): Promise<Loose> {
 
 const ids = (list: Array<{ id: string }>) => list.map((x) => x.id).sort();
 
+/** A file of the mocked app data folder (the fs mock keeps files in localStorage as base64). */
+async function mockFile(page: Page, name: string): Promise<Uint8Array | null> {
+  const b64 = await page.evaluate((key) => localStorage.getItem(key), `mock_fs_${name}`);
+  return b64 === null ? null : new Uint8Array(Buffer.from(b64, 'base64'));
+}
+
 /** Document chunks in the persisted file: one snapshot, never a snapshot plus appended foreign chunks (rule 4). */
 async function persistedChunks(page: Page): Promise<number> {
-  const b64 = await page.evaluate(() => localStorage.getItem('mock_fs_myokr-data.automerge'));
-  const bytes = new Uint8Array(Buffer.from(b64 ?? '', 'base64'));
+  const bytes = (await mockFile(page, 'myokr-data.automerge')) ?? new Uint8Array();
   let count = 0;
   for (let i = 0; i <= bytes.length - 4; i++) {
     if (bytes[i] === 0x85 && bytes[i + 1] === 0x6f && bytes[i + 2] === 0x4a && bytes[i + 3] === 0x83) count++;
@@ -121,7 +126,7 @@ test.describe('first sync with a doc that shares no history (rule 6 regression)'
 
     const doc = await snapshot(page);
     expect(doc.settings.focusDuration).toBe(33);
-    expect(doc.walkthroughState).toBe('dismissed');
+    expect(doc.walkthroughState).toBe('seen');
   });
 
   test('a cycle for the same month is adopted, and local goals move under it', async ({ page }) => {
@@ -203,6 +208,19 @@ test.describe('first sync with a doc that shares no history (rule 6 regression)'
     // Syncing the same remote again changes nothing.
     await mergeRemote(page, remote);
     expect(ids((await snapshot(page)).habits)).toEqual(['h-cloud-1']);
+  });
+
+  test("this device's file is kept as it was before the fold", async ({ page }) => {
+    await waitForApp(page);
+    expect(await mockFile(page, 'myokr-data.automerge.pre-fold.bak')).toBeNull();
+    await mergeRemote(page, cloudDoc((d) => { d.tasks.push(cloudTask('t-cloud', 'Cloud task')); }));
+
+    const kept = await mockFile(page, 'myokr-data.automerge.pre-fold.bak');
+    expect(kept).not.toBeNull();
+    const before = Automerge.load<Loose>(kept!);
+    const taskIds = before.tasks.map((t: Loose) => t.id);
+    expect(taskIds).toContain('task-1');
+    expect(taskIds).not.toContain('t-cloud');
   });
 
   test('the merged doc is saved as one snapshot', async ({ page }) => {
