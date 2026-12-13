@@ -6,7 +6,7 @@ import { toLocalDateKey } from './pace';
 import { findReviewForWeek, isDraftReview } from './review-weeks';
 import { generateId } from './pomodoro-storage';
 import type { PomodoroTask, DailyRecord } from './pomodoro-storage';
-import type { Habit } from './habit-storage';
+import { newHabit, type Habit } from './habit-storage';
 import { pickMonthCycle } from './month-cycle';
 
 // ===== TYPES =====
@@ -155,6 +155,11 @@ export function formatKrSubtitle(
 
 export function getMonthName(month: number, year: number): string {
   return `${MONTH_NAMES[month]} ${year}`;
+}
+
+/** The month's name alone ("June"), for sentences like "June has no goals yet." */
+export function getMonthLabel(month: number): string {
+  return MONTH_NAMES[month];
 }
 
 /**
@@ -808,23 +813,17 @@ export async function createGoal(
     const objectives = storedObjectives(d);
     const keyResults = storedKeyResults(d);
 
-    // An earlier attempt already wrote this goal.
-    const written = objectives.find(o => o.id === objectiveId);
-    const writtenKr = keyResults.find(k => k.id === keyResultId);
-    const writtenCycle = written ? cycles.find(c => c.id === written.cycleId) : undefined;
-    if (written && writtenKr && writtenCycle) {
-      const habits = Array.isArray(d.habits) ? d.habits : [];
-      const habit = habitId ? habits.find(h => h && h.id === habitId) : undefined;
-      out.value = {
-        cycle: writtenCycle, cycleCreated: false, objective: written, keyResult: writtenKr,
-        habit: habit ? JSON.parse(JSON.stringify(habit)) : null, cycles, objectives, keyResults,
-      };
-      return;
-    }
+    // Each piece is added only when it is not stored yet, so a retry (or a merge that kept some
+    // of an earlier attempt) adds nothing twice.
+    const storedObjective = objectives.find(o => o.id === objectiveId);
+    const storedKr = keyResults.find(k => k.id === keyResultId);
 
     let cycle: OKRCycle | undefined;
     let cycleCreated = false;
-    if ('cycleId' in target) {
+    if (storedObjective) {
+      cycle = cycles.find(c => c.id === storedObjective.cycleId);
+      if (!cycle) return; // its cycle was deleted elsewhere
+    } else if ('cycleId' in target) {
       cycle = cycles.find(c => c.id === target.cycleId);
       if (!cycle) return; // deleted elsewhere
     } else {
@@ -836,37 +835,50 @@ export async function createGoal(
       }
     }
 
-    const order = Math.max(-1, ...objectives.filter(o => o.cycleId === cycle!.id).map(o => o.order)) + 1;
-    const objective: Objective = {
-      id: objectiveId,
-      cycleId: cycle.id,
-      title: goal.objective.title,
-      ...(goal.objective.reward ? { reward: goal.objective.reward } : {}),
-      order,
-      createdAt: now,
-    };
-    const keyResult: KeyResult = {
-      id: keyResultId,
-      objectiveId,
-      title: goal.keyResult.title,
-      targetValue: goal.keyResult.targetValue,
-      currentValue: goal.keyResult.currentValue ?? 0,
-      unit: COMPLETION_MODE_META[goal.keyResult.mode].unit,
-      confidence: 'not_set',
-      completionMode: goal.keyResult.mode,
-      order: 0,
-      createdAt: now,
-      updatedAt: now,
-      ...(habitId ? { habitId } : {}),
-    };
-    let habit: Habit | null = null;
-    if (goal.habit && habitId) {
-      habit = { id: habitId, name: goal.habit.name, status: 'want_to_form', ticks: [], createdAt: now, updatedAt: now };
-      const habits = listOf(d, 'habits') as Array<{ id?: string } | null>;
-      if (!habits.some(h => h && h.id === habitId)) habits.push(sanitizeForAutomerge(habit));
+    let objective = storedObjective;
+    if (!objective) {
+      const order = Math.max(-1, ...objectives.filter(o => o.cycleId === cycle!.id).map(o => o.order)) + 1;
+      objective = {
+        id: objectiveId,
+        cycleId: cycle.id,
+        title: goal.objective.title,
+        ...(goal.objective.reward ? { reward: goal.objective.reward } : {}),
+        order,
+        createdAt: now,
+      };
+      listOf(d, 'objectives').push(sanitizeForAutomerge(objective));
     }
-    listOf(d, 'objectives').push(sanitizeForAutomerge(objective));
-    listOf(d, 'keyResults').push(sanitizeForAutomerge(keyResult));
+
+    let keyResult = storedKr;
+    if (!keyResult) {
+      keyResult = {
+        id: keyResultId,
+        objectiveId,
+        title: goal.keyResult.title,
+        targetValue: goal.keyResult.targetValue,
+        currentValue: goal.keyResult.currentValue ?? 0,
+        unit: COMPLETION_MODE_META[goal.keyResult.mode].unit,
+        confidence: 'not_set',
+        completionMode: goal.keyResult.mode,
+        order: 0,
+        createdAt: now,
+        updatedAt: now,
+        ...(habitId ? { habitId } : {}),
+      };
+      listOf(d, 'keyResults').push(sanitizeForAutomerge(keyResult));
+    }
+
+    let habit: Habit | null = null;
+    if (habitId) {
+      const habits = listOf(d, 'habits') as Array<{ id?: string } | null>;
+      const storedHabit = habits.find(h => h && h.id === habitId);
+      if (storedHabit) {
+        habit = JSON.parse(JSON.stringify(storedHabit));
+      } else if (goal.habit) {
+        habit = newHabit({ id: habitId, name: goal.habit.name, now });
+        habits.push(sanitizeForAutomerge(habit));
+      }
+    }
 
     out.value = {
       cycle, cycleCreated, objective, keyResult, habit,
@@ -915,8 +927,11 @@ export async function ensureCycleForMonth(
 
 export type GoalsCopy =
   | { status: 'source-missing' }
-  /** The month already has goals, or there is nothing to copy; nothing was written. `cycle` is the month's cycle, if it has one. */
-  | { status: 'refused'; cycle: OKRCycle | null }
+  /**
+   * Nothing was written: the month already has goals ('has-goals'), or the source has none left to
+   * copy ('nothing-to-copy'). `cycle` is the month's cycle, if it has one.
+   */
+  | { status: 'refused'; reason: 'has-goals' | 'nothing-to-copy'; cycle: OKRCycle | null }
   | {
       status: 'copied';
       cycle: OKRCycle;
@@ -936,7 +951,8 @@ function writeClonedGoals(d: AppState, built: { cycle: OKRCycle; objectives: Obj
   const cycles = storedCycles(d);
   const existing = pickMonthCycle(cycles, built.cycle.month, built.cycle.year, storedObjectives(d));
   const hasGoals = existing ? storedObjectives(d).some(o => o.cycleId === existing.id) : false;
-  if (built.objectives.length === 0 || hasGoals) return { status: 'refused', cycle: existing };
+  if (hasGoals) return { status: 'refused', reason: 'has-goals', cycle: existing };
+  if (built.objectives.length === 0) return { status: 'refused', reason: 'nothing-to-copy', cycle: existing };
 
   const cycle = existing ?? built.cycle;
   if (!existing) listOf(d, 'cycles').push(sanitizeForAutomerge(built.cycle));
@@ -952,7 +968,7 @@ function writeClonedGoals(d: AppState, built: { cycle: OKRCycle; objectives: Obj
 
 /** Add a cycle cloned by `cloneCycleStructure` (its ids are already in the caller's state) to the doc. */
 export async function appendClonedCycle(built: { cycle: OKRCycle; objectives: Objective[]; keyResults: KeyResult[] }): Promise<GoalsCopy> {
-  const out: { value: GoalsCopy } = { value: { status: 'refused', cycle: null } };
+  const out: { value: GoalsCopy } = { value: { status: 'refused', reason: 'nothing-to-copy', cycle: null } };
   await updateAutomergeDoc('Clone cycle', (d) => {
     out.value = writeClonedGoals(d, built);
   });
@@ -984,6 +1000,16 @@ export async function copyGoalsToMonth(
     out.value = writeClonedGoals(d, { cycle, objectives, keyResults });
   });
   return out.value;
+}
+
+/**
+ * How many goals the month's cycle holds in the live doc right now (0 when it has no cycle).
+ * After a write fails this says whether the change still reached the doc, which is saved with the next write.
+ */
+export async function countMonthGoals(month: number, year: number): Promise<number> {
+  const [cycles, objectives] = await Promise.all([loadCycles(), loadObjectives()]);
+  const cycle = pickMonthCycle(cycles, month, year, objectives);
+  return cycle ? objectives.filter(o => o.cycleId === cycle.id).length : 0;
 }
 
 // ===== REVIEWS =====

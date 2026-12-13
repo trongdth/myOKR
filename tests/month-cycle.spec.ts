@@ -41,7 +41,7 @@ test.describe('pickMonthCycle', () => {
     expect(pickMonthCycle([cycle('a', 4, 2026, same), cycle('b', 4, 2026, same)], 4, 2026)?.id).toBe('a');
   });
 
-  test('a cycle with no createdAt loses to one that has it, and does not throw', () => {
+  test('a cycle with no createdAt counts as the oldest, and does not throw', () => {
     const noDate = { id: 'no-date', month: 4, year: 2026 };
     expect(pickMonthCycle([noDate, cycle('dated', 4, 2026)], 4, 2026)?.id).toBe('no-date');
   });

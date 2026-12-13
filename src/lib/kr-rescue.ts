@@ -12,6 +12,7 @@ import {
   type PaceObjective,
   type PaceTask,
 } from './pace';
+import type { PomodoroTask } from './pomodoro-storage'; // a type only: erased, so this module stays storage-free
 
 // ===== Input shapes (structural subsets of the storage types) =====
 
@@ -147,3 +148,23 @@ export function rescueFor(input: RescueInput, kr: RescueKeyResult, rolledGroups:
   return { kind: 'starter_task' };
 }
 
+/**
+ * The task every "first step" surface adds for a key result (the starter rescue,
+ * First-Win's step 2, the empty plan's form): one pomodoro, Do, today, linked.
+ * The caller chooses the id, so a retry finds its own task.
+ */
+export function newStarterTask(input: { id: string; title: string; keyResultId: string; now?: string }): PomodoroTask {
+  return {
+    id: input.id,
+    title: input.title,
+    estimatedPomodoros: 1,
+    completedPomodoros: 0,
+    isCompleted: false,
+    createdAt: input.now ?? new Date().toISOString(),
+    category: 'do',
+    bucket: 'today',
+    keyResultId: input.keyResultId,
+    todos: [],
+    comments: [],
+  };
+}

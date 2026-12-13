@@ -16,6 +16,8 @@ export interface FirstWinGoalInput {
   krTitle: string;
   mode: CompletionMode;
   targetValue: number;
+  /** Only a manual key result starts above 0; derived modes count from the data. */
+  currentValue: number;
   /** Habit key results: the habit created with the goal. */
   habitName?: string;
 }
@@ -37,8 +39,10 @@ interface FirstWinSetupProps {
   sessionActive: boolean;
   /** Writes the goal; null when it could not be saved. */
   onCreateGoal: (goal: FirstWinGoalInput) => Promise<FirstWinGoalDone | null>;
-  /** Writes the first task; false when it could not be saved. */
+  /** Stores and queues the first task (first in the plan when `start`); false when it could not be saved. */
   onCreateTask: (task: { taskId: string; title: string; krId: string; start: boolean }) => Promise<boolean>;
+  /** Start focus: called after the task is stored and the card has closed, unless the user left meanwhile. */
+  onStartTask: (taskId: string) => void;
   /** The flow ended. `goal` is set once step 1 was saved. */
   onClose: (how: FirstWinClose, goal: FirstWinGoalDone | null) => void;
   onAnnounce: (message: string) => void;
@@ -52,7 +56,7 @@ interface FirstWinSetupProps {
  * every step skips in one click. Only Start focus is a primary action here.
  */
 export default function FirstWinSetup({
-  dismissLabel, sessionActive, onCreateGoal, onCreateTask, onClose, onAnnounce, onTouched,
+  dismissLabel, sessionActive, onCreateGoal, onCreateTask, onStartTask, onClose, onAnnounce, onTouched,
 }: FirstWinSetupProps) {
   const headingId = useId();
   const rootRef = useRef<HTMLElement>(null);
@@ -61,6 +65,13 @@ export default function FirstWinSetup({
   const ids = useRef({ objective: generateId(), keyResult: generateId(), habit: generateId(), task: generateId() });
   // A ref guard as well as state: two clicks in one frame both see busy === false.
   const busyRef = useRef(false);
+  // Set when the user dismisses the card (or it unmounts) while a save is in flight: that save
+  // still lands, but it no longer moves the screen, opens Session or steals focus.
+  const dismissedRef = useRef(false);
+  useEffect(() => {
+    dismissedRef.current = false;
+    return () => { dismissedRef.current = true; };
+  }, []);
 
   const [step, setStep] = useState<1 | 2>(1);
   const [objectiveTitle, setObjectiveTitle] = useState('');
@@ -97,6 +108,12 @@ export default function FirstWinSetup({
     if (step === 2) taskRef.current?.focus();
   }, [step]);
 
+  // Rule 3: leaving never waits on a save, so Skip and Cancel stay available while one runs.
+  const dismiss = (done: FirstWinGoalDone | null) => {
+    dismissedRef.current = true;
+    onClose('skip', done);
+  };
+
   const submitGoal = async (e: FormEvent) => {
     e.preventDefault();
     if (!valid || busyRef.current) return;
@@ -112,7 +129,7 @@ export default function FirstWinSetup({
         objectiveTitle: objectiveTitle.trim(),
         krTitle: krTitle.trim(),
         mode: draft.mode,
-        targetValue: normalizeKrDraft(draft).targetValue,
+        ...normalizeKrDraft(draft),
         habitName: isHabit ? habitValue.trim() : undefined,
       });
     } catch (err) {
@@ -120,6 +137,7 @@ export default function FirstWinSetup({
     }
     busyRef.current = false;
     setBusy(false);
+    if (dismissedRef.current) return; // the user left while it saved: the goal lands, the screen stays put
     if (!done) {
       setError("Couldn't save the goal. Try again.");
       return;
@@ -147,11 +165,13 @@ export default function FirstWinSetup({
     }
     busyRef.current = false;
     setBusy(false);
+    if (dismissedRef.current) return;
     if (!ok) {
       setError("Couldn't save the task. Try again.");
       return;
     }
     onClose('task', goal);
+    if (start) onStartTask(ids.current.task);
   };
 
   return (
@@ -159,7 +179,7 @@ export default function FirstWinSetup({
       <h2 id={headingId} className="first-win-title">Start this month with one measurable goal</h2>
 
       {step === 1 ? (
-        <form className="first-win-form" onSubmit={submitGoal}>
+        <form className="first-win-form" onSubmit={submitGoal} aria-busy={busy}>
           <p className="first-win-step">{twoSteps ? 'Step 1 of 2: Objective & key result' : 'Objective & key result'}</p>
 
           <label className="first-win-field">
@@ -207,7 +227,7 @@ export default function FirstWinSetup({
             <button type="submit" className="btn first-win-primary" disabled={!valid || busy}>
               {twoSteps ? 'Next: add first action' : 'Create goal'}
             </button>
-            <button type="button" className="drift-nudge-btn" onClick={() => onClose('skip', null)} disabled={busy}>
+            <button type="button" className="drift-nudge-btn" onClick={() => dismiss(null)}>
               {dismissLabel}
             </button>
           </div>
@@ -215,6 +235,7 @@ export default function FirstWinSetup({
       ) : (
         <form
           className="first-win-form"
+          aria-busy={busy}
           onSubmit={e => {
             e.preventDefault();
             submitTask(!sessionActive);
@@ -249,7 +270,7 @@ export default function FirstWinSetup({
             >
               Save for later
             </button>
-            <button type="button" className="drift-nudge-btn" onClick={() => onClose('skip', goal)} disabled={busy}>
+            <button type="button" className="drift-nudge-btn" onClick={() => dismiss(goal)}>
               {dismissLabel}
             </button>
           </div>

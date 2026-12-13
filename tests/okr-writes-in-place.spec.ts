@@ -201,6 +201,45 @@ test.describe('the in-place writers', () => {
     expect((await docNow(page)).cycles.filter((c: Loose) => c.month === 7)).toHaveLength(1);
   });
 
+  test('createGoal finishes a goal whose objective is already stored, without a second objective', async ({ page }) => {
+    // A merge kept the objective of an earlier attempt but not its key result.
+    await page.evaluate(async () => {
+      await (window as any).__updateAutomergeDoc('test: half a goal', (d: any) => {
+        d.objectives.push({ id: 'o-half', cycleId: 'cycle-1', title: 'Half written', order: 9, createdAt: '2026-05-10T00:00:00.000Z' });
+      });
+    });
+    const out = await page.evaluate(async (g) => {
+      const okr = await import('/src/lib/okr-storage.ts');
+      const first = await okr.createGoal({ month: 4, year: 2026 }, g as never);
+      const again = await okr.createGoal({ month: 4, year: 2026 }, g as never);
+      return JSON.parse(JSON.stringify({ first, again }));
+    }, goal({ objectiveId: 'o-half', keyResultId: 'kr-half' }));
+
+    expect(out.first.objective).toMatchObject({ id: 'o-half', title: 'Half written', cycleId: 'cycle-1' }); // the stored one
+    expect(out.first.keyResult).toMatchObject({ id: 'kr-half', objectiveId: 'o-half' });
+    const doc = await docNow(page);
+    expect(doc.objectives.filter((o: Loose) => o.id === 'o-half')).toHaveLength(1);
+    expect(doc.keyResults.filter((k: Loose) => k.id === 'kr-half')).toHaveLength(1); // the retry added nothing
+    expect(out.again.keyResult.id).toBe('kr-half');
+  });
+
+  test('createGoal whose stored objective lost its cycle writes nothing', async ({ page }) => {
+    await page.evaluate(async () => {
+      await (window as any).__updateAutomergeDoc('test: an objective without its cycle', (d: any) => {
+        d.objectives.push({ id: 'o-orphan', cycleId: 'cycle-gone', title: 'Orphan', order: 0, createdAt: '2026-05-10T00:00:00.000Z' });
+      });
+    });
+    const before = await docNow(page);
+    const out = await page.evaluate(async (g) => {
+      const okr = await import('/src/lib/okr-storage.ts');
+      return okr.createGoal({ month: 4, year: 2026 }, g as never);
+    }, goal({ objectiveId: 'o-orphan', keyResultId: 'kr-orphan' }));
+    expect(out).toBeNull();
+    const after = await docNow(page);
+    expect(after.objectives).toHaveLength(before.objectives.length);
+    expect(after.keyResults).toHaveLength(before.keyResults.length);
+  });
+
   test('createGoal into a cycle that is gone writes nothing and says so', async ({ page }) => {
     const before = await docNow(page);
     const out = await page.evaluate(async (g) => {
@@ -341,10 +380,35 @@ test.describe('the in-place writers', () => {
         // May already has its three goals: copying May into May must not double them.
         return JSON.parse(JSON.stringify(await okr.copyGoalsToMonth('cycle-1', 4, 2026)));
       });
-      expect(out.status).toBe('refused');
+      expect(out).toMatchObject({ status: 'refused', reason: 'has-goals' });
       const after = await docNow(page);
       expect(after.objectives).toHaveLength(before.objectives.length);
       expect(after.cycles).toHaveLength(before.cycles.length);
+    });
+
+    test('a source with no goals left is refused for that reason, not as a month that has goals', async ({ page }) => {
+      await page.evaluate(async () => {
+        await (window as any).__updateAutomergeDoc('test: an empty cycle', (d: any) => {
+          d.cycles.push({ id: 'c-empty', name: 'April 2026', month: 3, year: 2026, isActive: false, createdAt: '2026-04-01T00:00:00.000Z' });
+        });
+      });
+      const before = await docNow(page);
+      const out = await page.evaluate(async () => {
+        const okr = await import('/src/lib/okr-storage.ts');
+        return JSON.parse(JSON.stringify(await okr.copyGoalsToMonth('c-empty', 6, 2026)));
+      });
+      expect(out).toMatchObject({ status: 'refused', reason: 'nothing-to-copy' });
+      expect((await docNow(page)).cycles).toHaveLength(before.cycles.length); // no cycle was made for nothing
+    });
+
+    test('countMonthGoals reads what the doc holds now', async ({ page }) => {
+      const counts = await page.evaluate(async () => {
+        const okr = await import('/src/lib/okr-storage.ts');
+        const before = [await okr.countMonthGoals(4, 2026), await okr.countMonthGoals(6, 2026)];
+        await okr.copyGoalsToMonth('cycle-1', 6, 2026);
+        return [...before, await okr.countMonthGoals(6, 2026)];
+      });
+      expect(counts).toEqual([3, 0, 3]); // May has its three goals, July none until the copy
     });
 
     test('says so when the source cycle is gone, and writes nothing', async ({ page }) => {

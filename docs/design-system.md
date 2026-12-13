@@ -308,7 +308,8 @@ cold-start prompt, before the drift nudge. It only ever asks about last week.
 `Day plan` never swaps its body for an empty state. `Today`, `Habits` and
 `Current cycle` always render; only the `NOW` grid area (`grid-area: now`)
 varies: `.first-win` while the setup is open, else the `NOW` card, else
-`.today-nothing-queued`. All three are flat hairline cards (`--bg-card`,
+`.today-nothing-queued` (rendered once the day's data is in, so a brand-new
+user never sees it for a moment before First-Win opens). All three are flat hairline cards (`--bg-card`,
 `--border-subtle`, 14px radius, 20px 22px padding) and follow the `NOW` card's
 placement at every tier: top of the hero row at 1100px and wider, full width on
 top at 900 to 1100px, first in the single column below 900px.
@@ -324,8 +325,10 @@ top at 900 to 1100px, first in the single column below 900px.
   `Start focus` in step 2; `Skip` (`Cancel` when the user opened it with `Set a
   goal`) and `Save for later` are ghost buttons. A `Habit` key result adds a
   `Habit` name field (it follows the key result's title until edited), the
-  primary button reads `Create goal`, and there is no step 2. Errors use
-  `--color-risk` text. Below 900px a label sits above its field and the input
+  primary button reads `Create goal`, and there is no step 2. `Skip` and
+  `Cancel` are never disabled by a save in flight (Rule 3); the buttons that
+  wait on one are, and the form says `aria-busy`. Errors use `--color-risk`
+  text. Below 900px a label sits above its field and the input
   must not keep its row `flex-basis` (`flex: none`), or that basis becomes the
   input's height in a column.
 - **Focus and announcements:** opening the setup focuses the objective field;

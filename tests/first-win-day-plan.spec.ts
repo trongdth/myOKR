@@ -74,6 +74,17 @@ async function docNow(page: Page): Promise<Loose> {
   return page.evaluate(async () => JSON.parse(JSON.stringify(await (window as any).__getAutomergeDoc())));
 }
 
+/** Disk writes fail from now on (the mock filesystem lives in localStorage); the live doc keeps working. */
+async function failDiskWrites(page: Page) {
+  await page.evaluate(() => {
+    const real = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (this: Storage, key: string, value: string) {
+      if (key.startsWith('mock_fs_')) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      return real.call(this, key, value);
+    };
+  });
+}
+
 const setup = (page: Page) => page.locator('.first-win');
 const objectiveInput = (page: Page) => page.getByPlaceholder('e.g. Ship the v2 retention loop');
 const krInput = (page: Page) => page.getByPlaceholder('e.g. Finish 20 focus pomodoros');
@@ -150,6 +161,8 @@ test.describe('First-Win setup for a brand-new user', () => {
 
     await expect(setup(page)).toHaveCount(0);
     await expect(page.locator('.today-now-title')).toHaveText('Outline the retention loop');
+    await expect(page.locator('.today-btn-start')).toBeFocused(); // not the page body
+    await expect(page.locator('.today-live-region')).toContainText('Added "Outline the retention loop" to today.');
     const doc = await docNow(page);
     expect(doc.tasks).toHaveLength(1);
     expect(doc.tasks[0]).toMatchObject({
@@ -174,6 +187,22 @@ test.describe('First-Win setup for a brand-new user', () => {
     expect(plan.taskIds[0]).toBe(doc.tasks[0].id);
   });
 
+  test('adjusting the target in its popover does not submit step 1', async ({ page }) => {
+    await open(page);
+    await fillGoal(page);
+    await setup(page).getByRole('button', { name: 'Adjust target value' }).click();
+    await page.locator('.kr-counter-btn', { hasText: '+' }).click();
+    await page.locator('.kr-popover-confirm').click();
+
+    // Still step 1, nothing written yet, and the new target is what Next saves.
+    await expect(setup(page).locator('.first-win-step')).toContainText('Step 1 of 2');
+    await expect(setup(page).getByRole('button', { name: 'Adjust target value' })).toHaveText('21');
+    expect((await docNow(page)).keyResults ?? []).toHaveLength(0);
+    await next(page).click();
+    await expect(setup(page).locator('.first-win-step')).toContainText('Step 2 of 2');
+    expect((await docNow(page)).keyResults[0].targetValue).toBe(21);
+  });
+
   test('a habit goal creates the habit in step 1, links it, and ends there', async ({ page }) => {
     await open(page);
     await fillGoal(page, 'Be calmer', 'Meditate 10 days');
@@ -193,6 +222,35 @@ test.describe('First-Win setup for a brand-new user', () => {
     await expect(row).toHaveClass(/drift-highlight/);
     await expect(row).toBeFocused();
     expect(doc.tasks).toHaveLength(0);
+  });
+
+  test('a manual key result keeps the current value that was set', async ({ page }) => {
+    await open(page);
+    await fillGoal(page, 'Read more', 'Read 12 books');
+    await pickMode(page, 'Manual');
+    await setup(page).getByRole('button', { name: 'Adjust current value' }).click();
+    const plus = page.locator('.kr-counter-btn', { hasText: '+' });
+    await plus.click();
+    await plus.click();
+    await plus.click();
+    await page.locator('.kr-popover-confirm').click();
+    await page.getByRole('button', { name: 'Create goal' }).click();
+
+    await expect(setup(page)).toHaveCount(0);
+    expect((await docNow(page)).keyResults[0]).toMatchObject({ completionMode: 'manual', currentValue: 3 });
+  });
+
+  test('a failed disk write still leaves the goal in the doc: step 2 opens and nothing is added twice', async ({ page }) => {
+    await open(page);
+    await fillGoal(page);
+    await failDiskWrites(page);
+    await next(page).click();
+
+    await expect(setup(page).locator('.first-win-step')).toContainText('Step 2 of 2');
+    const doc = await docNow(page);
+    expect(doc.cycles).toHaveLength(1);
+    expect(doc.objectives).toHaveLength(1);
+    expect(doc.keyResults).toHaveLength(1);
   });
 
   test('a manual key result has no second step either', async ({ page }) => {
@@ -226,6 +284,44 @@ test.describe('First-Win setup for a brand-new user', () => {
     await setup(page).getByRole('button', { name: 'Skip' }).click();
     await expect(setup(page)).toHaveCount(0, { timeout: 1000 });
     await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(false));
+  });
+
+  test('Skip stays available while the goal save is stuck, and the goal still lands', async ({ page }) => {
+    await open(page);
+    await fillGoal(page);
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(true));
+    await next(page).click(); // the write waits behind the stuck queue
+    await expect(next(page)).toBeDisabled();
+
+    const skip = setup(page).getByRole('button', { name: 'Skip' });
+    await expect(skip).toBeEnabled({ timeout: 1500 });
+    await skip.click();
+    await expect(setup(page)).toHaveCount(0, { timeout: 1500 });
+
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(false));
+    // The write finishes in the background: the goal is saved and the card lists it.
+    await expect.poll(async () => (await docNow(page)).objectives?.length).toBe(1);
+    await expect(page.locator('.area-cycle .today-okr-item')).toHaveCount(1);
+  });
+
+  test('Skip while the first task is being saved does not open Session afterwards', async ({ page }) => {
+    await open(page);
+    await fillGoal(page);
+    await next(page).click();
+    await page.getByPlaceholder('First step for Finish 20 focus pomodoros').fill('Outline it');
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(true));
+    await setup(page).getByRole('button', { name: 'Start focus' }).click(); // the write waits
+
+    const skip = setup(page).getByRole('button', { name: 'Skip' });
+    await expect(skip).toBeEnabled({ timeout: 1500 });
+    await skip.click();
+    await expect(setup(page)).toHaveCount(0, { timeout: 1500 });
+
+    await page.evaluate(() => (window as any).__getQueueInfoForTesting().setIsUpdating(false));
+    await expect.poll(async () => (await docNow(page)).tasks?.length).toBe(1);
+    // The user left the card: the saved task waits in the plan, Day plan stays on screen.
+    expect(await page.evaluate(() => localStorage.getItem('myokr_active_section'))).toBe('day-plan');
+    await expect(page.locator('.today-now-title')).toHaveText('Outline it');
   });
 
   test('a double click on Next writes the goal once', async ({ page }) => {
@@ -361,6 +457,18 @@ test.describe('the Current cycle card when a month has no goals', () => {
     await expect(page.locator('.area-cycle .today-okr-item')).toHaveCount(2);
     const doc = await docNow(page);
     expect(doc.cycles.filter((c: Loose) => c.month === 5 && c.year === 2026)).toHaveLength(1);
+  });
+
+  test('a copy whose disk write fails is still in the doc, so the card shows it and stops offering Copy', async ({ page }) => {
+    await open(page, MAY_GOALS);
+    await failDiskWrites(page);
+    await page.locator('.area-cycle').getByRole('button', { name: "Copy May's goals" }).click();
+
+    await expect(page.locator('.area-cycle .today-okr-item')).toHaveCount(2);
+    await expect(page.locator('.area-cycle').getByRole('button', { name: /^Copy / })).toHaveCount(0);
+    await expect(page.locator('.today-live-region')).toContainText('not saved to disk yet');
+    const doc = await docNow(page);
+    expect(doc.objectives.filter((o: Loose) => o.cycleId === 'c-jun')).toHaveLength(2);
   });
 
   test('a month that got goals elsewhere is not copied into twice', async ({ page }) => {

@@ -4,6 +4,7 @@ import '../styles/habits.css';
 import {
   loadHabits,
   addHabit,
+  newHabit,
   setHabitTick,
   setHabitStatus,
   buildHabitAnalytics,
@@ -12,8 +13,6 @@ import {
 } from '../lib/habit-storage';
 import { loadKeyResults, getEffectiveCurrentValue, loadObjectives, loadCycles } from '../lib/okr-storage';
 import { updateAutomergeDoc } from '../lib/automerge-storage';
-import { consumePendingHabitFocus } from '../lib/navigation';
-import { preferredScrollBehavior } from '../lib/a11y';
 import { generateId, getLocalDateString, loadTasks, loadSettings } from '../lib/pomodoro-storage';
 import ConfirmModal from './ConfirmModal';
 import LoadingState from './shared/LoadingState';
@@ -66,24 +65,6 @@ export default function HabitsApp({
     init();
   }, []);
 
-  // Day plan's Show habit sent us here (an empty plan has no Habits panel):
-  // point at that habit's row and focus its today cell, ready to tick.
-  const [highlightHabitId, setHighlightHabitId] = useState<string | null>(null);
-  useEffect(() => {
-    if (isLoading) return;
-    const habitId = consumePendingHabitFocus();
-    if (!habitId) return;
-    setHighlightHabitId(habitId);
-    requestAnimationFrame(() => {
-      const row = document.querySelector<HTMLElement>(`.habit-row[data-habit-id="${CSS.escape(habitId)}"]`);
-      row?.scrollIntoView({ block: 'center', behavior: preferredScrollBehavior() });
-      const target = row?.querySelector<HTMLElement>('.habit-cell.today') ?? row?.querySelector<HTMLElement>('button');
-      target?.focus({ preventScroll: true });
-    });
-    const t = setTimeout(() => setHighlightHabitId(null), 5000);
-    return () => clearTimeout(t);
-  }, [isLoading]);
-
   // Listen to background sync and reload data dynamically
   useEffect(() => {
     async function reloadData() {
@@ -115,16 +96,9 @@ export default function HabitsApp({
   };
 
   const createHabit = (name: string) => {
-    const newHabit: Habit = {
-      id: generateId(),
-      name,
-      status: 'want_to_form',
-      ticks: [],
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    setHabits(prev => [...prev, newHabit]);
-    persistHabits(addHabit(newHabit));
+    const habit = newHabit({ id: generateId(), name });
+    setHabits(prev => [...prev, habit]);
+    persistHabits(addHabit(habit));
   };
 
   const handleAddHabit = () => {
@@ -288,7 +262,6 @@ export default function HabitsApp({
         onToggleTick={handleToggleTick}
         onUpdateStatus={handleUpdateStatus}
         onDelete={handleDeleteHabit}
-        highlightHabitId={highlightHabitId}
       />
 
       <div className="habits-bottom-grid">

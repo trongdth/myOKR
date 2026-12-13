@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test';
 import { computeCyclePaceSnapshot, type PaceCycle } from '../src/lib/pace';
 import { EMPTY_SNOOZES, type SnoozeState } from '../src/lib/drift-nudge';
+import { newStarterTask } from '../src/lib/kr-rescue';
+import { COLD_START_PROMPT, DRIFT_PROMPT, REVIEW_PROMPT } from '../src/lib/prompt-slot';
 import {
   COLD_START_DAYS,
   COLD_START_MAX_SHOWN_DAYS,
@@ -17,6 +19,7 @@ import {
   offersTaskRescue,
   parseFirstWinState,
   recordColdStartShown,
+  rescueTaskGoesFirst,
   selectColdStart,
   shouldAutoOpenSetup,
   starterTargetKr,
@@ -554,5 +557,30 @@ test.describe('the cold-start hint follows the key result', () => {
     expect(coldStartHint('focus_hours', null)).toBe('One focus session gets it moving.');
     expect(coldStartHint('completed_tasks', null)).toBe('Finishing one task gets it moving.');
     expect(coldStartHint('habit', 'Meditate')).toBe('One tick of Meditate gets it moving.');
+  });
+});
+
+test.describe('where a rescue puts its task (D25)', () => {
+  test('only the cold-start prompt puts it first; drift keeps the end of Up next', () => {
+    expect(rescueTaskGoesFirst(COLD_START_PROMPT)).toBe(true);
+    expect(rescueTaskGoesFirst(DRIFT_PROMPT)).toBe(false);
+    expect(rescueTaskGoesFirst(REVIEW_PROMPT)).toBe(false);
+  });
+});
+
+test.describe('the starter task every first-step surface adds', () => {
+  test('one pomodoro, Do, today, linked to the key result, with the id and clock it was given', () => {
+    const t = newStarterTask({ id: 't-1', title: 'Outline it', keyResultId: 'kr-9', now: '2026-06-03T09:00:00.000Z' });
+    expect(t).toEqual({
+      id: 't-1', title: 'Outline it', estimatedPomodoros: 1, completedPomodoros: 0, isCompleted: false,
+      createdAt: '2026-06-03T09:00:00.000Z', category: 'do', bucket: 'today', keyResultId: 'kr-9', todos: [], comments: [],
+    });
+  });
+
+  test('two calls never share their lists', () => {
+    const a = newStarterTask({ id: 'a', title: 'A', keyResultId: 'k' });
+    const b = newStarterTask({ id: 'b', title: 'B', keyResultId: 'k' });
+    a.todos.push({ id: 'x', text: 'x', completed: false, createdAt: '' } as never);
+    expect(b.todos).toHaveLength(0);
   });
 });

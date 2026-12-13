@@ -27,14 +27,14 @@ export default function StepperPopover({ title, value, min = 0, max, onConfirm, 
       <div className="kr-popover-title">{title}</div>
       <div className="kr-popover-field">
         <div className="kr-popover-counter">
-          <button className="kr-counter-btn" {...holdDec}>−</button>
+          <button type="button" className="kr-counter-btn" {...holdDec}>−</button>
           <span className="kr-counter-value">{temp}</span>
-          <button className="kr-counter-btn" {...holdInc}>+</button>
+          <button type="button" className="kr-counter-btn" {...holdInc}>+</button>
         </div>
       </div>
       <div className="kr-popover-actions">
-        <button className="kr-popover-cancel" onClick={onClose}>Cancel</button>
-        <button className="kr-popover-confirm" onClick={() => onConfirm(temp)}>Confirm</button>
+        <button type="button" className="kr-popover-cancel" onClick={onClose}>Cancel</button>
+        <button type="button" className="kr-popover-confirm" onClick={() => onConfirm(temp)}>Confirm</button>
       </div>
     </div>
   );

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { Check, Plus, ChevronRight } from 'lucide-react';
 
 const RING_RADIUS = 46;
@@ -16,9 +16,10 @@ import {
 } from '../lib/pomodoro-storage';
 import {
   copyGoalsToMonth,
+  countMonthGoals,
   createGoal,
   cycleDisplayName,
-  getMonthName,
+  getMonthLabel,
   loadKeyResults,
   type KeyResult,
   type Objective,
@@ -80,6 +81,7 @@ import {
   hideFirstMove,
   offersTaskRescue,
   recordColdStartShown,
+  rescueTaskGoesFirst,
   selectColdStart,
   shouldAutoOpenSetup,
   starterTargetKr,
@@ -88,6 +90,7 @@ import {
   type FirstWinState,
 } from '../lib/first-win';
 import { todayCycleMonth } from '../lib/month-cycle';
+import { newStarterTask } from '../lib/kr-rescue';
 import {
   loadFirstWinState,
   loadReviewNudgeState,
@@ -240,7 +243,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   }, []);
   const [slotConfirm, setSlotConfirm] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
-  const [driftBusy, setDriftBusy] = useState(false);
+  const [rescueBusy, setRescueBusy] = useState(false);
   const [highlightHabitId, setHighlightHabitId] = useState<string | null>(null);
   // While the starter form is open the strip keeps the prompt it opened with (drift
   // or cold-start), so a sync or a spent budget cannot swap or remove it mid-typing.
@@ -869,7 +872,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   }, []);
   useEffect(() => {
     tryPendingFocus();
-  }, [displayed, tryPendingFocus]);
+  }, [displayed, setupOpen, tryPendingFocus]);
 
   const announce = (message: string, focus: 'start' | 'any' | null) => {
     setSlotConfirm(message);
@@ -947,7 +950,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   const handleRescueAddToToday = (taskId: string, taskTitle: string) => {
     const r = shownRescue;
     if (!r || !claimSlotAction(r.nudge)) return;
-    const front = r.promptId === COLD_START_PROMPT;
+    const front = rescueTaskGoesFirst(r.promptId);
     const ids = plannedIdsNow();
     const over = overBudget(ids.includes(taskId) ? ids : [...ids, taskId]);
     queueForToday(taskId, { front });
@@ -972,6 +975,23 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     });
   };
 
+  /**
+   * Store a new task (`addTask` updates the session's state once it is stored). A failed disk write can
+   * still leave it in the live doc (it is saved with the next write): then carry on and say it is not
+   * saved to disk yet, rather than invite a duplicate. Resolves false when nothing was stored.
+   */
+  const storeTask = async (task: PomodoroTask, what: string): Promise<boolean> => {
+    try {
+      await addTask(task);
+      return true;
+    } catch (err) {
+      console.error(`Failed to add ${what}:`, err);
+      if (!(await loadTasks()).some(t => t.id === task.id)) return false;
+      retrySave(what, `Added "${task.title}", but it is not saved to disk yet.`);
+      return true;
+    }
+  };
+
   /** Nothing was saved: give the slot back so the nudge can be used again. */
   const giveSlotBack = (slotBefore: SlotState, message: string) => {
     persistSlot(slotBefore);
@@ -985,7 +1005,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     const r = shownRescue;
     if (!r || !claimSlotAction(r.nudge)) return;
     const krId = r.nudge.krId;
-    const front = r.promptId === COLD_START_PROMPT;
+    const front = rescueTaskGoesFirst(r.promptId);
     const slotBefore = slotState;
     closeSlotAfterRescue(r.nudge.dateISO, r.promptId);
     // The cold-start prompt promises a session that moves the key result: the task is NOW.
@@ -1017,50 +1037,30 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     }
     if (!claimSlotAction(nudge)) return;
     setLockedRescue(null);
-    const front = r.promptId === COLD_START_PROMPT;
-    const task: PomodoroTask = {
-      id: generateId(),
-      title,
-      estimatedPomodoros: 1,
-      completedPomodoros: 0,
-      isCompleted: false,
-      createdAt: new Date().toISOString(),
-      category: 'do',
-      bucket: 'today',
-      keyResultId: nudge.krId,
-      todos: [],
-      comments: [],
-    };
+    const front = rescueTaskGoesFirst(r.promptId);
+    const task = newStarterTask({ id: generateId(), title, keyResultId: nudge.krId });
     const ids = plannedIdsNow();
     const over = overBudget([...ids, task.id], task);
     // Rule 3: act on the click first. Then persist in order, because
     // buildTodayList drops plan ids it cannot find in `tasks`: store the task
     // (session state follows), queue its id, then fire one sync event.
-    setDriftBusy(true);
+    setRescueBusy(true);
     const slotBefore = slotState;
     closeSlotAfterRescue(nudge.dateISO, r.promptId);
     const where = ids.length === 0 || (front && !sessionBusy) ? 'today' : 'Up next';
     announce(`Added "${title}" to ${where}${over ? ", over today's budget" : ''}.`, 'start');
-    const finish = () => {
-      queueForToday(task.id, { front });
-      window.dispatchEvent(new CustomEvent('myokr-data-synced'));
-    };
-    addTask(task)
-      .then(finish)
-      .catch(async err => {
-        console.error('Failed to add the starter task:', err);
-        // A failed disk write can still leave the task in the live doc (it is
-        // saved with the next write). If it is there, finish the rescue rather
-        // than invite a duplicate.
-        const stored = (await loadTasks()).some(t => t.id === task.id);
-        if (!stored) {
+    void (async () => {
+      try {
+        if (await storeTask(task, 'the starter task')) {
+          queueForToday(task.id, { front });
+          window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+        } else {
           giveSlotBack(slotBefore, `Couldn't save "${title}". Try again.`);
-          return;
         }
-        retrySave('the starter task', `Added "${title}", but it is not saved to disk yet.`);
-        finish();
-      })
-      .finally(() => setDriftBusy(false));
+      } finally {
+        setRescueBusy(false);
+      }
+    })();
   };
 
   const handleDriftNotToday = () => {
@@ -1121,15 +1121,16 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   // "This month" is the cycle that holds today's week, which can already be next
   // month in the last days of one (month-cycle.ts).
   const todayMonth = useMemo(() => todayCycleMonth(todayStr), [todayStr]);
-  const todayMonthName = getMonthName(todayMonth.month, todayMonth.year).split(' ')[0];
+  const todayMonthName = getMonthLabel(todayMonth.month);
   const copySource = useMemo(
     () => copySourceCycle(cycles, objectives, todayMonth.month, todayMonth.year),
     [cycles, objectives, todayMonth],
   );
 
   // First-Win opens by itself once the data is in, for a user with no objectives
-  // and no tasks at all who has not skipped it. Decided once per mount.
-  useEffect(() => {
+  // and no tasks at all who has not skipped it. Decided once per mount, before
+  // paint, so the card it replaces never shows first.
+  useLayoutEffect(() => {
     if (!slotReady || autoOpenDecidedRef.current) return;
     autoOpenDecidedRef.current = true;
     if (shouldAutoOpenSetup({ objectives: objectives.length, tasks: tasks.length, state: firstWin })) {
@@ -1162,7 +1163,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
         keyResultId: goal.keyResultId,
         habitId: goal.habitId,
         objective: { title: goal.objectiveTitle },
-        keyResult: { title: goal.krTitle, mode: goal.mode, targetValue: goal.targetValue },
+        keyResult: { title: goal.krTitle, mode: goal.mode, targetValue: goal.targetValue, currentValue: goal.currentValue },
         habit: goal.habitName ? { name: goal.habitName } : undefined,
       });
       if (res) done = { krId: res.keyResult.id, krTitle: res.keyResult.title, mode: res.keyResult.completionMode, habitId: res.habit?.id ?? null };
@@ -1179,32 +1180,14 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
 
   /** Step 2: the first task. Start focus puts it at NOW and starts the session; Save for later goes to the end of Up next. */
   const handleSetupCreateTask = async ({ taskId, title, krId, start }: { taskId: string; title: string; krId: string; start: boolean }): Promise<boolean> => {
-    const task: PomodoroTask = {
-      id: taskId,
-      title,
-      estimatedPomodoros: 1,
-      completedPomodoros: 0,
-      isCompleted: false,
-      createdAt: new Date().toISOString(),
-      category: 'do',
-      bucket: 'today',
-      keyResultId: krId,
-      todos: [],
-      comments: [],
-    };
+    // Read before the task joins the plan, or "today" would read as "Up next".
+    const planWasEmpty = plannedIdsNow().length === 0;
     // Store first: buildTodayList drops plan ids it cannot find in `tasks`, and a session needs the task.
-    try {
-      await addTask(task);
-    } catch (err) {
-      console.error('Failed to add the first task:', err);
-      if (!(await loadTasks()).some(t => t.id === task.id)) return false;
-      retrySave('the first task', `Added "${title}", but it is not saved to disk yet.`);
-    }
-    const planEmpty = plannedIdsNow().length === 0;
-    queueForToday(task.id, { front: start });
+    if (!(await storeTask(newStarterTask({ id: taskId, title, keyResultId: krId }), 'the first task'))) return false;
+    queueForToday(taskId, { front: start });
     window.dispatchEvent(new CustomEvent('myokr-data-synced'));
-    if (start) handleStart(task.id);
-    else announce(`Added "${title}" to ${planEmpty ? 'today' : 'Up next'}.`, null);
+    // Start focus opens Session from the card itself, once it has closed (FirstWinSetup.onStartTask).
+    if (!start) announce(`Added "${title}" to ${planWasEmpty ? 'today' : 'Up next'}.`, 'start');
     return true;
   };
 
@@ -1244,21 +1227,25 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     if (!source) return;
     copyingRef.current = true;
     setCopying(true);
+    const copiedMessage = (n: number) => `Copied ${n} ${n === 1 ? 'goal' : 'goals'} from ${getMonthLabel(source.month)}.`;
     try {
       const res = await copyGoalsToMonth(source.id, month, year);
-      if (res.status === 'copied') {
-        const from = getMonthName(source.month, source.year).split(' ')[0];
-        announce(`Copied ${res.copied} ${res.copied === 1 ? 'goal' : 'goals'} from ${from}.`, 'any');
-      } else if (res.status === 'refused') {
-        announce('That month already has goals.', null);
-      } else {
-        announce('That cycle is gone.', null);
-      }
-      window.dispatchEvent(new CustomEvent('myokr-data-synced')); // show what the doc holds now
+      if (res.status === 'copied') announce(copiedMessage(res.copied), 'any');
+      else if (res.status === 'refused') announce(res.reason === 'has-goals' ? 'That month already has goals.' : 'That cycle has no goals to copy.', 'any');
+      else announce('That cycle is gone.', 'any');
     } catch (err) {
       console.error('Failed to copy the goals:', err);
-      announce("Couldn't copy the goals. Try again.", null);
+      // A failed disk write can still leave the copy in the live doc (it is saved with the next
+      // write). If it is there, the card shows it rather than offering Copy a second time.
+      const copied = await countMonthGoals(month, year);
+      if (copied > 0) {
+        announce(copiedMessage(copied), 'any');
+        retrySave('the copied goals', `${copiedMessage(copied)} They are not saved to disk yet.`);
+      } else {
+        announce("Couldn't copy the goals. Try again.", 'any');
+      }
     } finally {
+      window.dispatchEvent(new CustomEvent('myokr-data-synced')); // show what the doc holds now
       copyingRef.current = false;
       setCopying(false);
     }
@@ -1274,39 +1261,23 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
 
   const handleEmptyPlanStarter = (title: string) => {
     if (!starterTarget || emptyPlanBusy) return;
-    const task: PomodoroTask = {
-      id: generateId(),
-      title,
-      estimatedPomodoros: 1,
-      completedPomodoros: 0,
-      isCompleted: false,
-      createdAt: new Date().toISOString(),
-      category: 'do',
-      bucket: 'today',
-      keyResultId: starterTarget.krId,
-      todos: [],
-      comments: [],
-    };
+    const task = newStarterTask({ id: generateId(), title, keyResultId: starterTarget.krId });
     setEmptyPlanBusy(true);
     setEmptyPlanText('');
     announce(`Added "${title}" to today.`, 'start');
-    addTask(task)
-      .then(() => {
-        queueForToday(task.id, { front: true });
-        window.dispatchEvent(new CustomEvent('myokr-data-synced'));
-      })
-      .catch(async err => {
-        console.error('Failed to add the first step:', err);
-        if (!(await loadTasks()).some(t => t.id === task.id)) {
+    void (async () => {
+      try {
+        if (await storeTask(task, 'the first step')) {
+          queueForToday(task.id, { front: true });
+          window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+        } else {
           setEmptyPlanText(title); // nothing was saved: give the text back
           announce(`Couldn't save "${title}". Try again.`, null);
-          return;
         }
-        retrySave('the first step', `Added "${title}", but it is not saved to disk yet.`);
-        queueForToday(task.id, { front: true });
-        window.dispatchEvent(new CustomEvent('myokr-data-synced'));
-      })
-      .finally(() => setEmptyPlanBusy(false));
+      } finally {
+        setEmptyPlanBusy(false);
+      }
+    })();
   };
 
   // The first-progress line. What it needs, without the state it keeps.
@@ -1377,7 +1348,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
       ) : shownRescue ? (
         (() => {
           const handlers = {
-            busy: driftBusy,
+            busy: rescueBusy,
             onFormOpenChange: (open: boolean) => {
               setLockedRescue(open ? shownRescue : null);
               if (!open && !liveRescue) {
@@ -1426,6 +1397,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
                 sessionActive={sessionBusy}
                 onCreateGoal={handleSetupCreateGoal}
                 onCreateTask={handleSetupCreateTask}
+                onStartTask={handleStart}
                 onClose={handleSetupClose}
                 onAnnounce={setAnnouncement}
                 onTouched={() => { setupTouchedRef.current = true; }}
@@ -1439,7 +1411,9 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
                 onStart={() => handleStart(nowTask.id)}
                 onSkip={() => handleSkip(nowTask.id)}
               />
-            ) : (
+            ) : slotReady ? (
+              // Only once the day's data is in: before that the plan may not be empty, and a
+              // brand-new user would see this card for a moment before First-Win opens.
               <NothingQueuedCard
                 target={starterTarget ? { krTitle: starterTarget.krTitle } : null}
                 value={emptyPlanText}
@@ -1449,7 +1423,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
                 onGoToTasks={onGoToTasks}
                 stepAside={offersTaskRescue(shownRescue?.nudge.rescue ?? null)}
               />
-            )}
+            ) : null}
 
             {/* Daily progress: pomodoros completed today vs the daily budget */}
             <div className="today-hero-stat-card area-plan">
@@ -1646,7 +1620,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
               {paceSnapshot.objectives.length === 0 ? (
                 <CycleEmptyState
                   monthName={todayMonthName}
-                  copyFrom={copySource ? getMonthName(copySource.month, copySource.year).split(' ')[0] : null}
+                  copyFrom={copySource ? getMonthLabel(copySource.month) : null}
                   copying={copying}
                   setupOpen={setupOpen}
                   onCopy={handleCopyGoals}

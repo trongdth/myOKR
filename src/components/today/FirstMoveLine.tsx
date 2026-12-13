@@ -1,4 +1,4 @@
-import { X } from 'lucide-react';
+import QuietLine from './QuietLine';
 
 interface FirstMoveLineProps {
   /** `First progress this cycle: <key result>, 1 of 20 pomodoros.` */
@@ -13,17 +13,14 @@ interface FirstMoveLineProps {
  */
 export default function FirstMoveLine({ text, onHide }: FirstMoveLineProps) {
   return (
-    <div className="today-one-change today-first-move">
-      <p className="today-one-change-text" title={text}>{text}</p>
-      <button
-        type="button"
-        className="today-one-change-hide"
-        aria-label="Hide the first progress line"
-        title="Hide"
-        onClick={onHide}
-      >
-        <X size={14} aria-hidden="true" />
-      </button>
-    </div>
+    <QuietLine
+      className="today-first-move"
+      title={text}
+      hideLabel="Hide the first progress line"
+      hideTitle="Hide"
+      onHide={onHide}
+    >
+      {text}
+    </QuietLine>
   );
 }

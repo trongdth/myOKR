@@ -1,8 +1,39 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { KrRescue } from '../../lib/kr-rescue';
+import type { SlotPromptId } from '../../lib/prompt-slot';
 import StarterTaskForm from './StarterTaskForm';
 
 export const STARTER_QUESTION = 'Add a starter task for today?';
+
+/**
+ * The rescue question after a strip's summary. The habit case is worded by each
+ * prompt (the drift nudge says the habit lapsed; the cold-start prompt never does),
+ * so the caller passes it, or nothing for no question.
+ */
+export function rescueQuestion(rescue: KrRescue, habitQuestion?: (habitName: string) => string): string {
+  switch (rescue.kind) {
+    case 'show_habit':
+      return habitQuestion ? habitQuestion(rescue.habitName) : '';
+    case 'add_to_today':
+      return `Add "${rescue.taskTitle}" to today?`;
+    case 'move_to_cycle':
+      return `"${rescue.taskTitle}" still counts for an earlier cycle. Move it to this cycle?`;
+    case 'starter_task':
+      return STARTER_QUESTION;
+  }
+}
+
+/** What every strip that offers a rescue is wired to, whichever prompt it is. */
+export interface RescueHandlers {
+  /** A rescue is being saved: actions are disabled so nothing runs twice. */
+  busy: boolean;
+  onShowHabit: (habitId: string, habitName: string) => void;
+  onAddToToday: (taskId: string, taskTitle: string) => void;
+  onMoveToCycle: (taskId: string, taskTitle: string) => void;
+  onAddStarterTask: (title: string) => void;
+  /** The starter form opened or closed: the parent locks this prompt while it is open. */
+  onFormOpenChange: (open: boolean) => void;
+}
 
 const PRIMARY_LABEL: Record<KrRescue['kind'], string> = {
   show_habit: 'Show habit',
@@ -11,9 +42,9 @@ const PRIMARY_LABEL: Record<KrRescue['kind'], string> = {
   starter_task: 'Add starter task',
 };
 
-export interface RescueStripProps {
+export interface RescueStripProps extends RescueHandlers {
   /** Which prompt this is, for tests and styling hooks. */
-  promptId: string;
+  promptId: SlotPromptId;
   /** An extra root class for a prompt that differs in look. */
   variant?: string;
   krTitle: string;
@@ -26,15 +57,7 @@ export interface RescueStripProps {
   question: string;
   /** The ghost button that closes the prompt: "Not today" or "Not this cycle". */
   dismissLabel: string;
-  /** A rescue is being saved: actions are disabled so nothing runs twice. */
-  busy: boolean;
-  onShowHabit: (habitId: string, habitName: string) => void;
-  onAddToToday: (taskId: string, taskTitle: string) => void;
-  onMoveToCycle: (taskId: string, taskTitle: string) => void;
-  onAddStarterTask: (title: string) => void;
   onDismiss: () => void;
-  /** The starter form opened or closed: the parent locks this prompt while it is open. */
-  onFormOpenChange: (open: boolean) => void;
 }
 
 /**

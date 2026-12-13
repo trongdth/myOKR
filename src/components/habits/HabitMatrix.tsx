@@ -32,8 +32,6 @@ interface HabitMatrixProps {
   onToggleTick: (habitId: string, dateStr: string) => void;
   onUpdateStatus: (habitId: string, status: HabitStatus) => void;
   onDelete: (habitId: string) => void;
-  /** A row to point at (Day plan's Show habit): focus tint, not a status color. */
-  highlightHabitId?: string | null;
 }
 
 const HABIT_STATUS_OPTIONS: SelectOption<HabitStatus>[] = [
@@ -56,7 +54,6 @@ export default function HabitMatrix({
   onToggleTick,
   onUpdateStatus,
   onDelete,
-  highlightHabitId = null,
 }: HabitMatrixProps) {
   const weekStarts =
     view === 'week'
@@ -100,9 +97,7 @@ export default function HabitMatrix({
             {matrix.rows.map((row) => (
               <div
                 key={`${matrix.weekStart}-${row.habitId}`}
-                className={`habit-row ${habitAccentClass(row.habitId)}${
-                  highlightHabitId === row.habitId ? ' drift-highlight' : ''
-                }`}
+                className={`habit-row ${habitAccentClass(row.habitId)}`}
                 data-habit-id={row.habitId}
                 role="row"
               >

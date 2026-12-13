@@ -331,33 +331,35 @@ test.describe('Visual regression (RFC 0004 Day plan surfaces)', () => {
     });
   }
 
-  test('first-win setup, step 2 @1280', async ({ page }) => {
-    await open(page, 1280, {}, 'fresh');
-    await page.getByPlaceholder('e.g. Ship the v2 retention loop').fill('Ship the v2 retention loop');
-    await page.getByPlaceholder('e.g. Finish 20 focus pomodoros').fill('Finish 20 focus pomodoros');
-    await page.getByRole('button', { name: 'Next: add first action' }).click();
-    await expect(page.locator('.first-win-step')).toContainText('Step 2 of 2');
-    await shot(page, 'first-win-step2-1280.png');
-  });
-
-  test('first-progress line @1280', async ({ page }) => {
-    await open(page, 1280, {
-      cycles: [JAN],
-      objectives: [goal('o1', 'c-jan', 'Ship the v2 retention loop')],
-      keyResults: [kr('k1', 'o1', 'Finish 20 focus pomodoros', 'focus_pomodoros', 'pomodoros', 20, { createdAt: '2026-01-14T10:00:00.000Z' })],
-      tasks: [task('t1', 'Write the launch notes', { keyResultId: 'k1' })],
-    }, 'fresh');
-    // The key result is seen at zero first (its linked task is already in today's plan, so no prompt shows);
-    // the first pomodoro then lands (a real one cannot finish under a frozen clock).
-    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('myokr_first_win_state') ?? 'null')?.zeroSeen)).not.toBeNull();
-    await page.evaluate(async () => {
-      await (await import('/src/lib/pomodoro-storage.ts')).saveHistory([{
-        date: '2026-01-15', completedPomodoros: 1, totalFocusMinutes: 25, tasksCompleted: 0,
-        sessions: [{ startedAt: '2026-01-15T08:00:00.000Z', endedAt: '2026-01-15T08:25:00.000Z', type: 'focus', taskId: 't1', completed: true }],
-      }] as never);
-      window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+  for (const width of [1280, 1024, 860]) {
+    test(`first-win setup, step 2 @${width}`, async ({ page }) => {
+      await open(page, width, {}, 'fresh');
+      await page.getByPlaceholder('e.g. Ship the v2 retention loop').fill('Ship the v2 retention loop');
+      await page.getByPlaceholder('e.g. Finish 20 focus pomodoros').fill('Finish 20 focus pomodoros');
+      await page.getByRole('button', { name: 'Next: add first action' }).click();
+      await expect(page.locator('.first-win-step')).toContainText('Step 2 of 2');
+      await shot(page, `first-win-step2-${width}.png`);
     });
-    await expect(page.locator('.today-first-move')).toBeVisible();
-    await shot(page, 'first-progress-1280.png');
-  });
+
+    test(`first-progress line @${width}`, async ({ page }) => {
+      await open(page, width, {
+        cycles: [JAN],
+        objectives: [goal('o1', 'c-jan', 'Ship the v2 retention loop')],
+        keyResults: [kr('k1', 'o1', 'Finish 20 focus pomodoros', 'focus_pomodoros', 'pomodoros', 20, { createdAt: '2026-01-14T10:00:00.000Z' })],
+        tasks: [task('t1', 'Write the launch notes', { keyResultId: 'k1' })],
+      }, 'fresh');
+      // The key result is seen at zero first (its linked task is already in today's plan, so no prompt shows);
+      // the first pomodoro then lands (a real one cannot finish under a frozen clock).
+      await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('myokr_first_win_state') ?? 'null')?.zeroSeen)).not.toBeNull();
+      await page.evaluate(async () => {
+        await (await import('/src/lib/pomodoro-storage.ts')).saveHistory([{
+          date: '2026-01-15', completedPomodoros: 1, totalFocusMinutes: 25, tasksCompleted: 0,
+          sessions: [{ startedAt: '2026-01-15T08:00:00.000Z', endedAt: '2026-01-15T08:25:00.000Z', type: 'focus', taskId: 't1', completed: true }],
+        }] as never);
+        window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+      });
+      await expect(page.locator('.today-first-move')).toBeVisible();
+      await shot(page, `first-progress-${width}.png`);
+    });
+  }
 });

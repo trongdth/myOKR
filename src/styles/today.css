@@ -11,12 +11,6 @@
   color: var(--text-primary);
 }
 
-.today-empty-wrap {
-  background: var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: 14px;
-}
-
 /* Body — single grid re-stacking across 2a/2b tiers */
 .today-body {
   display: grid;

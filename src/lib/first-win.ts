@@ -32,6 +32,7 @@ import {
   type RescueKeyResult,
 } from './kr-rescue';
 import { pickMonthCycle, type MonthCycle } from './month-cycle';
+import { COLD_START_PROMPT, type SlotPromptId } from './prompt-slot';
 
 export type FirstWinHabit = PaceHabit & { name: string };
 
@@ -274,6 +275,15 @@ export function dismissColdStart(state: FirstWinState, month: string): FirstWinS
 }
 
 // ===== The empty plan, and First-Win setup =====
+
+/**
+ * D25: a cold-start rescue promises a session that moves the key result, so its
+ * task becomes the NOW task (right after NOW while a session runs or is paused).
+ * The drift nudge keeps RFC 0002's rule: its task goes to the end of Up next.
+ */
+export function rescueTaskGoesFirst(promptId: SlotPromptId): boolean {
+  return promptId === COLD_START_PROMPT;
+}
 
 /** Whether a prompt's rescue puts a task in the plan (so the empty plan's own starter form must step aside). */
 export function offersTaskRescue(rescue: KrRescue | null): boolean {

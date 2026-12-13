@@ -12,6 +12,12 @@ export interface Habit {
   updatedAt: string;
 }
 
+/** A habit that has just been made: not formed yet, no ticks. */
+export function newHabit(input: { id: string; name: string; now?: string }): Habit {
+  const now = input.now ?? new Date().toISOString();
+  return { id: input.id, name: input.name, status: 'want_to_form', ticks: [], createdAt: now, updatedAt: now };
+}
+
 const HABIT_STATUS_VALUES: readonly HabitStatus[] = ['want_to_form', 'in_progress', 'formed'];
 
 /** Parse a 'YYYY-MM-DD' key into a local-time Date (midnight). */
