@@ -2,99 +2,126 @@
 
 ## 1. Status & goal
 
-**Status:** Draft (Desktop-only; `mobile/` is out of scope; shares the `Day plan` prompt slot with [RFC 0002](./0002-drift-nudge-and-quick-rescue.md))
+**Status:** Built (Desktop-only; `mobile/` is out of scope; depends on [RFC 0002](./0002-drift-nudge-and-quick-rescue.md), whose `Day plan` prompt slot it shares with [RFC 0004](./0004-day-1-to-4-first-win-activation.md); amends RFC 0002 §3's weekly backoff). Settled on 2026-12-13 in a three-round grilling session and built the same day; the design now lives in `docs/design-system.md` (Today screen) and `CONTEXT.md` (`Review nudge`).
 
-This RFC replaces the hardcoded `"Weekly review due Sunday"` footer on `Day plan` with a state-aware `Weekly review` prompt and a guilt-free restart flow when weeks are skipped. It also brings last week's `One change` commitment onto `Day plan` so weekly reflection feeds directly back into daily focus.
+This RFC replaces the hardcoded `"Weekly review due Sunday"` footer on `Day plan` with a live `Weekly review` status and a calm prompt that only ever asks about last week, so missed weeks never pile up as debt. It also brings last week's `One change` commitment onto `Day plan`, so weekly reflection feeds back into daily focus.
 
 ## 2. Why
 
-Weekly check-ins are the main retention anchor for personal OKRs, yet `DayPlanBody.tsx` currently renders a static line (`Weekly review due Sunday`, line 544) that ignores reality:
+Weekly check-ins are the main retention anchor for personal OKRs, yet the `Current cycle` card on `Day plan` (`DayPlanBody.tsx`) ends in a static `Weekly review due Sunday` line that ignores reality:
 
-- **Wrong timing and stale text:** On Monday morning, when a `Finished week` actually becomes reviewable (a week whose Sunday has passed), the text still says `"due Sunday"`. After the user finishes the review, it still says `"due Sunday"`.
-- **Shame spiral after missed weeks:** If a solo user gets busy and misses 2 or 3 weeks, facing a backlog of unreviewed weeks feels like debt. Many users stop opening `Weekly review` altogether instead of starting clean with last week.
-- **`One change` stops at the review screen:** Users answer `"One change for next week?"` in `Reflect`, and it shows up inside next week's `Week at a glance`, but it is not surfaced on `Day plan` (`CONTEXT.md`). By Tuesday, the commitment is forgotten.
+- **Wrong timing and stale text:** a week becomes reviewable on Monday, once its Sunday has passed (a `Finished week`); on Sunday it cannot be reviewed at all. After the user finishes the review, the line still says `due Sunday`.
+- **Shame spiral after missed weeks:** a solo user who misses 2 or 3 weeks faces a backlog that feels like debt. Many stop opening `Weekly review` instead of starting clean with last week.
+- **`One change` stops at the review screen:** users answer `One change for next week?` in `Reflect`, and it shows in next week's `Week at a glance`, but not on `Day plan`. By Tuesday, the commitment is forgotten.
 
 ## 3. How it works
 
-A pure selector inspects the active cycle's exclusive weeks (`src/lib/cycle-windows.ts`) and saved `reviews` (`src/lib/okr-storage.ts`) to compute the exact review state for today.
+A pure selector looks at one week only: **last week**, the Monday to Sunday that ended most recently. Older weeks are never a target; they only change the wording.
 
 ```mermaid
 stateDiagram-v2
-  [*] --> none_due: No unreviewed Finished week
-  none_due --> one_due: Monday after a Finished week
-  one_due --> draft_in_progress: User starts review (autosaved Draft review)
-  draft_in_progress --> none_due: User finishes review
-  one_due --> backlog_gap: 2+ consecutive unreviewed Finished weeks
-  backlog_gap --> one_due: User clicks "Skip older weeks" (local ack)
-  backlog_gap --> draft_in_progress: User clicks "Review last week"
-  one_due --> none_due: User finishes review
+  [*] --> not_eligible
+  not_eligible --> due: last week's cycle had a key result all week
+  due --> draft: review autosaved, not finished
+  due --> reviewed: review finished
+  draft --> reviewed: review finished
+  due --> quiet: Not this week, or shown on 2 days
+  draft --> quiet: Not this week, or shown on 2 days
+  quiet --> due: next Monday, a new last week
+  reviewed --> due: next Monday, a new last week
 ```
 
 ### Flow & module boundaries
 
-1. **Pure cadence selector (`src/lib/review-nudge.ts`):**
-   - Uses `getExclusiveCycleMondays` (`src/lib/cycle-windows.ts`), `findReviewForWeek`, and `isDraftReview` (`src/lib/okr-storage.ts`) to list all `Finished weeks` (`sunday < todayISO`) in the active cycle (and the immediately preceding cycle during the first week of a new month, when that closing week just ended).
-   - Filters out older weeks that the user already acknowledged via `Skip older weeks` (`acknowledgedBeforeWeekStart` in `localStorage`), **without ever mutating or hiding them inside the `Cycle picker`**.
-   - Returns one of four states:
-     - `none_due`: Nothing pending. Footer inside the `Current cycle` card stays quiet (for example, `Weekly review opens Monday` or `Last week reviewed`).
-     - `draft_in_progress`: Latest target `Finished week` has a `Draft review`. Prompt copy: `Your weekly review draft is ready to finish.` CTA: `Continue review`.
-     - `one_due`: Exactly one recent `Finished week` is unreviewed (and not snoozed for today). Prompt copy: `Last week is ready to review. Takes about 2 minutes.` CTA: `Start review`.
-     - `backlog_gap`: Two or more unreviewed `Finished weeks` have accumulated. No red overdue count. Prompt copy: `Missed a few weeks? Start fresh with last week.` Primary CTA: `Review last week`, secondary button: `Skip older weeks`.
-2. **Deep-link to the target week (`src/lib/navigation.ts` + `src/components/ReviewApp.tsx`):**
-   - Add session-scoped helpers `requestReviewWeek(weekStart: string)` and `consumePendingReviewWeek(): string | null` in `src/lib/navigation.ts`, mirroring the existing `requestSettingsTab` pattern.
-   - Clicking the prompt sets the target week and navigates via `navigateToSection('weekly-review')`. `ReviewApp.tsx` reads the pending week on mount/event and opens directly on that `Finished week`.
-3. **Wire `One change` into `Day plan` (`src/lib/review-nudge.ts` + `src/components/DayPlanBody.tsx`):**
-   - Helper `getActiveOneChange(reviews, todayISO)` finds the completed review for the immediately preceding week (`weekEnd` within the last 7 days) and reads its non-empty `one_change` prompt answer.
-   - Renders as a quiet, single-line commitment row on `Day plan` (dismissible for the current week) such as `This week's focus: Block 09:00 before opening Slack.`
-   - Kept visually subtle (`--text-secondary`, hairline border, no loud accent) so it does not compete with the `NOW` card or the shared prompt slot.
-4. **Shared prompt slot & optional desktop notification:**
-   - The `one_due` / `draft_in_progress` / `backlog_gap` prompt renders in `DayPlanBody`'s shared single-prompt slot (priority #2: below Day 1–4 cold-start in RFC 0004, above Calendar-Pace drift in RFC 0002).
-   - The slot is built by RFC 0002 and its contract applies here: one prompt per local day, chosen once; any action or dismissal empties the slot until tomorrow without handing over to a lower-priority prompt; after 3 dismissals in a row the slot backs off to at most once a week (see [RFC 0002 §3](./0002-drift-nudge-and-quick-rescue.md)).
-   - Optional desktop nudge: When the app opens on or after Monday morning with `one_due` and OS notifications are already granted, send **at most one** desktop notification for that `weekStart` (deduped in `localStorage`). Never re-prompt for notification permission here.
+1. **Which week, and when it is due (`src/lib/review-nudge.ts`, pure, no storage imports):**
+   - The target is always last week. It belongs to the cycle of its Sunday (the exclusive-week rule in `src/lib/cycle-windows.ts`). If that cycle does not exist, nothing is due.
+   - **Eligibility floor:** last week is due only if its cycle has at least one key result whose local creation date (`toLocalDateKey`) is on or before that week's Monday. A user who starts mid-week gets the first prompt after their first full week, and a brand-new user never sees a backlog.
+   - States: `reviewed` (a completed review exists), `not_eligible`, `draft` (only a `Draft review` exists, ADR-0019), or `due`.
+   - **Backlog wording:** when last week is due and the week before it is also eligible and has no completed review, the prompt uses the backlog copy. It still asks for last week only; there is no counter and nothing to skip. Reviewing last week clears it.
+   - Week status (finished, reviewed, draft) comes from one pure helper shared with the `Cycle picker`: `src/lib/review-weeks.ts`, which now owns `findReviewForWeek` and `isDraftReview` (`okr-storage.ts` re-exports them).
+2. **Prompt in the shared slot (`src/lib/prompt-slot.ts` + `DayPlanBody.tsx`):**
+   - The slot record moves out of `drift-nudge.ts` into `prompt-slot.ts`, with a pure arbiter: `slotCandidates` lists the prompts the slot may show today, in priority order (RFC 0004's cold-start prompt when it ships, then this weekly review prompt, then the RFC 0002 drift nudge), and `pickSlotPrompt` gives the slot to the first one with something to offer.
+   - RFC 0002's contract still holds: one prompt per local day, chosen once and pinned; any action or dismissal empties the slot until tomorrow without handing over; a pinned prompt that stops qualifying (for example the review was finished in `Progress`) empties the slot for the day.
+   - **Cadence:** `Not this week` silences the prompt for that target week. If ignored, it shows on at most 2 days per target week (the first two days it is shown), then yields the slot to the drift nudge. A day counts as shown only while the window is visible: closing myOKR hides it to the tray, where `Day plan` stays mounted, and a day spent there is not used. If last week's review state changes while the prompt is pinned (a draft started or the review finished elsewhere), the slot counts it as handled for the day; the next day a remaining draft shows the draft variant, which still counts toward the 2 days. A Late review of an older week only changes the wording (backlog to due).
+   - **The weekly backoff is drift-only (amends RFC 0002 §3):** the backoff after 3 dismissals in a row counts and blocks only the drift nudge. A review dismissal neither counts nor breaks the streak, and the review prompt is never blocked by it. RFC 0004's cold-start prompt is likewise outside it (its own cap is one dismissal per cycle).
+   - The prompt is chosen only once cycles, key results and reviews are loaded, so the drift nudge is never pinned before reviews arrive.
+3. **Navigation:** `Start review`, `Continue review`, `Review last week` and the footer all call `navigateToSection('weekly-review')`. `ProgressApp` mounts fresh from `Day plan`, and `defaultReviewSelection` (`CycleWeekPicker.tsx`) opens the most recent finished week, which is always last week here. No deep-link helper is needed.
+4. **Live footer (`Current cycle` card):** a `<button>` (was a clickable `div`), never a count, and still shown after `Not this week`:
+   - due: `Last week is ready to review`
+   - draft: `Finish last week's review`
+   - reviewed: `Last week reviewed`
+   - otherwise: `Weekly review`
 
-### Screen sketch (Day plan top slot + quiet Current cycle footer)
+   It is hidden on the empty plan with the rest of the dashboard until RFC 0004 keeps the panels there.
+5. **`One change` on `Day plan`:**
+   - Source: the `One change` answer of last week's *completed* review only (calendar adjacency). No review, a draft, or a blank answer shows nothing. The `Week at a glance` commitment line reads the same `commitmentForWeek` (`review-weeks.ts`), so both surfaces agree.
+   - A quiet text line directly below the prompt slot, not a card: `This week's one change: <answer>`. One line with ellipsis and the full text in a tooltip, not clickable, with a hide button for the rest of the week (device-local). It shows on the empty plan too and is not a prompt.
+6. **Copy & tone (`docs/design-system.md`):** a flat hairline strip like the drift nudge, ghost buttons only (`Start focus` stays the single primary action), sentence case, no em-dashes.
+
+| Variant | Copy | Actions |
+|---|---|---|
+| due | `Last week is ready to review. It takes a few minutes.` | `Start review` · `Not this week` |
+| draft | `Your weekly review draft is ready to finish.` | `Continue review` · `Not this week` |
+| backlog | `Missed a few weeks? Start fresh with last week.` | `Review last week` · `Not this week` |
+
+After `Not this week`, the strip is replaced for 5 seconds by `No review reminder this week.`, announced in the polite live region, and focus moves to `Start focus`.
+
+### Screen sketch (Day plan top)
 
 ```text
 +------------------------------------------------------------------------+
+| Weekly review                                                          |
 | Missed a few weeks? Start fresh with last week.                        |
-|                        [ Review last week ]   [ Skip older weeks ]     |
+|                              [ Review last week ]   [ Not this week ]  |
 +------------------------------------------------------------------------+
-
-This week's focus: Start my first focus block before checking email.  [x]
+This week's one change: Start my first focus block before email.     [x]
 ```
 
 ## 4. Data
 
-- **Automerge CRDT (`AppState`):** Zero schema changes. All review state derives from existing `reviews` and `cycles`. `Late review` remains fully available in `Cycle picker`.
-- **`localStorage`:** One new device-local key, wrapped in `try/catch` (Persistence Rule 8):
-  - `myokr_review_nudge_state`:
-    ```json
-    {
-      "acknowledgedBeforeWeekStart": "2026-12-07",
-      "snoozedUntil": "2026-12-11",
-      "notifiedWeekStart": "2026-12-07",
-      "dismissedOneChangeWeek": "2026-12-07"
-    }
-    ```
-- **Mobile (`mobile/`):** Out of scope. No CRDT fields are touched, so Dropbox sync with Flutter stays untouched.
+- **Automerge CRDT (`AppState`):** zero schema changes and zero writes. Everything derives from `cycles`, `objectives`, `keyResults` and `reviews`. `Late review` stays fully available in the `Cycle picker`.
+- **`localStorage`:** one new device-local key, read and written with an in-memory fallback (Persistence Rule 8):
+  - `myokr_review_nudge_state`: `{ v: 1, weekStart, shownOn, shownVariant, dismissed, oneChangeHiddenWeek }`. `weekStart` is the target week; `shownOn` holds the (at most 2) local dates the prompt showed for it; `shownVariant` is the variant last shown, to spot last week being drafted or finished while pinned; `dismissed` is `Not this week`. A new target week resets everything but `oneChangeHiddenWeek`, which names the week whose `One change` line is hidden.
+  - `myokr_day_plan_prompt` keeps its shape; only drift showings and dismissals touch `dismissStreak` and `weeklyUntil`.
+  - The adapters for the three `Day plan` prompt keys live in `src/lib/prompt-store.ts` (was `drift-nudge-store.ts`).
+- **Mobile (`mobile/`):** out of scope. No CRDT fields change, and `mobile/lib` has no review-due, `One change` or commitment logic to mirror.
 
 ## 5. Safety
 
-- **No data deletion on recovery:** `Skip older weeks` only advances `acknowledgedBeforeWeekStart` in `localStorage` so the prompt stops nudging for older missed weeks. Nothing in Automerge `reviews` is deleted or fabricated; the user can still complete any past week as a `Late review` inside `Weekly review`.
-- **Anti-shaming & fatigue cap:** Never display red overdue counters (`3 overdue reviews`). Cap desktop notifications at 1 per finished week. Cap `DayPlanBody` at 1 visible top prompt across RFCs 0002–0004.
-- **Persistence Rule 3 & Rule 8:** Dismissing `One change` or clicking `Skip older weeks` updates React state immediately and writes `localStorage` inside `try/catch`; a failed storage write never blocks navigation.
-- **Draft safety (ADR-0019):** A `Draft review` still does not count as completed and never supplies `One change` until finished.
-- **Design-system compliance:** Sentence case everywhere, zero prose em-dashes in UI copy, flat hairline surfaces, and no new keyboard shortcuts (ADR-0011).
+- **Nothing is deleted or fabricated:** the prompt never writes to Automerge; older weeks stay unreviewed and completable as a `Late review`.
+- **Anti-shame:** only last week is ever asked for; never a count of missed weeks, never a red overdue state.
+- **Fatigue:** one prompt per day; at most 2 showings per target week; `Not this week`; the drift nudge's own backoff and snooze ladder are untouched.
+- **Honesty:** `It takes a few minutes`, not a precise time the three-step review cannot promise.
+- **Persistence Rules 3 & 8:** every click updates React state first; `localStorage` writes are wrapped and never block navigation.
+- **Draft safety (ADR-0019):** a `Draft review` never counts as reviewed and never supplies `One change`.
+- **Design-system compliance:** semantic tokens only, sentence case, zero prose em-dashes, no new keyboard shortcuts (ADR-0011).
 
 ## 6. Open questions
 
-1. **Cross-month boundary week:** On the first Monday of a new month (when the prior cycle's final week just finished on Sunday), should `one_due` nudge the user to close out that prior cycle's final week right away, or only nudge for weeks inside the active cycle?
-2. **Desktop notification default:** Should the single Monday morning OS notification be enabled whenever OS notification permission is already granted (matching Pomodoro session notifications), or gated behind a separate toggle in `Settings`?
-3. **`One change` placement:** Should the 1-line `One change` reminder sit as a quiet footer strip inside the `NOW` / `Day plan` header area (always visible during the week until dismissed), or only appear when no higher-priority top prompt is showing?
+- **Settled decisions (2026-12-13):**
+  1. The target is last week only; older weeks change only the wording; no cycle for last week means nothing is due.
+  2. Eligibility floor: a key result in that week's cycle created on or before its Monday.
+  3. Cadence: `Not this week` per target week; at most 2 showings per target week, then the slot yields to the drift nudge.
+  4. The desktop notification is deferred to a later RFC; this RFC is in-app only.
+  5. `One change` comes only from last week's completed review.
+  6. `One change` is a quiet line below the prompt slot, hideable for the week, shown on the empty plan, not a prompt.
+  7. The backlog is copy only; `Skip older weeks` and its acknowledgement marker are dropped.
+  8. No deep link: `defaultReviewSelection` already opens last week.
+  9. The weekly backoff is drift-only (amends RFC 0002 §3).
+  10. A pinned review prompt whose week changes state elsewhere counts as handled for the day.
+  11. Priority stays RFC 0004, then RFC 0003, then RFC 0002; the 2-day cap counts only days actually shown.
+  12. Footer: a live button with four states, never a count.
+  13. One commitment rule (calendar adjacency) shared by `Day plan` and `Week at a glance`.
+  14. `One change` copy: `This week's one change: <answer>`.
+  15. Strip copy as in the table above.
+  16. Architecture: `prompt-slot.ts` (record and arbiter), `review-weeks.ts`, `review-nudge.ts`, one prompt store.
+  17. Built before RFC 0004, in one PR, starting with a slot refactor that changes no behavior.
+- **Deferred:** a once-a-week desktop notification. It needs a permission check that never prompts (`sendNotification()` in `pomodoro-storage.ts` asks for permission), an App-level trigger, and a plan for an app that sits in the tray across midnight.
 
 ## 7. Build steps
 
-1. **Add pure review-cadence helpers (`src/lib/review-nudge.ts`):** Implement `computeReviewNudgeState`, `getActiveOneChange`, and `localStorage` state helpers; add pure-Node unit tests covering `none_due`, `draft_in_progress`, `one_due`, `backlog_gap`, `Skip older weeks`, and month boundaries.
-2. **Add week deep-link in `src/lib/navigation.ts` and `src/components/ReviewApp.tsx`:** Support `requestReviewWeek` / `consumePendingReviewWeek` so clicking the prompt lands directly on the target `Finished week`.
-3. **Update `DayPlanBody.tsx`:** Replace the static `"Weekly review due Sunday"` string with live footer status, wire the review prompt into the shared single-prompt slot, and render the dismissible `One change` focus line.
-4. **Add 1-shot Monday desktop notification & Playwright tests:** Dedupe notification by `notifiedWeekStart`, and verify all four states, `Skip older weeks` non-destructive recovery, deep-link selection, and `One change` dismissal in Playwright.
+1. **Prompt slot refactor:** move the slot record into `src/lib/prompt-slot.ts`, add `slotCandidates`, rename the store adapter to `prompt-store.ts`. No behavior change: the existing drift tests stay green.
+2. **Pure selector and stores:** `review-weeks.ts` (shared week status, the adjacency `commitmentForWeek`), `review-nudge.ts` (`selectReviewNudge`, last week's status, `One change`, state transitions), review-aware slot records. Pure-Node tests with fixed dates.
+3. **Strip, footer and `One change` UI:** `ReviewNudgeStrip`, the footer button, the `One change` line, `today.css`.
+4. **Day plan wiring:** the arbiter order, `Not this week`, the 2-day cap, handled-elsewhere, navigation; Playwright E2E with a pinned clock; regenerated darwin and linux visual baselines.
+5. **Docs:** a section in `docs/design-system.md`, `CONTEXT.md` (`Prompt slot`, `One change`), the persistence rules key table; status Built.

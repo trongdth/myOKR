@@ -38,18 +38,43 @@ import {
 import {
   applySnooze,
   formatDayLabel,
+  selectDriftNudge,
+  snoozeKey,
+  type DriftNudge,
+  type SnoozeState,
+} from '../lib/drift-nudge';
+import {
+  DRIFT_PROMPT,
+  REVIEW_PROMPT,
+  pickSlotPrompt,
+  pinnedPrompt,
   recordDismissed,
   recordHandled,
   recordRescued,
   recordShown,
-  selectDriftNudge,
-  slotStatus,
-  snoozeKey,
-  type DriftNudge,
+  slotCandidates,
+  type SlotPromptId,
   type SlotState,
-  type SnoozeState,
-} from '../lib/drift-nudge';
-import { loadSlot, loadSnoozes, saveSlot, saveSnoozes } from '../lib/drift-nudge-store';
+} from '../lib/prompt-slot';
+import {
+  activeOneChange,
+  hideOneChange,
+  lastWeekStatus,
+  recordReviewDismissed,
+  recordReviewShown,
+  selectReviewNudge,
+  type LastWeekState,
+  type ReviewNudge,
+  type ReviewNudgeState,
+} from '../lib/review-nudge';
+import {
+  loadReviewNudgeState,
+  loadSlot,
+  loadSnoozes,
+  saveReviewNudgeState,
+  saveSlot,
+  saveSnoozes,
+} from '../lib/prompt-store';
 import {
   clampPct,
   computeCyclePaceSnapshot,
@@ -70,14 +95,27 @@ import { useSession } from './session/SessionProvider';
 import NowCard from './today/NowCard';
 import UpNextCard from './today/UpNextCard';
 import DriftNudgeStrip from './today/DriftNudgeStrip';
+import ReviewNudgeStrip from './today/ReviewNudgeStrip';
+import OneChangeLine from './today/OneChangeLine';
 import LoadingState from './shared/LoadingState';
 import { EmptyState } from './shared/EmptyState';
 import '../styles/today.css';
 
-/** The slot id of this RFC's prompt (RFC 0003/0004 add their own). */
-const DRIFT_PROMPT = 'drift';
+/**
+ * The prompts this view can show in the slot, highest priority first (RFC 0004's
+ * cold-start prompt goes in front when it ships).
+ */
+const SLOT_PRIORITY: readonly SlotPromptId[] = [REVIEW_PROMPT, DRIFT_PROMPT];
 /** How long the confirmation stays where the strip was. */
 const SLOT_CONFIRM_MS = 5000;
+
+/** The Current cycle footer: last week's review status, never a count (RFC 0003). */
+const REVIEW_FOOTER: Record<LastWeekState, string> = {
+  due: 'Last week is ready to review',
+  draft: "Finish last week's review",
+  reviewed: 'Last week reviewed',
+  not_eligible: 'Weekly review',
+};
 
 /**
  * The reordered visible queue, then any planned id that is not shown yet (for
@@ -142,6 +180,26 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   // short confirmation that replaces the strip after an action.
   const [slotState, setSlotState] = useState<SlotState>(() => loadSlot());
   const [snoozes, setSnoozes] = useState<SnoozeState>(() => loadSnoozes());
+  // RFC 0003: the weekly review prompt's shown days, Not this week, and the
+  // week whose One change line is hidden.
+  const [reviewState, setReviewState] = useState<ReviewNudgeState>(() => loadReviewNudgeState());
+  // State first, then the device-local write (rule 3): the stores never throw.
+  const persistSlot = useCallback((next: SlotState) => {
+    setSlotState(next);
+    saveSlot(next);
+  }, []);
+  const persistReviewState = useCallback((next: ReviewNudgeState) => {
+    setReviewState(next);
+    saveReviewNudgeState(next);
+  }, []);
+  // Closing myOKR only hides it to the tray, where Day plan stays mounted: a
+  // prompt counts as shown only while someone can see the window.
+  const [pageVisible, setPageVisible] = useState(() => document.visibilityState !== 'hidden');
+  useEffect(() => {
+    const onVisibility = () => setPageVisible(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
   const [slotConfirm, setSlotConfirm] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const [driftBusy, setDriftBusy] = useState(false);
@@ -448,7 +506,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   };
 
   const handleNavigateToReview = () => {
-    navigateToSection('review');
+    navigateToSection('weekly-review');
   };
 
   const handleNavigateToHabits = () => {
@@ -529,6 +587,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     setLockedNudge(null); // a starter form opened yesterday must not hold today's slot
     setSlotState(loadSlot());
     setSnoozes(loadSnoozes());
+    setReviewState(loadReviewNudgeState());
     compute().catch(err => {
       console.error('Failed to recompute the day plan for a new day:', err);
     });
@@ -560,15 +619,41 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     };
   }, [refreshDay]);
 
-  // Select only from fresh data: today's plan state, and a loaded session
-  // (a Session task restored late would otherwise flip the pinned key result).
-  const driftReady = !isLoading && !sessionLoading && !!settings && planDate === todayStr;
+  // Select only from fresh data: today's plan state, the loaded cycles, key
+  // results and reviews, and a loaded session (a Session task restored late
+  // would otherwise flip the pinned key result). The slot picks once a day, so
+  // a prompt must never win just because a higher one's data was still loading.
+  const slotReady = !isLoading && !sessionLoading && !!settings && planDate === todayStr;
 
-  const driftNudge = useMemo<DriftNudge | null>(() => {
-    if (!driftReady || !settings || !activeCycle) return null;
-    const slot = slotStatus(slotState, todayStr);
-    if (slot.kind === 'closed') return null;
-    if (slot.kind === 'pinned' && slot.promptId !== DRIFT_PROMPT) return null;
+  // Last week's review status drives the prompt and the Current cycle footer.
+  const lastWeek = useMemo(
+    () => lastWeekStatus({ todayISO: todayStr, cycles, objectives, keyResults, reviews }),
+    [todayStr, todayKey, cycles, objectives, keyResults, reviews],
+  );
+
+  // This week's One change, from last week's finished review (not a prompt).
+  const oneChange = useMemo(
+    () => activeOneChange(reviews, todayStr, reviewState),
+    [reviews, todayStr, todayKey, reviewState],
+  );
+
+  // The prompts the slot may show today, in priority order (empty until ready).
+  const slotPrompts = useMemo(
+    () => (slotReady ? slotCandidates(slotState, todayStr, SLOT_PRIORITY) : []),
+    [slotReady, slotState, todayStr, todayKey],
+  );
+
+  // RFC 0003: the weekly review prompt's offer for today.
+  const reviewOffer = useMemo<ReviewNudge | null>(() => {
+    if (!slotPrompts.includes(REVIEW_PROMPT)) return null;
+    const pinnedToday = pinnedPrompt(slotState, todayStr)?.promptId === REVIEW_PROMPT;
+    return selectReviewNudge(lastWeek, todayStr, reviewState, pinnedToday);
+  }, [slotPrompts, slotState, todayStr, lastWeek, reviewState]);
+
+  // RFC 0002: the drift nudge's offer for today.
+  const driftOffer = useMemo<DriftNudge | null>(() => {
+    if (!slotPrompts.includes(DRIFT_PROMPT) || !settings || !activeCycle) return null;
+    const pinned = pinnedPrompt(slotState, todayStr);
     const ranked = rankTasks(tasks, keyResults, settings, skippedIds, { krPaceMap: paceSnapshot.krPaceMap });
     return selectDriftNudge({
       todayISO: todayStr,
@@ -588,33 +673,45 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
       activeTaskId: sessionFocusTaskId,
       budgetUsedUp: getCompletedPomodorosToday(history) >= getDailyPomodoroBudget(settings),
       snoozes,
-      pinnedKrId: slot.kind === 'pinned' ? slot.krId : null,
+      pinnedKrId: pinned?.promptId === DRIFT_PROMPT ? pinned.krId : null,
     });
   }, [
-    driftReady, settings, activeCycle, slotState, todayStr, todayKey, tasks, keyResults, skippedIds,
+    slotPrompts, settings, activeCycle, slotState, todayStr, tasks, keyResults, skippedIds,
     paceSnapshot, cycles, objectives, habits, reviews, history, displayed, sessionFocusTaskId, snoozes,
   ]);
 
-  // The first time a nudge shows today, pin its key result: the slot keeps it
-  // all day, and when it stops qualifying nothing else takes its place.
-  useEffect(() => {
-    if (!driftNudge || slotStatus(slotState, driftNudge.dateISO).kind !== 'open') return;
-    const next = recordShown(slotState, driftNudge.dateISO, DRIFT_PROMPT, driftNudge.krId);
-    setSlotState(next);
-    saveSlot(next);
-  }, [driftNudge, slotState]);
+  // The arbiter: the highest prompt with something to offer takes the slot.
+  const slotPrompt = pickSlotPrompt(slotPrompts, { [REVIEW_PROMPT]: reviewOffer, [DRIFT_PROMPT]: driftOffer });
+  const reviewNudge = slotPrompt === REVIEW_PROMPT ? reviewOffer : null;
+  const driftNudge = slotPrompt === DRIFT_PROMPT ? driftOffer : null;
 
-  // The pinned key result got acted on elsewhere, or stopped qualifying: the
-  // slot is done for the day, even if that later reverses (a habit unticked,
-  // another Session task picked). Nothing else takes its place.
+  // The first time a prompt shows today, pin it: the slot keeps it all day,
+  // and when it stops qualifying nothing else takes its place. The review
+  // prompt also counts the day toward its two showings for the week. Only a
+  // visible window shows anything: a day spent hidden in the tray is not used.
   useEffect(() => {
-    if (!driftReady || driftNudge || lockedNudge) return;
-    const slot = slotStatus(slotState, todayStr);
-    if (slot.kind !== 'pinned' || slot.promptId !== DRIFT_PROMPT) return;
-    const next = recordHandled(slotState, todayStr);
-    setSlotState(next);
-    saveSlot(next);
-  }, [driftReady, driftNudge, lockedNudge, slotState, todayStr]);
+    if (!pageVisible) return;
+    if (reviewNudge) {
+      if (pinnedPrompt(slotState, reviewNudge.dateISO)) return;
+      persistSlot(recordShown(slotState, reviewNudge.dateISO, REVIEW_PROMPT, null));
+      persistReviewState(recordReviewShown(reviewState, reviewNudge));
+    } else if (driftNudge && !pinnedPrompt(slotState, driftNudge.dateISO)) {
+      persistSlot(recordShown(slotState, driftNudge.dateISO, DRIFT_PROMPT, driftNudge.krId));
+    }
+  }, [pageVisible, reviewNudge, driftNudge, slotState, reviewState, persistSlot, persistReviewState]);
+
+  // The pinned prompt got acted on elsewhere, or stopped qualifying (a review
+  // drafted or finished in Progress, a key result worked on): the slot is done
+  // for the day, even if that later reverses (a habit unticked, another
+  // Session task picked). Nothing else takes its place. An open starter form
+  // keeps its drift nudge on screen meanwhile.
+  useEffect(() => {
+    if (!slotReady) return;
+    const pinned = pinnedPrompt(slotState, todayStr);
+    if (!pinned || pinned.promptId === slotPrompt) return;
+    if (pinned.promptId === DRIFT_PROMPT && lockedNudge) return;
+    persistSlot(recordHandled(slotState, todayStr));
+  }, [slotReady, slotPrompt, lockedNudge, slotState, todayStr, persistSlot]);
 
   useEffect(() => {
     if (!slotConfirm) return;
@@ -635,15 +732,19 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
   /** What the strip shows: the nudge its open starter form locked, else today's. */
   const shownNudge = lockedNudge ?? driftNudge;
 
+  /** Claim today's single slot action for a prompt computed on `dateISO`. */
+  const claimSlotDay = (dateISO: string): 'ok' | 'stale' | 'used' => {
+    if (refreshDay() || dateISO !== getLocalDateString()) return 'stale';
+    if (slotActedRef.current === dateISO) return 'used';
+    slotActedRef.current = dateISO;
+    return 'ok';
+  };
+
   /** Claim today's single slot action; false when stale or already used. */
   const claimSlotAction = (nudge: DriftNudge): boolean => {
-    if (refreshDay() || nudge.dateISO !== getLocalDateString()) {
-      setLockedNudge(null); // a form opened yesterday shows today's state instead
-      return false;
-    }
-    if (slotActedRef.current === nudge.dateISO) return false;
-    slotActedRef.current = nudge.dateISO;
-    return true;
+    const claim = claimSlotDay(nudge.dateISO);
+    if (claim === 'stale') setLockedNudge(null); // a form opened yesterday shows today's state instead
+    return claim === 'ok';
   };
 
   // After an action the strip unmounts. Focus goes to Start focus, which may
@@ -672,10 +773,9 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     if (focus) requestAnimationFrame(tryPendingFocus);
   };
 
-  const closeSlotAfterRescue = (dateISO: string) => {
-    const next = recordRescued(slotState, dateISO);
-    setSlotState(next);
-    saveSlot(next);
+  /** A prompt's action was taken: the slot closes for the day. */
+  const closeSlotAfterRescue = (dateISO: string, promptId: SlotPromptId) => {
+    persistSlot(recordRescued(slotState, dateISO, promptId));
   };
 
   /** Today's planned ids as they stand (the saved plan, else what is shown). */
@@ -719,7 +819,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
 
   const handleDriftShowHabit = (habitId: string, habitName: string) => {
     if (!shownNudge || !claimSlotAction(shownNudge)) return;
-    closeSlotAfterRescue(shownNudge.dateISO);
+    closeSlotAfterRescue(shownNudge.dateISO, DRIFT_PROMPT);
     if (displayed.length === 0) {
       // An empty plan shows no Habits panel: the Habits screen points at the
       // row instead (this view unmounts, so no confirmation here).
@@ -740,7 +840,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     const ids = plannedIdsNow();
     const over = overBudget(ids.includes(taskId) ? ids : [...ids, taskId]);
     queueForToday(taskId);
-    closeSlotAfterRescue(shownNudge.dateISO);
+    closeSlotAfterRescue(shownNudge.dateISO, DRIFT_PROMPT);
     const where = ids.length === 0 ? 'today' : 'Up next';
     announce(`Added "${taskTitle}" to ${where}${over ? ", over today's budget" : ''}.`, 'start');
     compute().catch(err => {
@@ -763,8 +863,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
 
   /** Nothing was saved: give the slot back so the nudge can be used again. */
   const giveSlotBack = (slotBefore: SlotState, message: string) => {
-    setSlotState(slotBefore);
-    saveSlot(slotBefore);
+    persistSlot(slotBefore);
     slotActedRef.current = null;
     announce(message, null);
     // The strip comes back: put focus on its first action, not the page body.
@@ -775,7 +874,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     if (!shownNudge || !claimSlotAction(shownNudge)) return;
     const krId = shownNudge.krId;
     const slotBefore = slotState;
-    closeSlotAfterRescue(shownNudge.dateISO);
+    closeSlotAfterRescue(shownNudge.dateISO, DRIFT_PROMPT);
     announce(`Moved "${taskTitle}" to this cycle.`, 'any');
     // In place (rule 11); on success assignTaskKeyResults fires myokr-data-synced itself.
     assignTaskKeyResults({ [taskId]: krId }).catch(async err => {
@@ -822,7 +921,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     // (session state follows), queue its id, then fire one sync event.
     setDriftBusy(true);
     const slotBefore = slotState;
-    closeSlotAfterRescue(nudge.dateISO);
+    closeSlotAfterRescue(nudge.dateISO, DRIFT_PROMPT);
     const where = ids.length === 0 ? 'today' : 'Up next';
     announce(`Added "${title}" to ${where}${over ? ", over today's budget" : ''}.`, 'start');
     const finish = () => {
@@ -853,15 +952,40 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
     const nextSnoozes = applySnooze(snoozes, nudge.cycleId, nudge.krId, nudge.dateISO);
     setSnoozes(nextSnoozes);
     saveSnoozes(nextSnoozes);
-    const nextSlot = recordDismissed(slotState, nudge.dateISO);
-    setSlotState(nextSlot);
-    saveSlot(nextSlot);
+    const nextSlot = recordDismissed(slotState, nudge.dateISO, DRIFT_PROMPT);
+    persistSlot(nextSlot);
     const until = nextSnoozes.entries[snoozeKey(nudge.cycleId, nudge.krId)]?.snoozeUntil;
-    // The third dismissal in a row pauses the whole slot for a week: say so.
+    // The third dismissal in a row pauses drift nudges for a week: say so.
     const message = nextSlot.weeklyUntil
       ? `Nudges pause until ${formatDayLabel(nextSlot.weeklyUntil)}.`
       : `${nudge.krTitle} is hidden until ${until ? formatDayLabel(until) : 'tomorrow'}.`;
     announce(message, 'any');
+  };
+
+  // RFC 0003: Start review (or Continue review, Review last week) closes the
+  // slot for the day and opens the Weekly review, whose default selection is
+  // the most recent finished week: last week.
+  const handleReviewStart = () => {
+    const nudge = reviewNudge;
+    if (!nudge || claimSlotDay(nudge.dateISO) !== 'ok') return;
+    closeSlotAfterRescue(nudge.dateISO, REVIEW_PROMPT);
+    navigateToSection('weekly-review');
+  };
+
+  /** Not this week: the slot closes for the day and the prompt stays silent until a new last week. */
+  const handleReviewNotThisWeek = () => {
+    const nudge = reviewNudge;
+    if (!nudge || claimSlotDay(nudge.dateISO) !== 'ok') return;
+    persistReviewState(recordReviewDismissed(reviewState, nudge));
+    persistSlot(recordDismissed(slotState, nudge.dateISO, REVIEW_PROMPT));
+    announce('No review reminder this week.', 'any');
+  };
+
+  /** Hide this week's One change line; focus moves on so it never drops to the page body. */
+  const handleHideOneChange = () => {
+    persistReviewState(hideOneChange(reviewState, getLocalDateString()));
+    pendingFocusRef.current = 'any';
+    requestAnimationFrame(tryPendingFocus);
   };
 
   if (isLoading || !settings) return <LoadingState className="today-container" />;
@@ -889,10 +1013,18 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
       {/* Persistent polite live region: announcements survive the strip unmounting. */}
       <div className="today-live-region" role="status" aria-live="polite">{announcement}</div>
 
-      {/* RFC 0002 shared prompt slot: one prompt per day, above everything,
-          including the empty plan. */}
-      {slotConfirm && <div className="drift-nudge-confirm">{slotConfirm}</div>}
-      {shownNudge ? (
+      {/* Shared prompt slot: one prompt per day, above everything, including
+          the empty plan. RFC 0003's weekly review prompt, else RFC 0002's
+          drift nudge. */}
+      {slotConfirm && <div className="prompt-slot-confirm">{slotConfirm}</div>}
+      {reviewNudge ? (
+        <ReviewNudgeStrip
+          key={`${reviewNudge.dateISO}:${reviewNudge.weekStart}`}
+          nudge={reviewNudge}
+          onReview={handleReviewStart}
+          onNotThisWeek={handleReviewNotThisWeek}
+        />
+      ) : shownNudge ? (
         <DriftNudgeStrip
           key={`${shownNudge.dateISO}:${shownNudge.krId}`}
           nudge={shownNudge}
@@ -913,6 +1045,9 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
           onNotToday={handleDriftNotToday}
         />
       ) : null}
+
+      {/* RFC 0003: this week's One change, a quiet line under the slot. */}
+      {oneChange && <OneChangeLine text={oneChange} onHide={handleHideOneChange} />}
 
       {/* Empty State fallback when no tasks exist */}
       {displayed.length === 0 ? (
@@ -1185,10 +1320,10 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
                 </>
               )}
 
-              <div className="today-review-callout" onClick={handleNavigateToReview}>
-                <span>Weekly review due Sunday</span>
-                <ChevronRight size={13} />
-              </div>
+              <button type="button" className="today-review-callout" onClick={handleNavigateToReview}>
+                <span>{REVIEW_FOOTER[lastWeek.state]}</span>
+                <ChevronRight size={13} aria-hidden="true" />
+              </button>
             </div>
           </section>
         </>

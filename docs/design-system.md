@@ -262,12 +262,45 @@ cold-start, then RFC 0003 weekly review, then the RFC 0002 drift nudge).
   starter form is inline: input + `Add task` + `Cancel`; Enter and Escape act
   on the input only (ADR-0011).
 - **After an action:** the strip is replaced for 5 seconds by a plain
-  confirmation line (`.drift-nudge-confirm`); a visually hidden polite live
+  confirmation line (`.prompt-slot-confirm`, shared by every slot prompt); a visually hidden polite live
   region in `DayPlanBody` announces it, and focus moves to `Start focus`.
   `Show habit` highlights the habit's row with the focus tint
   (`--color-focus-soft` / `--color-focus-border`), not a status color.
 - **Responsive:** text and actions sit side by side and wrap; below 900px the
   actions (or the form) take the full width, right-aligned.
+
+### Weekly review prompt, footer and One change line (RFC 0003, 2026-12-13)
+
+The weekly review prompt is the slot's second prompt: after RFC 0004's
+cold-start prompt, before the drift nudge. It only ever asks about last week.
+
+- **Strip:** `.review-nudge` shares the drift strip's flat hairline card
+  (`--bg-card`, `--border-subtle`, 14px radius, no colored edge) through
+  grouped selectors, under its own class names. Title `Weekly review`
+  (`--text-body`, 600), then one sentence (`--text-sm`, `--text-secondary`):
+  `Last week is ready to review. It takes a few minutes.`, `Your weekly review
+  draft is ready to finish.`, or `Missed a few weeks? Start fresh with last
+  week.` Never a count of missed weeks, never a red overdue state.
+- **Actions:** ghost buttons (`.review-nudge-btn`, the drift button's style):
+  `Start review`, `Continue review` or `Review last week`, then `Not this
+  week`. `Start focus` stays the single primary action on Day plan. After
+  `Not this week` the slot's confirmation line (`No review reminder this
+  week.`) takes the strip's place for 5 seconds and is announced in the polite
+  live region; focus moves to `Start focus`.
+- **One change line:** `.today-one-change`, directly under the slot, full
+  width, a plain text row with no surface or border. `This week's one change:`
+  in `--text-muted`, the answer in `--text-secondary` (500), one line with an
+  ellipsis and the full text in its tooltip, then a 28px ghost icon button
+  (`X`, "Hide this week's one change") that hides it for the rest of the week.
+  It shows on the empty plan too, and it is not a prompt.
+- **Current cycle footer:** `.today-review-callout` is a `<button>` (it was a
+  clickable `div`) with the same `--text-sm` 500 `--color-primary` link styling,
+  a chevron, and a focus ring. Its copy names last week's state: `Last week is
+  ready to review`, `Finish last week's review`, `Last week reviewed`, or a
+  plain `Weekly review`.
+- **Responsive:** as the drift strip, below 900px the actions take the full
+  width, right-aligned. The footer moves with the Cycle panel (into the bottom
+  strip at 900–1100px).
 
 ## Icons
 

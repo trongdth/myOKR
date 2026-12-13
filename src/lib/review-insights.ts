@@ -13,7 +13,7 @@ import {
   type ReviewPrompt,
   type WeeklyReview,
 } from './okr-storage';
-import { isDraftReview } from './okr-storage';
+import { isDraftReview } from './review-weeks';
 import { computeWeekTaskPomos, type DailyRecord, type PomodoroTask } from './pomodoro-storage';
 import type { Habit } from './habit-storage';
 
@@ -367,14 +367,4 @@ export function buildReflectPrompts(input: ReviewInsightsInput): ReviewPrompt[] 
 
   prompts.push({ id: 'prompt-one-change', type: 'one_change', text: 'One change for next week?', answer: '' });
   return prompts.slice(0, 3);
-}
-
-// The IMMEDIATELY previous completed week's One change answer — the "Last
-// week you committed to…" line on this week's glance (decision 7: next
-// week's glance, never an older week's). Drafts never count; a blank answer
-// in the immediately previous review shows nothing.
-export function previousWeekCommitment(reviews: WeeklyReview[], weekStart: string): string | null {
-  const [latest] = completedReviewsBefore(reviews, weekStart);
-  if (!latest) return null;
-  return latest.prompts?.find(p => p.type === 'one_change' && p.answer.trim())?.answer.trim() ?? null;
 }

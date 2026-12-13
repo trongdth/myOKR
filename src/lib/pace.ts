@@ -99,6 +99,13 @@ export function diffDays(a: string, b: string): number {
   return Math.round((toUtc(b) - toUtc(a)) / DAY_MS);
 }
 
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** A bare local calendar date, 'YYYY-MM-DD' (device-local stores validate with it). */
+export function isDateKey(v: unknown): v is string {
+  return typeof v === 'string' && DATE_KEY_RE.test(v);
+}
+
 export function addDaysStr(dateStr: string, days: number): string {
   return new Date(toUtc(dateStr) + days * DAY_MS).toISOString().slice(0, 10);
 }
