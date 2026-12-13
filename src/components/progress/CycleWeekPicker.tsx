@@ -2,7 +2,8 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, ChevronRight, Search } from 'lucide-react';
 import { getExclusiveCycleMondays } from '../../lib/cycle-windows';
-import { cycleDisplayName, findReviewForWeek, isDraftReview, type OKRCycle, type WeeklyReview } from '../../lib/okr-storage';
+import { cycleDisplayName, type OKRCycle, type WeeklyReview } from '../../lib/okr-storage';
+import { isFinishedWeek, weekEndOf, weekReviewState } from '../../lib/review-weeks';
 import { formatWeekSpan } from './ProgressTabStrip';
 
 // The Weekly review tab's two-level selector (second grilling round, amended
@@ -39,12 +40,6 @@ interface CycleRowData {
   completed: number;
   meta: string;
   enabled: boolean; // has at least one finished week
-}
-
-function endOfWeek(monday: string): string {
-  const d = new Date(`${monday}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + 6);
-  return d.toISOString().slice(0, 10);
 }
 
 /** Token-AND haystack for search: every date in the span, so "14 Apr" finds
@@ -94,17 +89,17 @@ export default function CycleWeekPicker({
       .map(cycle => {
         const mondays = getExclusiveCycleMondays(cycle);
         const weeks: WeekRowData[] = mondays.map((monday, i) => {
-          const weekEnd = endOfWeek(monday);
-          const found = findReviewForWeek(reviews, monday);
+          const weekEnd = weekEndOf(monday);
+          const state = weekReviewState(reviews, monday);
           return {
             weekStart: monday,
             weekEnd,
             span: formatWeekSpan(monday),
             index: i + 1,
             total: mondays.length,
-            finished: weekEnd < todayStr,
-            draft: !!found && isDraftReview(found),
-            reviewed: !!found && !isDraftReview(found),
+            finished: isFinishedWeek(monday, todayStr),
+            draft: state === 'draft',
+            reviewed: state === 'reviewed',
             isThisWeek: monday <= todayStr && todayStr <= weekEnd,
           };
         });
@@ -438,7 +433,7 @@ export function defaultReviewSelection(
   for (const cycle of ordered) {
     const mondays = getExclusiveCycleMondays(cycle);
     for (let i = mondays.length - 1; i >= 0; i--) {
-      if (endOfWeek(mondays[i]) < todayStr) {
+      if (isFinishedWeek(mondays[i], todayStr)) {
         return { cycleId: cycle.id, weekStart: mondays[i] };
       }
     }

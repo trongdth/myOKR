@@ -3,6 +3,7 @@
 
 import { getAutomergeDoc, updateAutomergeDoc, sanitizeForAutomerge } from './automerge-storage';
 import { toLocalDateKey } from './pace';
+import { findReviewForWeek, isDraftReview } from './review-weeks';
 import { generateId } from './pomodoro-storage';
 import type { PomodoroTask, DailyRecord } from './pomodoro-storage';
 import type { Habit } from './habit-storage';
@@ -124,11 +125,9 @@ export interface WeeklyReview {
   };
 }
 
-// A draft is an autosaved, unfinished review; only finished reviews drive KR
-// sync, the progress-over-time chart, and at-risk streaks (ADR-0019).
-export function isDraftReview(review: WeeklyReview): boolean {
-  return !review.completedAt;
-}
+// Week-level review helpers live in the pure review-weeks.ts (shared with the
+// Day plan weekly review prompt); re-exported for existing importers.
+export { findReviewForWeek, isDraftReview };
 
 // ===== HELPERS =====
 
@@ -727,18 +726,6 @@ export async function saveReviews(reviews: WeeklyReview[]): Promise<void> {
   await updateAutomergeDoc('Update reviews', (d) => {
     d.reviews = sanitizeForAutomerge(reviews);
   });
-}
-
-// Completed review wins; a week's draft is the fallback. At most one of each
-// exists per week (upserts dedupe by weekStartDate).
-export function findReviewForWeek(reviews: WeeklyReview[], weekStart: string): WeeklyReview | null {
-  let draft: WeeklyReview | null = null;
-  for (const r of reviews) {
-    if (r.weekStartDate !== weekStart) continue;
-    if (!isDraftReview(r)) return r;
-    draft = draft ?? r;
-  }
-  return draft;
 }
 
 // Autosave path: writes the draft at its index in d.reviews (persistence rule

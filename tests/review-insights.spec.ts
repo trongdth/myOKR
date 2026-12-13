@@ -219,6 +219,19 @@ test.describe('review-insights', () => {
     }, { reviews: none.reviews, weekStart: WEEK_START });
     expect(empty).toBeNull();
   });
+
+  test('previousWeekCommitment: a skipped or only drafted week shows nothing, never an older commitment (RFC 0003)', async ({ page }) => {
+    // The week right before (06-01) was not reviewed; the older 05-25 review has an answer.
+    const old = { id: 'p-old', type: 'one_change', text: 'One change for next week?', answer: 'Old commitment' };
+    const withOld = (reviews: any[]) => reviews.map((r: any) => (r.id === 'r0' ? { ...r, prompts: [old] } : r));
+    const skipped = withOld(makeFixture().reviews.filter((r: any) => r.id !== 'r1'));
+    const drafted = withOld(makeFixture().reviews.map((r: any) => (r.id === 'r1' ? { ...r, completedAt: undefined } : r)));
+    const results = await page.evaluate(async ({ skipped, drafted, weekStart }) => {
+      const mod = await import('/src/lib/review-insights.ts') as any;
+      return [mod.previousWeekCommitment(skipped, weekStart), mod.previousWeekCommitment(drafted, weekStart)];
+    }, { skipped, drafted, weekStart: WEEK_START });
+    expect(results).toEqual([null, null]);
+  });
 });
 
 test.describe('habits % window', () => {

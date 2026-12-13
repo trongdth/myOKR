@@ -113,3 +113,43 @@ test.describe('prompt slot day record', () => {
     expect(parseSlot(JSON.stringify({ v: 9 }))).toEqual(EMPTY_SLOT);
   });
 });
+
+test.describe('the weekly backoff is drift-only (RFC 0003)', () => {
+  test("a review dismissal neither counts toward nor breaks the drift nudge's streak", () => {
+    let s = EMPTY_SLOT;
+    s = recordDismissed(recordShown(s, '2026-06-08', DRIFT_PROMPT, 'kr-a'), '2026-06-08');
+    s = recordDismissed(recordShown(s, '2026-06-09', REVIEW, null), '2026-06-09', REVIEW);
+    s = recordDismissed(recordShown(s, '2026-06-10', DRIFT_PROMPT, 'kr-a'), '2026-06-10');
+    expect(s.dismissStreak).toBe(2);
+    expect(s.weeklyUntil).toBeNull();
+    s = recordDismissed(recordShown(s, '2026-06-11', DRIFT_PROMPT, 'kr-a'), '2026-06-11');
+    expect(s.weeklyUntil).toBe('2026-06-18');
+  });
+
+  test('an ignored review day is neutral too; an ignored drift day still breaks the streak across it', () => {
+    let s = EMPTY_SLOT;
+    s = recordDismissed(recordShown(s, '2026-06-08', DRIFT_PROMPT, 'kr-a'), '2026-06-08');
+    s = recordDismissed(recordShown(s, '2026-06-09', DRIFT_PROMPT, 'kr-a'), '2026-06-09');
+    s = recordShown(s, '2026-06-10', REVIEW, null); // shown, ignored
+    s = recordDismissed(recordShown(s, '2026-06-11', DRIFT_PROMPT, 'kr-a'), '2026-06-11');
+    expect(s.weeklyUntil).toBe('2026-06-18');
+
+    let b = EMPTY_SLOT;
+    b = recordDismissed(recordShown(b, '2026-06-08', DRIFT_PROMPT, 'kr-a'), '2026-06-08');
+    b = recordShown(b, '2026-06-09', DRIFT_PROMPT, 'kr-a'); // ignored
+    b = recordShown(b, '2026-06-10', REVIEW, null);
+    b = recordDismissed(recordShown(b, '2026-06-11', DRIFT_PROMPT, 'kr-a'), '2026-06-11');
+    expect(b.dismissStreak).toBe(1);
+  });
+
+  test('a review shown or acted on during the backoff neither extends nor ends it', () => {
+    let s = EMPTY_SLOT;
+    for (const day of ['2026-06-10', '2026-06-11', '2026-06-12']) {
+      s = recordDismissed(recordShown(s, day, DRIFT_PROMPT, 'kr-a'), day);
+    }
+    s = recordRescued(recordShown(s, '2026-06-15', REVIEW, null), '2026-06-15', REVIEW);
+    expect(s.weeklyUntil).toBe('2026-06-19');
+    expect(s.dismissStreak).toBe(3);
+    expect(slotCandidates(s, '2026-06-16', [REVIEW, DRIFT_PROMPT])).toEqual([REVIEW]);
+  });
+});

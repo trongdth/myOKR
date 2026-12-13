@@ -95,24 +95,21 @@ export function pinnedPrompt(state: SlotState, todayISO: string): { promptId: st
 }
 
 /**
- * The first showing of a new day. In the weekly backoff each showing waits a
- * week whatever happens next (only a rescue ends the backoff). Outside it, an
- * earlier day that was shown but not dismissed breaks the dismissal streak:
- * "in a row" counts the days the slot was shown.
+ * The first showing of a new day. The weekly backoff belongs to the drift
+ * nudge alone (RFC 0003): in it, each drift showing waits a week whatever
+ * happens next (only a rescue ends the backoff). Outside it, an earlier drift
+ * day that was shown but not dismissed breaks the dismissal streak: "in a row"
+ * counts the days the drift nudge was shown. Another prompt's day is neutral,
+ * but settles that break first, since its record replaces the drift day's.
  */
 export function recordShown(state: SlotState, todayISO: string, promptId: string, krId: string | null): SlotState {
+  const shown = { ...state, date: todayISO, promptId, krId, outcome: 'shown' as const };
   if (state.weeklyUntil) {
-    return { ...state, date: todayISO, promptId, krId, outcome: 'shown', weeklyUntil: addDaysStr(todayISO, BACKOFF_DAYS) };
+    return promptId === DRIFT_PROMPT ? { ...shown, weeklyUntil: addDaysStr(todayISO, BACKOFF_DAYS) } : shown;
   }
-  const brokeStreak = state.date !== todayISO && (state.outcome === 'shown' || state.outcome === 'handled');
-  return {
-    ...state,
-    date: todayISO,
-    promptId,
-    krId,
-    outcome: 'shown',
-    dismissStreak: brokeStreak ? 0 : state.dismissStreak,
-  };
+  const driftDayUndismissed = state.date !== todayISO && state.promptId === DRIFT_PROMPT
+    && (state.outcome === 'shown' || state.outcome === 'handled');
+  return { ...shown, dismissStreak: driftDayUndismissed ? 0 : state.dismissStreak };
 }
 
 /** The pinned key result was acted on elsewhere: done for today, no rescue or dismissal counted. */
@@ -120,13 +117,22 @@ export function recordHandled(state: SlotState, todayISO: string): SlotState {
   return { ...state, date: todayISO, outcome: 'handled' };
 }
 
-/** A rescue closes the slot for today and ends any backoff. */
-export function recordRescued(state: SlotState, todayISO: string): SlotState {
+/**
+ * A rescue closes the slot for today; a drift rescue also ends any backoff.
+ * `promptId` defaults to the prompt the slot holds today.
+ */
+export function recordRescued(state: SlotState, todayISO: string, promptId = state.promptId ?? DRIFT_PROMPT): SlotState {
+  if (promptId !== DRIFT_PROMPT) return { ...state, date: todayISO, outcome: 'rescued' };
   return { ...state, date: todayISO, outcome: 'rescued', dismissStreak: 0, weeklyUntil: null };
 }
 
-/** A dismissal closes the slot for today; the third in a row starts the weekly backoff. */
-export function recordDismissed(state: SlotState, todayISO: string): SlotState {
+/**
+ * A dismissal closes the slot for today; the drift nudge's third in a row
+ * starts its weekly backoff. Other prompts keep their own caps, so their
+ * dismissals leave the streak alone.
+ */
+export function recordDismissed(state: SlotState, todayISO: string, promptId = state.promptId ?? DRIFT_PROMPT): SlotState {
+  if (promptId !== DRIFT_PROMPT) return { ...state, date: todayISO, outcome: 'dismissed' };
   const dismissStreak = state.dismissStreak + 1;
   return {
     ...state,

@@ -6,9 +6,11 @@
  */
 import { parseSnoozes, type SnoozeState } from './drift-nudge';
 import { parseSlot, type SlotState } from './prompt-slot';
+import { parseReviewNudgeState, type ReviewNudgeState } from './review-nudge';
 
 const SNOOZE_KEY = 'myokr_drift_nudge_dismissed';
 const SLOT_KEY = 'myokr_day_plan_prompt';
+const REVIEW_KEY = 'myokr_review_nudge_state';
 
 const memory = new Map<string, string>();
 
@@ -45,4 +47,12 @@ export function loadSlot(): SlotState {
 
 export function saveSlot(state: SlotState): void {
   write(SLOT_KEY, state);
+}
+
+export function loadReviewNudgeState(): ReviewNudgeState {
+  return parseReviewNudgeState(read(REVIEW_KEY));
+}
+
+export function saveReviewNudgeState(state: ReviewNudgeState): void {
+  write(REVIEW_KEY, state);
 }

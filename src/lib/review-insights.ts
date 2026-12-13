@@ -13,7 +13,7 @@ import {
   type ReviewPrompt,
   type WeeklyReview,
 } from './okr-storage';
-import { isDraftReview } from './okr-storage';
+import { commitmentForWeek, isDraftReview } from './review-weeks';
 import { computeWeekTaskPomos, type DailyRecord, type PomodoroTask } from './pomodoro-storage';
 import type { Habit } from './habit-storage';
 
@@ -369,12 +369,11 @@ export function buildReflectPrompts(input: ReviewInsightsInput): ReviewPrompt[] 
   return prompts.slice(0, 3);
 }
 
-// The IMMEDIATELY previous completed week's One change answer — the "Last
-// week you committed to…" line on this week's glance (decision 7: next
-// week's glance, never an older week's). Drafts never count; a blank answer
-// in the immediately previous review shows nothing.
+// The "Last week you committed to…" line on this week's glance: the One
+// change answered in the review of the week right before (decision 7: next
+// week's glance, never an older week's). A skipped or drafted week, or a blank
+// answer, shows nothing. The Day plan's One change line uses the same rule
+// (RFC 0003), so both surfaces agree.
 export function previousWeekCommitment(reviews: WeeklyReview[], weekStart: string): string | null {
-  const [latest] = completedReviewsBefore(reviews, weekStart);
-  if (!latest) return null;
-  return latest.prompts?.find(p => p.type === 'one_change' && p.answer.trim())?.answer.trim() ?? null;
+  return commitmentForWeek(reviews, weekStart);
 }
