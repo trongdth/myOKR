@@ -1,59 +1,63 @@
-# RFC 0004: Day 1–4 First-Win Activation & Cycle Cold-Start
+# RFC 0004: First-Win Activation & Cycle Cold-Start
 
 ## 1. Status & goal
 
-**Status:** Draft (Desktop-only; `mobile/` is out of scope; shares the `Day plan` prompt slot with [RFC 0002](./0002-drift-nudge-and-quick-rescue.md) and [RFC 0003](./0003-weekly-review-nudge-and-recovery.md))
+**Status:** Approved (Desktop-only; `mobile/` is out of scope; shares the `Day plan` prompt slot with [RFC 0002](./0002-drift-nudge-and-quick-rescue.md) and [RFC 0003](./0003-weekly-review-nudge-and-recovery.md), and amends both: see §6). Settled on 2026-12-13 in a four-round grilling session and four adversarial design reviews.
 
-This RFC guides new solo users and fresh monthly cycles to move their first key result above `0%` within days 1 to 4, before early drop-off sets in. It replaces passive empty states with a short setup loop that links one objective directly to today's first focus session or habit tick.
+This RFC helps a new solo user, and a user starting a new month, move their first key result above `0%` in the first days, with a short setup loop that ends in one real action. It replaces the dead-end empty `Day plan` with a setup the user can finish in one minute and a calm prompt for the first week.
 
 ## 2. Why
 
-Solo OKR workspaces suffer a sharp early drop-off: when a user's first key result stays at `0%`, most stop adding goals within 4 days. Three gaps in `myOKR` reinforce that cold-start cliff today:
+The working hypothesis is that a solo user whose first key result stays at `0%` stops adding goals within the first days. The app ships with zero telemetry, so this is a design assumption, not a measurement. Four gaps make that cliff steeper today:
 
-- **Passive walkthrough + empty dead end:** First launch shows three static schematic slides (`src/components/Walkthrough.tsx`) and drops the user onto `Day plan`, where `displayed.length === 0` (`DayPlanBody.tsx`, lines 315–323) collapses the entire screen into a generic `"No tasks in your daily plan"` box that hides both `Habits` and `Current cycle`.
-- **Manual default hides `myOKR`'s core advantage:** `NewObjectiveForm.tsx` (line 32) defaults every first key result to `'manual'`. Solo users rarely remember to update manual sliders by hand, whereas derived modes (`focus_pomodoros`, `completed_tasks`, `habit`) advance automatically from daily work.
-- **Month-2 cold start on `Cycle Cloning`:** Every new month starts at `0%`. In `OKRApp.tsx` (`handleCloneCycle`), cloning a cycle copies objectives and key results cleanly, but leaves the new month with zero starter tasks queued for Day 1.
+- **A passive walkthrough and a dead end:** first launch shows three static slides, then `Day plan` with no tasks replaces its whole body with `No tasks in your daily plan`, which hides `Habits` and `Current cycle`.
+- **The core advantage is hidden:** a new objective form defaults every key result to `manual`, which only moves when the user updates it by hand. Key results counted from focus sessions, finished tasks or habit ticks move by themselves.
+- **A new month starts empty and silent:** a user with last month's goals sees `No active objectives in current cycle.` and nothing else. Cycles are seeded one month ahead and `Day plan` falls back to the newest cycle, so a missing month is invisible.
+- **The last days of a month are a trap:** a cycle's span closes on its last Sunday (December 2026 closes on the 27th), and values are read only up to that day. A goal made on the 29th, in the calendar month, can never move.
 
 ## 3. How it works
 
-Activation focuses on one measurable milestone: **move one key result from `0%` to `>0%` on Day 1** using a derived action, and protect Days 1–4 of every new cycle from staying stuck at `0%`.
-
 ```mermaid
-flowchart LR
-  Entry["Fresh app or<br/>new cycle at 0%"] --> HasObj{"Active cycle has<br/>any objective?"}
-  HasObj -->|No| Setup["2-step First-Win Setup<br/>1. 1 Objective + 1 Derived KR<br/>2. 1 Starter Task or Habit"]
-  Setup --> Ready["Day plan opens with<br/>NOW task or Habit ready"]
-  HasObj -->|Yes, 0 tasks| Empty["Day plan keeps Cycle + Habits<br/>NOW slot offers starter task"]
-  HasObj -->|Yes, Days 1-4 all 0%| Cold["Shared prompt slot:<br/>Pick 1 short session to start"]
-  Ready --> Action["Complete 1 Pomodoro,<br/>finish 1 task, or tick 1 habit"]
-  Empty --> Action
-  Cold --> Action
-  Action --> Win["KR moves 0% -> >0%<br/>Single-shot First-Move note"]
+flowchart TD
+  Open["Day plan opens"] --> Which["Today's cycle: the cycle that<br/>holds today's week"]
+  Which --> HasGoals{"Does it have goals?"}
+  HasGoals -->|No| Brand{"No objectives and no tasks at all,<br/>setup not skipped?"}
+  Brand -->|Yes| Setup["First-Win setup opens in the NOW area"]
+  Brand -->|No| Panel["Current cycle panel:<br/>Copy last goals / Set a goal"]
+  HasGoals -->|Yes| Zero{"Every tracked key result at zero,<br/>in the 7-day window?"}
+  Zero -->|Yes| Cold["Cold-start prompt<br/>(slot priority 1)"]
+  Zero -->|No| Normal["Normal Day plan"]
+  Cold --> Act["One task, one session or one tick"]
+  Setup --> Act
+  Normal --> Act
+  Act --> Move["First progress line, once per cycle"]
 ```
 
 ### Flow & module boundaries
 
-1. **Preserve `Day plan` context when tasks are empty (`src/components/DayPlanBody.tsx`):**
-   - Stop replacing the whole dashboard with a blank `EmptyState` when `displayed.length === 0`.
-   - Keep the `Today` ring, `Focus streak`, `Habits`, and `Current cycle` panels visible.
-   - Inside the `NOW` area:
-     - If the active cycle has **0 objectives**: render a focused **First-Win Setup card** (`Set one goal for this month` -> opens the 2-step inline setup).
-     - If objectives exist but **0 open tasks** exist: render a compact starter card (`Add one 25-minute task for <first KR>` -> quick-creates a linked task via `appendTask` from RFC 0002 and promotes it to `NOW task`). Per RFC 0002's slot contract, this card renders inside the shared prompt slot, so an empty plan never shows two starter buttons.
-2. **2-step Interactive First-Win Setup (`src/components/today/FirstWinSetup.tsx`):**
-   - **Step 1 (One goal, auto-tracked):** Inputs for **1 Objective title** and **1 Key Result** with a derived `CompletionMode` selector pre-selected to `focus_pomodoros` (or `completed_tasks` / `habit`, with `manual` still selectable). Default small, reachable monthly target (`DEFAULT_KR_TARGET`).
-   - **Step 2 (One immediate action):**
-     - For `focus_pomodoros` / `completed_tasks` / `focus_hours`: pre-filled starter task input (`1` or `2` pomos, `bucket: 'today'`, `category: 'do'`, linked to the new KR). Saving writes the objective, KR, and task via `updateAutomergeDoc`, stages the task as `NOW task` in `TodayPlan`, and offers `Start first focus session`.
-     - For `habit`: creates and links the habit (`habitId` on the KR) so the user can tick Day 1 directly in the `Habits` panel.
-   - **Walkthrough cleanup:** Keep `Walkthrough.tsx` intact for `Help & tour` (`relaunchMode: true`). Remove the `Math.random() < 0.15` random re-show in `shouldShowWalkthrough` (`src/lib/okr-storage.ts`, line 803) so `seen` behaves predictably without surprise popups.
-3. **Day 1–4 Cold-Start Guardrail (`src/lib/first-win.ts` + `DayPlanBody.tsx`):**
-   - Pure selector checks whether the active cycle is inside its opening window (`elapsedDays <= 4`), has at least one objective/KR, and **every KR in the cycle is still at `0%`**. Count `elapsedDays` from the 1st of the cycle month, not from `CycleSpan.start`: a span can start up to 6 days before the 1st, while the cycle only becomes active on the 1st (see RFC 0002 §3).
-   - Renders in `DayPlanBody`'s shared single-prompt slot (priority #1, taking precedence during Days 1–4 before RFC 0002's 25% drift gate opens): `No progress logged yet this cycle. Run one short session to move your first key result.` with a direct `Start focus` or `Add starter task` CTA and a `Dismiss` button. RFC 0002's weekly backoff does not apply to this prompt (it is drift-only since [RFC 0003](./0003-weekly-review-nudge-and-recovery.md)); its own cap is one dismissal per cycle (`coldStartDismissedCycleId`).
-4. **Single-shot First-Move Confirmation (`0% -> >0%`):**
-   - When `myokr-data-synced` fires (after a Pomodoro finishes in `SessionView`, a task completes, or a habit ticks) and the active cycle transitions from all-zero to having its first KR `>0%`, show one calm, non-blocking inline notice (`First key result is moving: <KR title> is now N%.`) — once per cycle, auto-dismissing or dismissible, with zero confetti or badge gamification.
-5. **`Cycle Cloning` continuity (`src/components/OKRApp.tsx`):**
-   - After `handleCloneCycle` creates the next month's cloned objectives and KRs, show a lightweight inline follow-up bar on the new cycle: note how many `habit` KRs already stay wired automatically, and offer `Add a starter task` for the first non-habit KR so Day 1 of the next month is ready to run.
+1. **Which cycle is "this month" (`src/lib/month-cycle.ts`):** `Day plan`, `PlanDayModal` and the Focus tab label use the cycle that holds **today's week**. A week belongs to the month of its Sunday, so on Monday 28 December 2026 the cycle is January 2027. When that month has no cycle, the screen shows the `Current cycle` card of item 5 and the drift and cold-start prompts see no cycle. `Plan` and `Progress` keep `resolveCurrentCycle`. A month can hold twin cycles (two devices each made it before syncing); one rule picks among them everywhere: the cycle that has goals, then the oldest, then the lowest id.
+2. **`Day plan` keeps its panels (`DayPlanBody.tsx`):** the `Today` ring, `Focus streak`, `Habits`, `Current cycle` and the footer stay when no task is queued. The `NOW` area shows `Nothing queued for today.` with an inline starter form (`First step for <key result>`, `Add task`) and `Go to Tasks`. The form targets the first key result, in panel order, that a task can move, skipping one snoozed or acted on today. It is not a prompt: it steps aside only while the slot shows a prompt that offers a task rescue, and never while it holds text or focus.
+3. **First-Win setup (`src/components/today/FirstWinSetup.tsx`):** a card in the `NOW` grid area, two steps, each written when it finishes.
+   - **Step 1, one goal that tracks itself:** an objective, one key result and a target (`DEFAULT_KR_TARGET`). The mode defaults to `focus_pomodoros` here only; `NewObjectiveForm` keeps `manual`. `Next` writes the cycle (when the month has none), the objective and the key result in one write. For a habit key result the step also asks for the habit's name (prefilled from the title) and writes the habit and its link in the same write, and there is no step 2.
+   - **Step 2, one action now:** for focus and completed-task key results, one task (required title, 1 pomodoro, `do`, `today`, linked). `Start focus` stores the task and starts the session; `Save for later` adds it to the end of `Up next`. A manual key result has no step 2. While a session runs or is paused, only `Save for later` is offered.
+   - It opens by itself only when there are no objectives and no tasks at all and it was not skipped on this device. `Set a goal` on the `Current cycle` panel opens it any time; on a non-empty plan it covers the `NOW` card until saved or cancelled. `Skip` closes it in one click. Closing the first-launch walkthrough moves focus into it.
+4. **Cold-start prompt (`src/lib/first-win.ts`, slot priority 1):** the first prompt in the shared slot, ahead of the weekly review prompt and the drift nudge, and outside the drift weekly backoff.
+   - **When:** at least one tracked key result exists and every tracked one is still at zero. Tracked means focus and completed-task key results, and habit key results whose habit exists. Manual key results neither trigger nor block it.
+   - **Window:** days 1 to 7, counted from the later of the 1st of the cycle month and the earliest local creation date among the tracked key results. A user who installs on the 20th gets their own week, and the drift nudge takes over right after.
+   - **Cap:** at most 3 days per cycle, counting only days it was shown. `Not this cycle` ends it for the cycle. It is quiet while First-Win is open, and on the day setup was finished or skipped.
+   - **Actions:** RFC 0002's rescue ladder for the first qualifying tracked key result in panel order (`Show habit`, `Add to today`, `Move to this cycle`, `Add starter task`), skipping a key result already acted on today. Once the Pomodoro budget is used up, only habit key results are offered. The task a rescue adds becomes the `NOW` task; while a session runs or is paused it goes right after `NOW`.
+5. **`Current cycle` panel with no goals:** `<Month> has no goals yet.` with `Copy <Prev>'s goals` and `Set a goal`. Copy takes the goals of the most recent earlier cycle that has any into this month, creating the cycle when missing and reusing an empty one. It refuses a month that already has goals. While First-Win is open the card shows text only.
+6. **First-progress line:** one quiet line under the slot, the day the first tracked key result leaves zero, once per cycle, with a hide button. It is detected from the data, not from an event, and only for a cycle this device saw at zero first, so a user who already had progress never gets it.
+7. **Walkthrough:** the three-slide modal still shows on a first launch. The 15% random re-show is gone, and with it the `Don't show again` checkbox, because a seen tour never returns by itself. `Help & tour` opens it on demand.
 
-### Screen sketch (Day plan with 0 tasks, 0 objectives)
+| Surface | Copy |
+|---|---|
+| Cold-start strip | `<key result>` with a grey `Not started` label; `No progress yet this cycle.` then `One focus session gets it moving.` / `Finishing one task gets it moving.` / `One tick of <habit> gets it moving.`, then the rescue question; `Not this cycle`, then `No start reminder this cycle.` |
+| Empty plan | `Nothing queued for today.`, placeholder `First step for <key result>`, `Add task`, `Go to Tasks` |
+| No goals | `<Month> has no goals yet.`, `Copy <Prev>'s goals`, `Set a goal` |
+| First progress | `First progress this cycle: <key result>, 1 of 20 pomodoros.` |
+
+### Screen sketch (`Day plan`, new user, step 1)
 
 ```text
 +--------------------------------------------------+  +------------------+
@@ -70,38 +74,62 @@ flowchart LR
 
 ## 4. Data
 
-- **Automerge CRDT (`AppState`):** Zero schema changes.
-  - Existing `walkthroughState` (`'not_seen' | 'seen' | 'dismissed'`) keeps its exact type so `mobile/` and existing tests (`tests/walkthrough.spec.ts`, `src/mocks/store.ts`) stay valid.
-  - First-Win setup creates standard `Objective`, `KeyResult`, `PomodoroTask`, and/or `Habit` entries inside a single serialized `updateAutomergeDoc` call using `sanitizeForAutomerge`.
-- **`localStorage`:** One new device-local key, wrapped in `try/catch` (Persistence Rule 8):
-  - `myokr_first_win_state`:
-    ```json
-    {
-      "dismissedSetup": false,
-      "coldStartDismissedCycleId": "cycle-2026-12",
-      "celebratedCycleId": "cycle-2026-12"
-    }
-    ```
-- **Mobile (`mobile/`):** Out of scope. No Automerge schema changes are introduced.
+- **Automerge CRDT (`AppState`):** zero schema changes. `walkthroughState` keeps its type (`'not_seen' | 'seen' | 'dismissed'`). Every create is an in-place write inside one `updateAutomergeDoc` (`src/lib/okr-storage.ts`):
+  - `createGoal`: an objective and its first key result (and a habit with its link) into a cycle by id, or into a month's cycle, found or created;
+  - `appendKeyResult`, `ensureCycleForMonth`, `appendClonedCycle`, `copyGoalsToMonth`;
+  - `ensureCyclesExist` now pushes the defaults into an existing empty list.
+
+  Each helper decides from the doc, not from the caller's state; aborts when something it was told about is gone; skips an id that is already stored, so a retry adds nothing; passes every pushed element through `sanitizeForAutomerge`; and returns the lists it stored. The `Objectives` screen's create paths (new objective, new blank cycle, add key result, clone) use them too.
+- **`localStorage`:** one new device-local key, wrapped in `try/catch` with an in-memory fallback (Rule 8): `myokr_first_win_state`, `{ v: 1, setupDone, handledOn, coldStart: { month, shownOn, dismissed }, zeroSeen: { month, date }, firstMove: { month, krId, value, date, hidden } }`. Months are `YYYY-MM` keys of the cycle month. Each field is read on its own, and anything unreadable reads as empty (which can never fire the first-progress line, since that needs a zero sighting first).
+- **Mobile (`mobile/`):** out of scope, and no schema changes. Known risk, tracked separately as follow-up 07 of RFC 0002: mobile saves replace whole lists, so a phone write made before it syncs can orphan an in-place desktop write. For this RFC the visible symptoms are a key result that vanishes while its objective survives, a copied month that disappears, or mobile's `createNextCycle` dropping a month the desktop just made (the card then offers Copy again). RFC 0006's write tools must go through the same in-place helpers and the one-cycle-per-month rule.
 
 ## 5. Safety
 
-- **Persistence Rule 3 (UI never blocks on persistence):** Every `Skip`, `Dismiss`, or step transition updates UI state immediately and persists asynchronously with `.catch(console.error)`. This avoids repeating the historical walkthrough incident where a storage error locked the overlay open.
-- **Persistence Rule 1, 7 & 11:** Creating the starter objective/KR/task appends to `d.objectives`, `d.keyResults`, and `d.tasks` inside one `updateAutomergeDoc` callback with `sanitizeForAutomerge` (never overwriting root arrays with stale component state).
-- **Zero forced onboarding lock-in:** Users can skip First-Win setup in one click and land on the standard `Day plan` immediately. Returning users with existing data never see First-Win setup.
-- **Test harness compatibility:** Existing Playwright suites seed `walkthroughState: 'dismissed'` (`src/mocks/store.ts`) and seeded tasks; First-Win setup only triggers when `objectives.length === 0 && tasks.length === 0` (and not dismissed), so existing tests are not hijacked.
-- **Anti-bloat & Design-system compliance:** No confetti, no badges, no modal chains, no prose em-dashes in UI copy, sentence case everywhere, semantic tokens only, and no new keyboard shortcuts (ADR-0011).
+- **Rule 3 (UI never blocks on persistence):** `Skip`, `Not this cycle` and step transitions act first and persist after. Step 2 opens only after step 1 is confirmed stored, and `Start focus` shows a busy state rather than a dead button.
+- **Rules 1, 7 and 11:** creates push in place and never assign over a root list; every pushed element is sanitized; ids are chosen once per step, with a ref guard and a busy state on every button, so a double click adds nothing.
+- **Fatigue budget:** one prompt per day (the slot contract is unchanged); the cold-start prompt shows on at most 3 days per cycle and ends with one dismissal; the first-progress line shows once per cycle; First-Win does not reopen by itself after a skip.
+- **Honesty:** the cold-start copy never claims a lapse, a hint names what actually moves the key result, the first-progress line is derived from the data, and a key result that falls back to zero takes its line back.
+- **No forced onboarding:** every step skips in one click; a returning user with goals or tasks never sees First-Win by itself.
+- **Failure modes:** a write that finds its cycle, objective or source gone writes nothing and the screen reloads from the doc. A month that already has goals refuses a copy. A form left open past midnight re-checks its target month when saved.
+- **Test harness:** the mock environment seeds `myokr_first_win_state` as done for the seeded month, so default-seed specs and baselines do not show the new surfaces.
+- **Design system:** semantic tokens only, sentence case, no em-dashes in copy, no new keyboard shortcuts (ADR-0011), ghost buttons except First-Win's `Start focus`, and still one primary action per screen.
 
-## 6. Open questions
+## 6. Settled decisions and amendments
 
-1. **`NewObjectiveForm.tsx` default mode:** Should `NewObjectiveForm.tsx` (line 32) also change its default KR mode from `'manual'` to `'focus_pomodoros'` (or `'completed_tasks'`) for all new objectives, or keep `'manual'` in `Plan -> Objectives` and only default to a derived mode inside First-Win setup?
-2. **Walkthrough relationship:** On a true brand-new install (`walkthroughState === 'not_seen'`), should we still show the 3-slide `Walkthrough.tsx` modal first and then land on the inline First-Win card on `Day plan`, or replace the first-launch modal entirely with the inline First-Win card while keeping `Walkthrough.tsx` in `Help & tour`?
-3. **Cold-start day count:** Is `elapsedDays <= 4` (Days 1–4 of the cycle, matching the median Day-4 drop-off telemetry) the right window, or should it run through all of Week 1 (`elapsedDays <= 6`) until any KR moves above `0%`?
+**Settled on 2026-12-13:**
+
+1. "This month" is the cycle that holds today's week, for `Day plan`, `PlanDayModal` and the Focus tab label; `Plan` and `Progress` keep `resolveCurrentCycle`.
+2. A month with no goals shows the `Current cycle` card (Copy, Set a goal). The clone follow-up bar of the Draft is dropped.
+3. The empty plan keeps every panel; the starter form is not a prompt.
+4. First-Win setup: two steps, written step by step, `focus_pomodoros` by default inside setup only, a habit created in step 1, opens by itself only for a user with no objectives and no tasks.
+5. The walkthrough modal stays for a first launch; the random re-show and the checkbox go.
+6. The cold-start window is 7 days from the later of the 1st and the first tracked key result; at most 3 shown days; manual key results are ignored.
+7. Cold-start rescues and First-Win's `Start focus` task become the `NOW` task.
+8. The first-progress line is on `Day plan` only, once per cycle, from data.
+9. Cycle creates are in-place writes with one rule for twin months; edits and deletes in `OKRApp` stay as they are.
+10. Desktop only.
+
+**Amendments to built RFCs:**
+
+- **RFC 0002 §3.1 and §3.3.1:** the empty-plan starter card is not a slot prompt, and `Show habit` on an empty plan highlights the row in the `Habits` panel, which now stays. RFC 0002's rule that a rescue never replaces the `NOW` task is amended for the cold-start prompt and for First-Win only.
+- **RFC 0003 §3.4 and §6:** the footer shows on the empty plan. The cold-start prompt has its own cap: 3 shown days and one dismissal per cycle.
+- **RFC 0005:** the `Day plan` current cycle in its read model follows item 1.
+- **ADR-0021:** `DayPlanBody` and `PlanDayModal` still share `loadPaceInputs`, which now resolves today's cycle for both.
+
+**Deferred:**
+
+- Syncing before a copy or a first goal, to avoid two devices making the same month (components have no sync trigger; the twin rule covers what remains).
+- Showing background sync failures in Settings.
+- Cloning into the first empty or missing month, and deleting an empty twin cycle.
+- Moving `OKRApp`'s edits and deletes onto in-place writes.
+- Mobile's first sync, which still plain-merges a doc that has its own history.
 
 ## 7. Build steps
 
-1. **Add pure activation & first-move helpers (`src/lib/first-win.ts`):** Implement cold-start window detection, first-move (`0% -> >0%`) transition detection, and `localStorage` flag helpers with pure-Node unit tests.
-2. **Refactor `DayPlanBody.tsx` empty state:** Preserve `Today`, `Focus streak`, `Habits`, and `Current cycle` panels when `displayed.length === 0`; plug the Day 1–4 cold-start prompt into the shared prompt slot built by RFC 0002 (priority #1).
-3. **Build `FirstWinSetup.tsx` & atomic starter creation:** Implement the 2-step inline setup creating 1 Objective + 1 derived KR + 1 starter task/habit in one Rule-11 `updateAutomergeDoc` mutation, plus non-blocking `Skip` (Rule 3).
-4. **Add single-shot First-Move confirmation & `shouldShowWalkthrough` cleanup:** Show the once-per-cycle `0% -> >0%` notice on `Day plan` / `Session` and remove the 15% random re-show in `src/lib/okr-storage.ts`.
-5. **Add `Cycle Cloning` starter prompt (`src/components/OKRApp.tsx`) & Playwright tests:** Offer 1-click starter task creation after cloning a cycle, and add Playwright coverage for fresh-user First-Win, Rule-3 non-blocking dismiss, cold-start guardrail, and cycle-clone continuity.
+1. **Walkthrough cleanup:** remove the random re-show and the checkbox.
+2. **In-place writers:** `createGoal` and its siblings, `ensureCyclesExist`, the twin rule in `month-cycle.ts`, and the `Objectives` screen's create paths on them; red-first tests, two-device merge tests.
+3. **Rescue ladder:** move it from `drift-nudge.ts` into `kr-rescue.ts` so both prompts share it; no behavior change.
+4. **Pure rules (`first-win.ts`):** window, cold-start selection, starter target, copy source, first-progress detection and the state, with pure-Node tests on fixed dates; `COLD_START_PROMPT` in `prompt-slot.ts`; the store adapters.
+5. **Components:** `FirstWinSetup`, `NothingQueuedCard`, `CycleEmptyState`, `FirstMoveLine`, the cold-start variant of the strip, `kr-draft.css`.
+6. **`Day plan` wiring:** the panels always render; the slot order; today's cycle for `loadPaceInputs` and the Focus label; Playwright E2E with a pinned clock; updated empty-plan assertions; regenerated darwin and linux baselines.
+7. **Docs:** `docs/design-system.md`, the persistence rules key table, and the amendment notes above; status Built.
