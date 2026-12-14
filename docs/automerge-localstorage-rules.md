@@ -138,7 +138,8 @@ Finding an element by id inside a change goes through `plainId(el)` (`automerge-
   `tests/data-corruption.spec.ts` (rules 4–5), `tests/automerge-queue.spec.ts`
   (rules 1–2, 10), `tests/pomodoro-storage.spec.ts`, `tests/habit-storage.spec.ts` and
   `tests/habit-writes-in-place.spec.ts` and `tests/okr-writes-in-place.spec.ts`
-  (rule 11, including merges with another device's edits), `tests/sync-upload-failure.spec.ts` (a failed upload after a
+  (rule 11, including merges with another
+  device's edits), `tests/sync-upload-failure.spec.ts` (a failed upload after a
   merge still reloads views), `tests/migration.spec.ts`, `tests/walkthrough.spec.ts`
   (rule 3).
 - Playwright specs run in Node, so they can `import * as Automerge from
