@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
 /**
  * Visual regression for the 1a UI redesign. Snapshots are deterministic:
@@ -199,4 +199,170 @@ test.describe('Visual regression (1a redesign)', () => {
       mask: [page.locator('.timer-digits')],
     });
   });
+});
+
+/**
+ * RFC 0004's Day plan surfaces: First-Win setup, the empty plan's card, the Current
+ * cycle card of a month with no goals, the cold-start strip and the first-progress
+ * line, each at the three widths where Day plan re-stacks. The default seed is an
+ * existing user with a full plan, so each scene seeds its own data. The first load shows
+ * Help, so the mock's own data never meets Day plan and the device-local state it writes;
+ * the seeded reload is the page that is photographed.
+ */
+test.describe('Visual regression (RFC 0004 Day plan surfaces)', () => {
+  const AT = '2026-01-01T00:00:00.000Z';
+  const FRESH_STATE = { v: 1, setupDone: false, handledOn: null, coldStart: null, zeroSeen: null, firstMove: null };
+
+  interface Scene {
+    cycles?: unknown[];
+    objectives?: unknown[];
+    keyResults?: unknown[];
+    tasks?: unknown[];
+    habits?: unknown[];
+  }
+
+  const JAN = { id: 'c-jan', name: 'January 2026', month: 0, year: 2026, isActive: true, createdAt: AT };
+  const DEC = { id: 'c-dec', name: 'December 2025', month: 11, year: 2025, isActive: false, createdAt: '2025-12-01T00:00:00.000Z' };
+  const goal = (id: string, cycleId: string, title: string, order = 0) => ({ id, cycleId, title, order, createdAt: AT });
+  const kr = (id: string, objectiveId: string, title: string, mode: string, unit: string, target: number, extra: Record<string, unknown> = {}) => ({
+    id, objectiveId, title, targetValue: target, currentValue: 0, unit, confidence: 'not_set', completionMode: mode,
+    order: 0, createdAt: AT, updatedAt: AT, ...extra,
+  });
+  const task = (id: string, title: string, extra: Record<string, unknown> = {}) => ({
+    id, title, estimatedPomodoros: 2, completedPomodoros: 0, isCompleted: false, category: 'do', bucket: 'today',
+    createdAt: AT, todos: [], comments: [], ...extra,
+  });
+
+  async function open(page: Page, width: number, scene: Scene, firstWin: 'fresh' | 'mock') {
+    await page.setViewportSize({ width, height: 800 });
+    await page.addInitScript((ms) => {
+      const RealDate = Date;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      Date = class extends RealDate {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        constructor(...args: any[]) { super(...(args.length ? args : [ms])); }
+        static now() { return ms; }
+      } as unknown as DateConstructor;
+    }, FROZEN_MS);
+    await page.addInitScript((state) => {
+      if (window.sessionStorage.getItem('visual-open') !== null) return; // a reload of this page
+      window.sessionStorage.setItem('visual-open', '1');
+      window.localStorage.setItem('myokr_walkthrough_state', '"seen"');
+      window.localStorage.setItem('myokr_active_section', 'help');
+      if (state) window.localStorage.setItem('myokr_first_win_state', JSON.stringify(state));
+      else window.localStorage.removeItem('myokr_first_win_state'); // the mock writes its default at load
+    }, firstWin === 'fresh' ? FRESH_STATE : null);
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10000 });
+    await page.evaluate(async (data) => {
+      const okr = await import('/src/lib/okr-storage.ts');
+      const pomo = await import('/src/lib/pomodoro-storage.ts');
+      const habit = await import('/src/lib/habit-storage.ts');
+      await okr.saveCycles((data.cycles ?? []) as never);
+      await okr.saveObjectives((data.objectives ?? []) as never);
+      await okr.saveKeyResults((data.keyResults ?? []) as never);
+      await okr.saveReviews([]);
+      await habit.saveHabits((data.habits ?? []) as never);
+      await pomo.saveTasks((data.tasks ?? []) as never);
+      await pomo.saveHistory([]);
+      for (const key of ['myokr_today_plan', 'myokr_drift_nudge_dismissed', 'myokr_day_plan_prompt', 'myokr_review_nudge_state']) {
+        window.localStorage.removeItem(key);
+      }
+      window.localStorage.setItem('myokr_active_section', 'day-plan');
+    }, scene);
+    await page.reload();
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('.today-dashboard')).toBeVisible();
+    await page.waitForTimeout(500);
+  }
+
+  // Tighter than the older scenes (5%), which let a whole prompt strip appearing or going (3% of the pixels) pass,
+  // yet loose enough for antialiasing differences between the machine that rendered a baseline and the one that checks it.
+  const TOLERANCE = 0.01;
+  const shot = (page: Page, name: string) => expect(page).toHaveScreenshot(name, {
+    fullPage: true,
+    maxDiffPixelRatio: TOLERANCE,
+    mask: [page.locator('.timer-digits')],
+  });
+
+  for (const width of [1280, 1024, 860]) {
+    test(`first-win setup, step 1 @${width}`, async ({ page }) => {
+      await open(page, width, {}, 'fresh');
+      await expect(page.locator('.first-win')).toBeVisible();
+      await shot(page, `first-win-${width}.png`);
+    });
+
+    test(`empty plan @${width}`, async ({ page }) => {
+      await open(page, width, {
+        cycles: [JAN],
+        objectives: [goal('o1', 'c-jan', 'Ship the v2 retention loop')],
+        // Set up on Jan 14, so no weekly review is due yet and the slot is empty.
+        keyResults: [kr('k1', 'o1', 'Finish 20 focus pomodoros', 'focus_pomodoros', 'pomodoros', 20, { createdAt: '2026-01-14T10:00:00.000Z' })],
+      }, 'mock');
+      await expect(page.getByText('Nothing queued for today.')).toBeVisible();
+      await shot(page, `empty-plan-${width}.png`);
+    });
+
+    test(`new month with no goals @${width}`, async ({ page }) => {
+      await open(page, width, {
+        cycles: [DEC],
+        objectives: [goal('o-dec1', 'c-dec', 'Ship the v2 retention loop'), goal('o-dec2', 'c-dec', 'Get fit', 1)],
+        keyResults: [
+          kr('k-dec1', 'o-dec1', 'Finish 20 focus pomodoros', 'focus_pomodoros', 'pomodoros', 20),
+          kr('k-dec2', 'o-dec2', 'Run 12 times', 'manual', 'runs', 12),
+        ],
+        tasks: [task('t1', 'Write the launch notes'), task('t2', 'Review the open pull requests')],
+      }, 'mock');
+      // The Current cycle card is the surface under test; below the fold when the layout is one column.
+      const card = page.locator('.area-cycle');
+      await expect(card.getByText('January has no goals yet.')).toBeVisible();
+      await card.scrollIntoViewIfNeeded();
+      await expect(card).toHaveScreenshot(`new-month-${width}.png`, { maxDiffPixelRatio: TOLERANCE });
+    });
+
+    test(`cold-start prompt @${width}`, async ({ page }) => {
+      // The key result was set up on Jan 14: its seven days run Jan 14 to 20, and Jan 15 is day 2.
+      await open(page, width, {
+        cycles: [JAN],
+        objectives: [goal('o1', 'c-jan', 'Ship the v2 retention loop')],
+        keyResults: [kr('k1', 'o1', 'Finish 20 focus pomodoros', 'focus_pomodoros', 'pomodoros', 20, { createdAt: '2026-01-14T10:00:00.000Z' })],
+        tasks: [task('t1', 'Write the launch notes')],
+      }, 'fresh');
+      await expect(page.locator('.drift-nudge[data-prompt="cold-start"]')).toBeVisible();
+      await shot(page, `cold-start-${width}.png`);
+    });
+  }
+
+  for (const width of [1280, 1024, 860]) {
+    test(`first-win setup, step 2 @${width}`, async ({ page }) => {
+      await open(page, width, {}, 'fresh');
+      await page.getByPlaceholder('e.g. Ship the v2 retention loop').fill('Ship the v2 retention loop');
+      await page.getByPlaceholder('e.g. Finish 20 focus pomodoros').fill('Finish 20 focus pomodoros');
+      await page.getByRole('button', { name: 'Next: add first action' }).click();
+      await expect(page.locator('.first-win-step')).toContainText('Step 2 of 2');
+      await shot(page, `first-win-step2-${width}.png`);
+    });
+
+    test(`first-progress line @${width}`, async ({ page }) => {
+      await open(page, width, {
+        cycles: [JAN],
+        objectives: [goal('o1', 'c-jan', 'Ship the v2 retention loop')],
+        keyResults: [kr('k1', 'o1', 'Finish 20 focus pomodoros', 'focus_pomodoros', 'pomodoros', 20, { createdAt: '2026-01-14T10:00:00.000Z' })],
+        tasks: [task('t1', 'Write the launch notes', { keyResultId: 'k1' })],
+      }, 'fresh');
+      // The key result is seen at zero first (its linked task is already in today's plan, so no prompt shows);
+      // the first pomodoro then lands (a real one cannot finish under a frozen clock).
+      await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('myokr_first_win_state') ?? 'null')?.zeroSeen)).not.toBeNull();
+      await page.evaluate(async () => {
+        await (await import('/src/lib/pomodoro-storage.ts')).saveHistory([{
+          date: '2026-01-15', completedPomodoros: 1, totalFocusMinutes: 25, tasksCompleted: 0,
+          sessions: [{ startedAt: '2026-01-15T08:00:00.000Z', endedAt: '2026-01-15T08:25:00.000Z', type: 'focus', taskId: 't1', completed: true }],
+        }] as never);
+        window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+      });
+      await expect(page.locator('.today-first-move')).toBeVisible();
+      await shot(page, `first-progress-${width}.png`);
+    });
+  }
 });

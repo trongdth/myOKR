@@ -18,6 +18,25 @@ async function getAutomerge() {
 }
 
 /**
+ * The id of a doc element as a plain string, or '' when it has none. The phone's Rust bridge writes scalar
+ * strings, which JS reads back as ImmutableString objects (typeof 'object'), so `typeof el.id === 'string'`
+ * and `el.id === someId` are both false for an element it wrote. Anything that finds an element by id inside
+ * a change must go through this.
+ */
+export function plainId(el: unknown): string {
+  if (!el || typeof el !== 'object') return '';
+  const raw = (el as { id?: unknown }).id;
+  if (typeof raw === 'string') return raw;
+  if (raw === undefined || raw === null) return '';
+  try {
+    const flat: unknown = JSON.parse(JSON.stringify(raw));
+    return typeof flat === 'string' ? flat : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Automerge throws an error if any property is `undefined`.
  * This recursively strips `undefined` from objects and arrays.
  */
@@ -384,6 +403,10 @@ async function processQueue() {
 
 let requiresFullSave = false;
 
+// Test-only (see getQueueInfoForTesting): the next N updates are refused before they touch the
+// doc, like a failure that happens before anything was applied. They still settle (rule 2).
+let refuseNextUpdatesForTesting = 0;
+
 // Append an incremental chunk (the new changes since the last save) to the
 // persisted file. Returns the chunk, or null if there were no new changes.
 async function appendIncremental(
@@ -475,6 +498,10 @@ export function getQueueInfoForTesting() {
       }
     },
     getQueueLength: () => updateQueue.length,
+    /** The next `count` updates reject without applying their change. */
+    refuseNextUpdates: (count: number) => {
+      refuseNextUpdatesForTesting = count;
+    },
   };
 }
 
@@ -485,6 +512,10 @@ export function updateAutomergeDoc(
   return new Promise((resolve, reject) => {
     updateQueue.push(async () => {
       try {
+        if (import.meta.env.DEV && refuseNextUpdatesForTesting > 0) {
+          refuseNextUpdatesForTesting -= 1;
+          throw new Error('Update refused for testing');
+        }
         const Automerge = await getAutomerge();
         const doc = await getAutomergeDoc();
         const next = Automerge.change(doc, message, callback);

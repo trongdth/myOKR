@@ -102,6 +102,65 @@ test.describe('Objectives screen redesign (P7 revamp)', () => {
     await expect.poll(() => del.evaluate(el => getComputedStyle(el).opacity)).toBe('1');
   });
 
+  test('the value popover opens from the keyboard and Escape gives focus back to the value box', async ({ page }) => {
+    const kr = page.locator('.kr-row', { hasText: 'Complete 15 feature tickets' });
+    const badge = kr.locator('.kr-value-badge');
+    await expect(badge).toHaveAttribute('aria-haspopup', 'dialog');
+    await badge.focus();
+    await badge.press('Enter');
+    await expect(badge).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByRole('button', { name: 'Decrease' })).toBeFocused(); // it took focus
+
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.kr-value-popover')).toHaveCount(0);
+    await expect(badge).toBeFocused(); // not the page body
+    await expect(badge).toHaveAttribute('aria-expanded', 'false');
+    await expect(badge).toHaveText('9'); // nothing was written
+  });
+
+  test('Escape from the value box closes an open popover, and Tabbing out of it closes it too', async ({ page }) => {
+    const kr = page.locator('.kr-row', { hasText: 'Complete 15 feature tickets' });
+    const badge = kr.locator('.kr-value-badge');
+    await badge.focus();
+    await badge.press('Enter');
+    await expect(page.locator('.kr-value-popover')).toBeVisible();
+    await page.keyboard.press('Shift+Tab'); // back to the box; the popover stays open
+    await expect(badge).toBeFocused();
+    await expect(page.locator('.kr-value-popover')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.kr-value-popover')).toHaveCount(0);
+    await expect(badge).toBeFocused();
+
+    await badge.press('Enter');
+    await expect(page.locator('.kr-value-popover')).toBeVisible();
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Tab'); // Decrease, Increase, Cancel, Confirm, then out
+    await expect(page.locator('.kr-value-popover')).toHaveCount(0);
+  });
+
+  test('a derived key result has a keyboard route to its target popover, and Escape gives focus back to it', async ({ page }) => {
+    const kr = page.locator('.kr-row', { hasText: 'Complete 40 focus hours' });
+    await expect(kr.locator('.kr-value-badge')).toBeDisabled(); // its locked box is not a dead tab stop
+    const control = kr.getByRole('button', { name: /^Adjust target value, 40/ });
+    await control.focus();
+    await control.press('Enter');
+    await expect(control).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByRole('dialog', { name: 'Adjust Target' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Decrease' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.kr-value-popover')).toHaveCount(0);
+    await expect(control).toBeFocused();
+    await expect(control).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  test('Confirm in the value popover also gives focus back to the value box', async ({ page }) => {
+    const kr = page.locator('.kr-row', { hasText: 'Complete 15 feature tickets' });
+    await kr.locator('.kr-value-badge').click();
+    await page.locator('.kr-value-popover .kr-counter-btn', { hasText: '+' }).click();
+    await page.locator('.kr-popover-confirm').click();
+    await expect(kr.locator('.kr-value-badge')).toBeFocused();
+    await expect(kr.locator('.kr-value-badge')).toHaveText('10');
+  });
+
   test('value badge opens the value popover (manual mode adjusts current)', async ({ page }) => {
     const kr = page.locator('.kr-row', { hasText: 'Complete 15 feature tickets' });
     await kr.locator('.kr-value-badge').click();
@@ -150,9 +209,9 @@ test.describe('Objectives screen redesign (P7 revamp)', () => {
     await page.locator('.sel-panel .sel-row', { hasText: 'Focus Hours' }).click();
     await expect(row.locator('.kr-add-helper')).toContainText('Nothing to update by hand');
     // Focus Hours is derived — the current box locks at 0, target takes the default
-    await expect(row.locator('button[aria-label="Adjust current value"]')).toHaveClass(/locked/);
-    await expect(row.locator('button[aria-label="Adjust current value"]')).toHaveText('0');
-    await expect(row.locator('button[aria-label="Adjust target value"]')).toHaveText('10');
+    await expect(row.locator('button[aria-label^="Current value"]')).toHaveClass(/locked/);
+    await expect(row.locator('button[aria-label^="Current value"]')).toHaveText('0');
+    await expect(row.locator('button[aria-label^="Adjust target value"]')).toHaveText('10');
 
     // Esc collapses back to the plain text button
     await row.locator('input[type="text"]').press('Escape');
@@ -186,8 +245,8 @@ test.describe('Objectives screen redesign (P7 revamp)', () => {
     await form.locator('.okr-new-obj-kr-input').fill('Hold 40 focus hours a month');
     await form.locator('[aria-label="Key result type"]').click();
     await page.locator('.sel-panel .sel-row', { hasText: 'Focus Hours' }).click();
-    await expect(form.locator('button[aria-label="Adjust current value"]')).toHaveClass(/locked/);
-    await expect(form.locator('button[aria-label="Adjust target value"]')).toHaveText('10');
+    await expect(form.locator('button[aria-label^="Current value"]')).toHaveClass(/locked/);
+    await expect(form.locator('button[aria-label^="Adjust target value"]')).toHaveText('10');
     await form.locator('.okr-new-obj-create-btn').click();
     await expect(form).toHaveCount(0);
 
@@ -310,7 +369,7 @@ test.describe('Objectives screen redesign (P7 revamp)', () => {
     await expect(row.locator('.kr-stepper')).toHaveCount(0);
 
     // Target box: click opens the same "Adjust Target" popover the KR row uses
-    const targetBox = row.locator('button[aria-label="Adjust target value"]');
+    const targetBox = row.locator('button[aria-label^="Adjust target value"]');
     await expect(targetBox).toHaveText('100'); // Manual mode's default target
     await targetBox.click();
     const popover = page.locator('.kr-value-popover');
@@ -321,7 +380,7 @@ test.describe('Objectives screen redesign (P7 revamp)', () => {
     await expect(targetBox).toHaveText('101');
 
     // Current box: same popover for Manual ("Adjust Current")
-    const currentBox = row.locator('button[aria-label="Adjust current value"]');
+    const currentBox = row.locator('button[aria-label^="Adjust current value"], button[aria-label^="Current value"]'); // manual, or locked
     await expect(currentBox).toHaveText('0');
     await currentBox.click();
     await expect(popover.locator('.kr-popover-title')).toHaveText('Adjust Current');
@@ -364,8 +423,8 @@ test.describe('Objectives screen redesign (P7 revamp)', () => {
     const card = page.locator('.objective-card', { hasText: 'Ship myOKR v2.0' });
     await card.locator('.kr-add-toggle').click();
     const row = card.locator('.kr-add-row');
-    const currentBox = row.locator('button[aria-label="Adjust current value"]');
-    const targetBox = row.locator('button[aria-label="Adjust target value"]');
+    const currentBox = row.locator('button[aria-label^="Adjust current value"], button[aria-label^="Current value"]'); // manual, or locked
+    const targetBox = row.locator('button[aria-label^="Adjust target value"]');
 
     // Current → 2 (Manual default target is 100)
     await currentBox.click();

@@ -6,6 +6,33 @@ async function waitForApp(page: import('@playwright/test').Page) {
   await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10000 });
 }
 
+test.describe('Refusing updates for tests', () => {
+  test('a refused update rejects its caller without touching the doc, and the queue still settles (rule 2)', async ({ page }) => {
+    await waitForApp(page);
+    const out = await page.evaluate(async () => {
+      const anyWin = window as any;
+      const before = JSON.stringify(await anyWin.__getAutomergeDoc());
+      anyWin.__getQueueInfoForTesting().refuseNextUpdates(1);
+      let refused = '';
+      try {
+        await anyWin.__updateAutomergeDoc('test: refused', (d: any) => { d.settings = { ...d.settings, refusedProbe: true }; });
+      } catch (e) {
+        refused = (e as Error).message;
+      }
+      const afterRefused = JSON.stringify(await anyWin.__getAutomergeDoc());
+      // The next update runs: only the one that was asked for was refused.
+      await anyWin.__updateAutomergeDoc('test: allowed', (d: any) => { d.settings = { ...d.settings, allowedProbe: true }; });
+      const settings = JSON.parse(JSON.stringify((await anyWin.__getAutomergeDoc()).settings));
+      return { refused, unchanged: before === afterRefused, settings, stuck: anyWin.__getQueueInfoForTesting().getIsUpdating() };
+    });
+    expect(out.refused).toContain('refused for testing');
+    expect(out.unchanged).toBe(true);
+    expect(out.settings.refusedProbe).toBeUndefined();
+    expect(out.settings.allowedProbe).toBe(true);
+    expect(out.stuck).toBe(false);
+  });
+});
+
 test.describe('Automerge Queue Resilience', () => {
   test('flushAutomergeQueue times out and returns instead of hanging indefinitely when the queue is stuck', async ({ page }) => {
     await waitForApp(page);

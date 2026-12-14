@@ -1,4 +1,4 @@
-import { X } from 'lucide-react';
+import QuietLine from './QuietLine';
 
 interface OneChangeLineProps {
   /** This week's One change, from last week's finished review. */
@@ -13,19 +13,13 @@ interface OneChangeLineProps {
  */
 export default function OneChangeLine({ text, onHide }: OneChangeLineProps) {
   return (
-    <div className="today-one-change">
-      <p className="today-one-change-text" title={`This week's one change: ${text}`}>
-        This week's one change: <span className="today-one-change-answer">{text}</span>
-      </p>
-      <button
-        type="button"
-        className="today-one-change-hide"
-        aria-label="Hide this week's one change"
-        title="Hide for this week"
-        onClick={onHide}
-      >
-        <X size={14} aria-hidden="true" />
-      </button>
-    </div>
+    <QuietLine
+      title={`This week's one change: ${text}`}
+      hideLabel="Hide this week's one change"
+      hideTitle="Hide for this week"
+      onHide={onHide}
+    >
+      This week's one change: <span className="today-one-change-answer">{text}</span>
+    </QuietLine>
   );
 }

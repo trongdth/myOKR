@@ -4,10 +4,11 @@ import { LogoMark } from './shared/LogoMark';
 import '../styles/walkthrough.css';
 
 interface WalkthroughProps {
-  onComplete: (dismissed: boolean) => void;
+  /** Called when the first-launch tour is closed. */
+  onComplete: () => void;
   /** Called when closing a relaunched tour without changing persisted onboarding state. */
   onDismiss?: () => void;
-  /** True when opened from Help & tour (hides "Don't show again" and preserves dismissed state). */
+  /** True when opened from Help & tour: the button says "Done" and the persisted onboarding state is kept. */
   relaunchMode?: boolean;
 }
 
@@ -187,7 +188,6 @@ export default function Walkthrough({
   relaunchMode = false,
 }: WalkthroughProps) {
   const [current, setCurrent] = useState(0);
-  const [dontShowAgain, setDontShowAgain] = useState(false);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const startBtnRef = useRef<HTMLButtonElement>(null);
   const startXRef = useRef(0);
@@ -210,9 +210,9 @@ export default function Walkthrough({
     if (relaunchMode && onDismiss) {
       onDismiss();
     } else {
-      onComplete(dontShowAgain);
+      onComplete();
     }
-  }, [relaunchMode, onDismiss, onComplete, dontShowAgain]);
+  }, [relaunchMode, onDismiss, onComplete]);
 
   const goTo = useCallback((index: number) => {
     if (index < 0 || index >= SLIDES.length) return;
@@ -347,17 +347,6 @@ export default function Walkthrough({
         </div>
 
         <div className="walkthrough-footer">
-          {!relaunchMode && (
-            <label className="walkthrough-dont-show">
-              <input
-                type="checkbox"
-                checked={dontShowAgain}
-                onChange={(e) => setDontShowAgain(e.target.checked)}
-              />
-              <span>Don&apos;t show again</span>
-            </label>
-          )}
-
           <button
             ref={startBtnRef}
             type="button"

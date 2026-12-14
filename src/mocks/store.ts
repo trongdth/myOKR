@@ -85,6 +85,27 @@ const SEED_DATA: Record<string, any> = {
   walkthroughState: 'dismissed',
 };
 
+// RFC 0004: the mocked app starts as an existing user. First-Win setup and the
+// cold-start prompt are done for the current cycle month, so specs and screenshot
+// baselines that predate them do not show the new surfaces (the seeded key results
+// are tracked and at zero, which would show the prompt everywhere). Specs of the
+// new surfaces clear this key. The month follows a clock pinned before the page loads.
+try {
+  if (typeof localStorage !== 'undefined' && localStorage.getItem('myokr_first_win_state') === null) {
+    const { month, year } = getExclusiveCycleForDate(new Date());
+    localStorage.setItem('myokr_first_win_state', JSON.stringify({
+      v: 1,
+      setupDone: true,
+      handledOn: null,
+      coldStart: { month: `${year}-${String(month + 1).padStart(2, '0')}`, shownOn: [], dismissed: true },
+      zeroSeen: null,
+      firstMove: null,
+    }));
+  }
+} catch {
+  // No localStorage (a non-browser import): nothing to seed.
+}
+
 class MockStore {
   private data: Record<string, any>;
 

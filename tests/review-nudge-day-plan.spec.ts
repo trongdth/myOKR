@@ -213,7 +213,7 @@ test.describe('RFC 0003 weekly review prompt on Day plan', () => {
 
   test('on the empty plan the review prompt and the One change line still show', async ({ page }) => {
     await open(page, { reviews: ONLY_LAST_WEEK_DUE, tasks: [] });
-    await expect(page.locator('.today-empty-wrap')).toBeVisible();
+    await expect(page.locator('.today-nothing-queued')).toBeVisible();
     await expect(reviewStrip(page)).toBeVisible();
 
     const answered = review('2026-12-07', {

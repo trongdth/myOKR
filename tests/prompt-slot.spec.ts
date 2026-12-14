@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import {
+  COLD_START_PROMPT,
   DRIFT_PROMPT,
   EMPTY_SLOT,
   REVIEW_PROMPT,
@@ -162,5 +163,58 @@ test.describe('the weekly backoff is drift-only (RFC 0003)', () => {
     expect(s.weeklyUntil).toBe('2026-06-19');
     expect(s.dismissStreak).toBe(3);
     expect(slotCandidates(s, '2026-06-16', BOTH)).toEqual([REVIEW_PROMPT]);
+  });
+});
+
+test.describe('the cold-start prompt (RFC 0004)', () => {
+  const ALL = [COLD_START_PROMPT, REVIEW_PROMPT, DRIFT_PROMPT] as const;
+
+  test('it comes first: an open day offers it ahead of the review prompt and the drift nudge', () => {
+    expect(slotCandidates(EMPTY_SLOT, '2026-06-03', ALL)).toEqual([COLD_START_PROMPT, REVIEW_PROMPT, DRIFT_PROMPT]);
+    expect(pickSlotPrompt(ALL, {
+      [COLD_START_PROMPT]: { krId: 'kr-a' }, [REVIEW_PROMPT]: { variant: 'due' }, [DRIFT_PROMPT]: { krId: 'kr-b' },
+    })).toBe(COLD_START_PROMPT);
+    expect(pickSlotPrompt(ALL, { [COLD_START_PROMPT]: null, [REVIEW_PROMPT]: { variant: 'due' } })).toBe(REVIEW_PROMPT);
+  });
+
+  test('once it shows it is the only prompt that day, and nothing takes its place after an action', () => {
+    const shown = recordShown(EMPTY_SLOT, '2026-06-03', COLD_START_PROMPT, 'kr-a');
+    expect(pinnedPrompt(shown, '2026-06-03')).toEqual({ promptId: COLD_START_PROMPT, krId: 'kr-a' });
+    expect(slotCandidates(shown, '2026-06-03', ALL)).toEqual([COLD_START_PROMPT]);
+    expect(slotCandidates(recordDismissed(shown, '2026-06-03', COLD_START_PROMPT), '2026-06-03', ALL)).toEqual([]);
+    expect(slotCandidates(recordRescued(shown, '2026-06-03', COLD_START_PROMPT), '2026-06-03', ALL)).toEqual([]);
+    expect(slotCandidates(recordHandled(shown, '2026-06-03'), '2026-06-03', ALL)).toEqual([]);
+    expect(slotCandidates(recordHandled(shown, '2026-06-03'), '2026-06-04', ALL)).toEqual(ALL);
+  });
+
+  test("the drift nudge's weekly backoff does not hold it back", () => {
+    const s = backedOff(); // drift backed off until Jun 19
+    expect(slotCandidates(s, '2026-06-13', ALL)).toEqual([COLD_START_PROMPT, REVIEW_PROMPT]);
+    expect(slotCandidates(s, '2026-06-13', [COLD_START_PROMPT, DRIFT_PROMPT])).toEqual([COLD_START_PROMPT]);
+  });
+
+  test("its rescues and dismissals leave the drift nudge's streak and backoff alone (R10)", () => {
+    const base = backedOff();
+    const dismissed = recordDismissed(recordShown(base, '2026-06-13', COLD_START_PROMPT, 'kr-a'), '2026-06-13', COLD_START_PROMPT);
+    expect(dismissed.dismissStreak).toBe(base.dismissStreak);
+    expect(dismissed.weeklyUntil).toBe(base.weeklyUntil);
+
+    const rescued = recordRescued(recordShown(base, '2026-06-13', COLD_START_PROMPT, 'kr-a'), '2026-06-13', COLD_START_PROMPT);
+    expect(rescued.dismissStreak).toBe(base.dismissStreak);
+    expect(rescued.weeklyUntil).toBe(base.weeklyUntil);
+  });
+
+  test("a cold-start day neither counts toward nor breaks the drift nudge's streak", () => {
+    let s = EMPTY_SLOT;
+    s = recordDismissed(recordShown(s, '2026-06-08', DRIFT_PROMPT, 'kr-a'), '2026-06-08', DRIFT_PROMPT);
+    s = recordDismissed(recordShown(s, '2026-06-09', COLD_START_PROMPT, 'kr-b'), '2026-06-09', COLD_START_PROMPT);
+    s = recordDismissed(recordShown(s, '2026-06-10', DRIFT_PROMPT, 'kr-a'), '2026-06-10', DRIFT_PROMPT);
+    expect(s.dismissStreak).toBe(2);
+    expect(s.weeklyUntil).toBeNull();
+  });
+
+  test('a record that names it round-trips through the store', () => {
+    const shown = recordShown(EMPTY_SLOT, '2026-06-03', COLD_START_PROMPT, 'kr-a');
+    expect(parseSlot(JSON.stringify(shown))).toEqual(shown);
   });
 });

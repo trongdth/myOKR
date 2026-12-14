@@ -38,6 +38,7 @@ never user data. Current keys:
 | `myokr_day_plan_prompt`                                        | prompt-store                        | the Day plan prompt slot's record of today's prompt and its weekly backoff (RFC 0002)                         |
 | `myokr_drift_nudge_dismissed`                                  | prompt-store                        | the per-key-result "Not today" snooze ladder, pruned only on write (RFC 0002)                                  |
 | `myokr_review_nudge_state`                                     | prompt-store                        | the weekly review prompt's target week, shown days, "Not this week", and the hidden One change week (RFC 0003) |
+| `myokr_first_win_state`                                        | prompt-store                        | First-Win setup done, the cold-start prompt's shown days and "Not this cycle" for one cycle month, the first zero sighting and the first-progress line (RFC 0004). Device-local, parsed field by field, never in the Automerge doc |
 | `myokr_force_sync_overwrite`                                   | automerge-storage / dropbox-service | see "Compaction contract" below                                                                                |
 | `dropbox_client_id`, `dropbox_refresh_token`, `last_sync_time` | SyncApp / App.tsx                   | Dropbox credentials + status                                                                                   |
 | `mock_fs_*`                                                    | src/mocks/fs.ts                     | **tests only** — base64 file contents standing in for Tauri fs                                                 |
@@ -123,6 +124,8 @@ bounded-time flush — no unbounded awaits, no skipping the flush.
 
 When mutating a single item (e.g. completing a pomodoro on an active task, toggling a todo), modify the target item in-place inside `updateAutomergeDoc` (e.g. `d.tasks[idx] = ...`) rather than overwriting `d.tasks` with a snapshot from React component state (`d.tasks = reactState`). Incident: `handleSessionComplete` closed over a stale `tasks` state array and called `saveTasks(updatedTasks)`, which executed `d.tasks = ...` and wiped out all tasks created while the timer was running.
 
+Finding an element by id inside a change goes through `plainId(el)` (`automerge-storage.ts`), never `typeof el.id === 'string'` or `el.id === id`: the phone's Rust bridge writes scalar strings, which JS reads back as `ImmutableString` objects, so both tests are false for anything the phone wrote (twin cycles, creates that vanish, a copy that says its source is gone). `tests/okr-writes-in-place.spec.ts` rewrites a doc's ids that way.
+
 ## Testing rules
 
 - Browser tests run against mocks wired in `vite.screenshots.config.ts`:
@@ -137,7 +140,8 @@ When mutating a single item (e.g. completing a pomodoro on an active task, toggl
   code, green on the new** (stash the fix, run, restore). Existing coverage:
   `tests/data-corruption.spec.ts` (rules 4–5), `tests/automerge-queue.spec.ts`
   (rules 1–2, 10), `tests/pomodoro-storage.spec.ts`, `tests/habit-storage.spec.ts` and
-  `tests/habit-writes-in-place.spec.ts` (rule 11, including merges with another
+  `tests/habit-writes-in-place.spec.ts` and `tests/okr-writes-in-place.spec.ts`
+  (rule 11, including merges with another
   device's edits), `tests/sync-upload-failure.spec.ts` (a failed upload after a
   merge still reloads views), `tests/first-sync-merge.spec.ts` and
   `tests/first-sync-fold.spec.ts` (rule 6: a doc with no shared history keeps

@@ -1,12 +1,13 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Target, Plus } from 'lucide-react';
 import '../styles/okr.css';
 import {
   ensureCyclesExist, saveCycles,
   loadObjectives, saveObjectives,
   loadKeyResults, saveKeyResults,
-  computeOverallProgress, getMonthName,
-  cloneCycleStructure, resolveCurrentCycle,
+  computeOverallProgress,
+  cloneCycleStructure, resolveCurrentCycle, newMonthCycle,
+  createGoal, appendKeyResult, ensureCycleForMonth, appendClonedCycle,
   COMPLETION_MODE_META,
   type OKRCycle, type Objective, type KeyResult,
 } from '../lib/okr-storage';
@@ -28,6 +29,9 @@ export default function OKRApp() {
   const [cycles, setCycles] = useState<OKRCycle[]>([]);
   const [activeCycleId, setActiveCycleId] = useState<string>('');
   const [objectives, setObjectives] = useState<Objective[]>([]);
+  // What is on screen now, for a write that finishes later and must not judge by the render it started in.
+  const objectivesRef = useRef<Objective[]>(objectives);
+  objectivesRef.current = objectives;
   const [keyResults, setKeyResults] = useState<KeyResult[]>([]);
   const [tasks, setTasks] = useState<PomodoroTask[]>([]);
   const [habits, setHabits] = useState<Habit[]>([]);
@@ -42,10 +46,11 @@ export default function OKRApp() {
     async function init() {
       const c = await ensureCyclesExist();
       setCycles(c);
-      const active = resolveCurrentCycle(c);
+      const objs = await loadObjectives();
+      const active = resolveCurrentCycle(c, objs);
       if (active) setActiveCycleId(active.id);
 
-      setObjectives(await loadObjectives());
+      setObjectives(objs);
       setKeyResults(await loadKeyResults());
       setTasks(await loadTasks());
       setHabits(await loadHabits());
@@ -62,12 +67,13 @@ export default function OKRApp() {
     async function reloadData() {
       const c = await ensureCyclesExist();
       setCycles(c);
+      const objs = await loadObjectives();
       if (!activeCycleId || !c.some(cycle => cycle.id === activeCycleId)) {
-        const active = resolveCurrentCycle(c);
+        const active = resolveCurrentCycle(c, objs);
         if (active) setActiveCycleId(active.id);
       }
 
-      setObjectives(await loadObjectives());
+      setObjectives(objs);
       setKeyResults(await loadKeyResults());
       setTasks(await loadTasks());
       setHabits(await loadHabits());
@@ -143,7 +149,28 @@ export default function OKRApp() {
     setSelectedDetailTask(null);
   };
 
+  // The lists as the doc holds them now, for when a write finds it has moved on
+  // (a cycle was deleted elsewhere, a month got its goals elsewhere).
+  const reloadFromDoc = async () => {
+    const c = await ensureCyclesExist();
+    const objs = await loadObjectives();
+    setCycles(c);
+    setObjectives(objs);
+    setKeyResults(await loadKeyResults());
+    setActiveCycleId(prev => (c.some(cycle => cycle.id === prev) ? prev : (resolveCurrentCycle(c, objs)?.id ?? '')));
+  };
+
   // ----- Cycle handlers -----
+  // Each create updates the screen first (rule 3), then writes in place (rule 11). The screen
+  // already shows what it asked for, so a write that went as asked changes nothing; only what the
+  // doc decided differently (another device's cycle, an order) is patched in, one item at a time.
+  // The doc's whole lists are never put back on screen: they are as old as the write, and an edit
+  // made while it waited would be undone (and then saved over the doc by the next whole-list save).
+  // A write that failed, or found its target gone, reloads from the doc.
+  const reconcileFailed = (err: unknown) => {
+    console.error(err);
+    reloadFromDoc().catch(console.error);
+  };
   const handleSelectCycle = (id: string) => {
     setActiveCycleId(id);
   };
@@ -166,19 +193,18 @@ export default function OKRApp() {
       nextYear = now.getFullYear();
     }
 
-    const newCycle: OKRCycle = {
-      id: generateId(),
-      name: getMonthName(nextMonth, nextYear),
-      month: nextMonth,
-      year: nextYear,
-      isActive: false,
-      createdAt: new Date().toISOString(),
-    };
+    const newCycle: OKRCycle = newMonthCycle(nextMonth, nextYear, new Date().toISOString());
 
-    const updated = [...cycles, newCycle];
-    setCycles(updated);
-    saveCycles(updated);
+    setCycles([...cycles, newCycle]);
     setActiveCycleId(newCycle.id);
+    // A cycle another device made for that month is used instead of a twin.
+    ensureCycleForMonth(nextMonth, nextYear, { id: newCycle.id })
+      .then(res => {
+        if (res.cycle.id === newCycle.id) return;
+        setCycles(prev => [...prev.filter(c => c.id !== newCycle.id), ...(prev.some(c => c.id === res.cycle.id) ? [] : [res.cycle])]);
+        setActiveCycleId(prev => (prev === newCycle.id ? res.cycle.id : prev));
+      })
+      .catch(reconcileFailed);
   };
 
   const handleCloneCycle = () => {
@@ -194,20 +220,25 @@ export default function OKRApp() {
     const nextMonth = latest.month === 11 ? 0 : latest.month + 1;
     const nextYear = latest.month === 11 ? latest.year + 1 : latest.year;
 
-    const { cycle, objectives: newObjs, keyResults: newKRs } =
-      cloneCycleStructure(source, objectives, keyResults, nextMonth, nextYear);
+    const built = cloneCycleStructure(source, objectives, keyResults, nextMonth, nextYear);
+    const { cycle, objectives: newObjs, keyResults: newKRs } = built;
 
-    const updatedCycles = [...cycles, cycle];
-    const updatedObjectives = [...objectives, ...newObjs];
-    const updatedKeyResults = [...keyResults, ...newKRs];
-
-    setCycles(updatedCycles);
-    setObjectives(updatedObjectives);
-    setKeyResults(updatedKeyResults);
-    saveCycles(updatedCycles);
-    saveObjectives(updatedObjectives);
-    saveKeyResults(updatedKeyResults);
+    setCycles([...cycles, cycle]);
+    setObjectives([...objectives, ...newObjs]);
+    setKeyResults([...keyResults, ...newKRs]);
     setActiveCycleId(cycle.id);
+    // One write for all three lists; an empty cycle another device made for that
+    // month is reused, and a month that got goals there is left as it is.
+    appendClonedCycle(built)
+      .then(res => {
+        if (res.status !== 'copied') return reloadFromDoc();
+        if (res.cycle.id === cycle.id) return;
+        // An empty cycle another device made for that month took the goals: point the screen's copies at it.
+        setCycles(prev => [...prev.filter(c => c.id !== cycle.id), ...(prev.some(c => c.id === res.cycle.id) ? [] : [res.cycle])]);
+        setObjectives(prev => prev.map(o => (o.cycleId === cycle.id ? { ...o, cycleId: res.cycle.id } : o)));
+        setActiveCycleId(prev => (prev === cycle.id ? res.cycle.id : prev));
+      })
+      .catch(reconcileFailed);
   };
 
   const deleteCycleRequest = (id: string) => {
@@ -252,13 +283,25 @@ export default function OKRApp() {
       updatedAt: nowIso,
     };
 
-    const updatedObjectives = [...objectives, obj];
-    const updatedKeyResults = [...keyResults, kr];
-    setObjectives(updatedObjectives);
-    setKeyResults(updatedKeyResults);
-    saveObjectives(updatedObjectives);
-    saveKeyResults(updatedKeyResults);
+    setObjectives([...objectives, obj]);
+    setKeyResults([...keyResults, kr]);
     setShowNewObjectiveForm(false);
+    // The ids are the ones on screen, so a retry adds nothing; null: the cycle is gone.
+    createGoal({ cycleId: activeCycleId }, {
+      objectiveId: obj.id,
+      keyResultId: kr.id,
+      objective: { title: draft.title, reward: draft.reward },
+      keyResult: { title: draft.kr.title, mode: draft.kr.mode, targetValue: draft.kr.targetValue, currentValue: draft.kr.currentValue },
+    }, nowIso)
+      .then(res => {
+        if (!res) return reloadFromDoc();
+        // The screen already shows these ids, and may have edits to them that the write did not see: only the
+        // order among the cycle's goals is the doc's to decide. If a reload while the write waited took the
+        // optimistic objective off the screen, the doc has it now: reload to bring it back.
+        if (!objectivesRef.current.some(o => o.id === res.objective.id)) return reloadFromDoc();
+        setObjectives(prev => prev.map(o => (o.id === res.objective.id && o.order !== res.objective.order ? { ...o, order: res.objective.order } : o)));
+      })
+      .catch(reconcileFailed);
   };
 
   const updateObjective = (updated: Objective) => {
@@ -283,9 +326,10 @@ export default function OKRApp() {
 
   // ----- Key Result handlers -----
   const addKeyResult = (kr: KeyResult) => {
-    const updated = [...keyResults, kr];
-    setKeyResults(updated);
-    saveKeyResults(updated);
+    setKeyResults([...keyResults, kr]);
+    appendKeyResult(kr)
+      .then(list => (list ? undefined : reloadFromDoc())) // null: its objective is gone
+      .catch(reconcileFailed);
   };
 
   const updateKeyResult = (updated: KeyResult) => {

@@ -1,7 +1,7 @@
 // Pomodoro storage helpers — adapted for Tauri Store plugin
 // Uses @tauri-apps/plugin-store for persistent JSON-based storage
 
-import { getAutomergeDoc, updateAutomergeDoc, sanitizeForAutomerge } from './automerge-storage';
+import { getAutomergeDoc, updateAutomergeDoc, sanitizeForAutomerge, plainId } from './automerge-storage';
 
 // ===== TYPES =====
 
@@ -533,7 +533,7 @@ export async function assignTaskKeyResults(assignments: Record<string, string>):
     for (const [taskId, keyResultId] of Object.entries(assignments)) {
       // Change the one field on the stored task: assigning a copied object
       // back would orphan another device's concurrent edits to it on merge.
-      const task = tasks.find(t => t && t.id === taskId);
+      const task = tasks.find(t => plainId(t) === taskId);
       if (task) {
         // An empty id is "Leave unlinked" — drop the field rather than
         // persisting '' as a dangling key result reference.

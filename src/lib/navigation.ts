@@ -26,30 +26,12 @@ export function requestObjectiveFocus(cycleId: string, objectiveId: string): voi
   navigateToSection('objectives-progress');
 }
 
-/** Session-scoped target when Day plan's drift nudge sends the user to Habits
- *  (an empty plan has no Habits panel to point at). Habits consumes it once. */
-let pendingHabitFocus: string | null = null;
-
-export function consumePendingHabitFocus(): string | null {
-  const habitId = pendingHabitFocus;
-  pendingHabitFocus = null;
-  return habitId;
-}
-
-export function requestHabitFocus(habitId: string): void {
-  pendingHabitFocus = habitId;
-  navigateToSection('habits');
-}
-
 /** App-wide section navigation: dispatches the event the shell (App.tsx)
  *  listens for. Lives in lib/ because any feature group (Plan, Focus, …)
  *  navigates to any section — it is not owned by the pomodoro group. */
 export function navigateToSection(section: string) {
   if (section !== 'objectives-progress') {
     clearPendingObjectiveFocus();
-  }
-  if (section !== 'habits') {
-    pendingHabitFocus = null;
   }
   window.dispatchEvent(new CustomEvent('myokr-navigate-to-section', { detail: section }));
 }

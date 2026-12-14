@@ -1,4 +1,4 @@
-import { useState, useEffect, lazy, Suspense } from 'react';
+import { useState, useEffect, lazy, Suspense, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { DROPBOX_KEYS, loadCredentials, clearCredentials } from './lib/credential-store';
@@ -248,10 +248,22 @@ export default function App() {
     };
   }, [isSyncConnected]);
 
-  const handleWalkthroughComplete = (dismissed: boolean) => {
+  // The tour is a modal: when it closes, focus falls to the page body. The Day plan's
+  // First-Win setup listens for this and takes focus into its first field. Dispatched
+  // from an effect, so the modal is already gone from the DOM when the setup reacts.
+  const tourWasOpenRef = useRef(false);
+  useEffect(() => {
+    if (tourWasOpenRef.current && !showWalkthrough) {
+      window.dispatchEvent(new CustomEvent('myokr-walkthrough-closed'));
+    }
+    tourWasOpenRef.current = showWalkthrough;
+  }, [showWalkthrough]);
+
+  const handleWalkthroughComplete = () => {
+    // Rule 3: close first, persist after. A seen tour never comes back by itself.
     setShowWalkthrough(false);
-    const newState: WalkthroughState = dismissed ? 'dismissed' : 'seen';
-    saveWalkthroughState(newState).catch(console.error);
+    const seen: WalkthroughState = 'seen';
+    saveWalkthroughState(seen).catch(console.error);
   };
 
   const handleLaunchTour = () => {

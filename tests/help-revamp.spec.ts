@@ -151,7 +151,7 @@ test.describe('Help & tour screen revamp — shell parity, quick-jump links & in
     await expect(dialog.locator('.walkthrough-logo svg')).toBeVisible();
     await expect(dialog.locator('.walkthrough-logo')).not.toContainText('🎯');
 
-    // Relaunch mode hides "Don't show again" checkbox and labels button "Done"
+    // The tour has no "Don't show again" checkbox, and relaunch mode labels the button "Done"
     await expect(dialog.locator('.walkthrough-dont-show')).toHaveCount(0);
     await expect(dialog.locator('.walkthrough-btn-start')).toHaveText('Done');
 

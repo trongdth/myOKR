@@ -350,9 +350,12 @@ test.describe('RFC 0001: Pace-aware Day plan & Current cycle card', () => {
     await expect(page.locator('.obj-rollup-number')).toHaveText(/^75%/);
   });
 
-  test('closed cycle trailing day excludes post-close activity, keeps Pace 100% tick inside track, and empties krPaceMap', async ({ page }) => {
-    // Sep 2026 closes Sun 2026-09-27; 2026-09-29 is trailing in calendar September
-    await page.clock.setFixedTime(new Date('2026-09-29T12:00:00.000Z'));
+  test('a cycle on its closing day keeps the Pace 100% tick inside its track and empties krPaceMap', async ({ page }) => {
+    // Sep 2026 closes Sun 2026-09-27, the last day of its span. Day plan shows the cycle that holds
+    // today's week (RFC 0004), so Mon 09-28 already belongs to October and this is the last day it is
+    // September: a closed cycle is only ever on screen on its closing day. (Activity after the close is
+    // excluded by the snapshot itself, pinned in pace-snapshot.spec.ts.)
+    await page.clock.setFixedTime(new Date('2026-09-27T12:00:00.000Z'));
     await page.goto('/');
     await page.waitForLoadState('networkidle');
     await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10000 });
@@ -372,9 +375,8 @@ test.describe('RFC 0001: Pace-aware Day plan & Current cycle card', () => {
       ]);
       await okr.saveReviews([]);
       await pomo.saveTasks([
-        // Done before close (counts -> 1/4 = 25%) and after close (excluded)
+        // Done before the close (counts -> 1/4 = 25%)
         { id: 't-pre', title: 'Pre-close task', estimatedPomodoros: 1, completedPomodoros: 0, isCompleted: true, completedAt: '2026-09-20', category: 'do', bucket: 'backlog', keyResultId: 'kr-t', createdAt: '2026-09-01T00:00:00Z', todos: [], comments: [] },
-        { id: 't-post', title: 'Post-close task', estimatedPomodoros: 1, completedPomodoros: 0, isCompleted: true, completedAt: '2026-09-29', category: 'do', bucket: 'backlog', keyResultId: 'kr-t', createdAt: '2026-09-01T00:00:00Z', todos: [], comments: [] },
         // Active competing tasks: explicit on_track (weight 2) must beat not_set (weight 1) because krPaceMap is empty on closed cycles!
         { id: 't-active-notset', title: 'Not set closed KR task', estimatedPomodoros: 2, completedPomodoros: 0, isCompleted: false, category: 'decide', bucket: 'backlog', keyResultId: 'kr-t', createdAt: '2026-09-01T01:00:00Z', todos: [], comments: [] },
         { id: 't-active-ontrack', title: 'On track KR task', estimatedPomodoros: 2, completedPomodoros: 0, isCompleted: false, category: 'decide', bucket: 'backlog', keyResultId: 'kr-on', createdAt: '2026-09-01T02:00:00Z', todos: [], comments: [] },

@@ -67,13 +67,31 @@ export default function KeyResultRow({ kr, tasks, focusDurationMinutes, onUpdate
 
   const openValuePopover = () => setShowValuePopover(true);
 
+  // The popover takes focus when it opens, so closing it from the keyboard gives focus back to the value box
+  // instead of dropping it to the page. A click outside leaves focus where the click put it.
+  // A manual key result opens it from its value box; a derived one (whose box is locked) from its progress line,
+  // which is therefore a keyboard control there.
+  const badgeRef = useRef<HTMLButtonElement>(null);
+  const lineRef = useRef<HTMLDivElement>(null);
+  const closeValuePopover = () => {
+    setShowValuePopover(false);
+    (showCurrentAdjuster ? badgeRef : lineRef).current?.focus();
+  };
+  const closeOnEscape = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape' && showValuePopover) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeValuePopover();
+    }
+  };
+
   const confirmValuePopover = (v: number) => {
     if (showCurrentAdjuster) {
       onUpdate({ ...kr, currentValue: Math.max(0, Math.min(kr.targetValue, v)), updatedAt: new Date().toISOString() });
     } else {
       onUpdate({ ...kr, targetValue: Math.max(1, v), updatedAt: new Date().toISOString() });
     }
-    setShowValuePopover(false);
+    closeValuePopover();
   };
 
   const confidenceClass = kr.confidence === 'not_set' ? 'not-set' : kr.confidence.replace('_', '-');
@@ -137,20 +155,52 @@ export default function KeyResultRow({ kr, tasks, focusDurationMinutes, onUpdate
           popover; derived modes lock it (the value is computed — pressing the
           bar/target adjusts the target instead, PR #76). */}
       <button
+        ref={badgeRef}
         className={`kr-value-badge${showCurrentAdjuster ? '' : ' locked'}`}
         onClick={e => { e.stopPropagation(); if (showCurrentAdjuster) openValuePopover(); }}
+        onKeyDown={closeOnEscape}
         style={{ cursor: showCurrentAdjuster ? 'pointer' : 'default' }}
         title={showCurrentAdjuster ? 'Adjust value' : undefined}
         aria-label={`Current value ${effectiveCurrent} of ${kr.targetValue}`}
+        aria-haspopup={showCurrentAdjuster ? 'dialog' : undefined}
+        aria-expanded={showCurrentAdjuster ? showValuePopover : undefined}
+        disabled={!showCurrentAdjuster}
       >
         {effectiveCurrent}
       </button>
 
       {/* Column 3: / target + progress bar + percent */}
-      <div className="kr-target-group" style={{ position: 'relative' }} ref={valueRef}>
+      <div
+        className="kr-target-group"
+        style={{ position: 'relative' }}
+        ref={valueRef}
+        onKeyDown={closeOnEscape}
+        // Tabbing out of the popover closes it (not onto the value box, where Escape-return puts focus, and not a
+        // click that focused nothing: the click-outside handler covers that).
+        onBlur={e => {
+          const next = e.relatedTarget as Node | null;
+          if (showValuePopover && next && !e.currentTarget.contains(next) && next !== badgeRef.current) setShowValuePopover(false);
+        }}
+      >
         <div
+          ref={lineRef}
           className="kr-progress-line"
           onClick={e => { e.stopPropagation(); openValuePopover(); }}
+          // Derived key results have no other way in from the keyboard: their value box is locked.
+          {...(showCurrentAdjuster ? {} : {
+            role: 'button',
+            tabIndex: 0,
+            'aria-label': `Adjust target value, ${kr.targetValue}`,
+            'aria-haspopup': 'dialog' as const,
+            'aria-expanded': showValuePopover,
+            onKeyDown: (e: React.KeyboardEvent) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.stopPropagation();
+                openValuePopover();
+              }
+            },
+          })}
         >
           <span className="kr-target-text">/ {kr.targetValue}</span>
           <div className="kr-progress-bar">
@@ -167,7 +217,7 @@ export default function KeyResultRow({ kr, tasks, focusDurationMinutes, onUpdate
             min={showCurrentAdjuster ? 0 : 1}
             max={showCurrentAdjuster ? kr.targetValue : undefined}
             onConfirm={confirmValuePopover}
-            onClose={() => setShowValuePopover(false)}
+            onClose={closeValuePopover}
           />
         )}
       </div>

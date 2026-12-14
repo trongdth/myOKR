@@ -11,12 +11,6 @@
   color: var(--text-primary);
 }
 
-.today-empty-wrap {
-  background: var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: 14px;
-}
-
 /* Body — single grid re-stacking across 2a/2b tiers */
 .today-body {
   display: grid;
@@ -1004,11 +998,16 @@
   color: var(--text-primary);
   font-family: inherit;
   font-size: var(--text-body);
+  text-overflow: ellipsis; /* a long key result name in the placeholder ends in an ellipsis, not mid-word */
+}
+
+.drift-nudge-input::placeholder {
+  color: var(--text-muted);
 }
 
 .drift-nudge-input:focus {
   outline: none;
-  border-color: var(--color-focus-border);
+  border-color: var(--color-focus);
   box-shadow: 0 0 0 3px var(--color-focus-soft);
 }
 
@@ -1033,7 +1032,7 @@
     color var(--transition-fast);
 }
 
-.drift-nudge-btn:hover:not(:disabled),
+.drift-nudge-btn:hover:not(:disabled):not([aria-disabled="true"]),
 .review-nudge-btn:hover {
   background: var(--bg-hover);
   border-color: var(--border-strong);
@@ -1046,7 +1045,8 @@
   outline-offset: 2px;
 }
 
-.drift-nudge-btn:disabled {
+.drift-nudge-btn:disabled,
+.drift-nudge-btn[aria-disabled="true"] {
   cursor: default;
   opacity: 0.5;
 }
@@ -1140,5 +1140,154 @@
   .review-nudge-actions {
     width: 100%;
     justify-content: flex-end;
+  }
+}
+
+/* ===== RFC 0004: First-Win setup, the empty plan's card, the cold-start strip =====
+   The cold-start strip is the drift strip's surface (same classes). First-Win and
+   the empty plan's card take the NOW grid area: flat hairline surfaces, ghost
+   buttons, and one primary action per First-Win step (Next, Create goal or Start
+   focus). Tokens only. */
+.first-win,
+.today-nothing-queued {
+  grid-area: now;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 20px 22px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+}
+
+.first-win-title,
+.today-nothing-queued-title {
+  overflow-wrap: anywhere; /* a key result name with no spaces must not widen the card */
+  margin: 0;
+  font-size: var(--text-heading);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+
+.first-win-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.first-win-step {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.first-win-field {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.first-win-label {
+  flex: none;
+  width: 88px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.first-win-field .drift-nudge-input {
+  flex: 1 1 200px;
+}
+
+.first-win-track {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.first-win-error {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-risk);
+  overflow-wrap: anywhere;
+}
+
+.first-win-actions,
+.today-nothing-queued-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.first-win-primary {
+  height: 36px;
+}
+
+/* A primary action that cannot run yet must not look ready: the Objectives screen's Create button reads the same. */
+.first-win-primary:disabled,
+.first-win-primary[aria-disabled="true"] {
+  background: color-mix(in srgb, var(--color-primary) 22%, var(--bg-tertiary));
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+/* It stays reachable (aria-disabled), so a pointer over it must not light it up either: .btn:hover:not(:disabled)
+   would otherwise switch the label to the on-primary color over this dimmed background. */
+.first-win-primary[aria-disabled="true"]:hover {
+  background: color-mix(in srgb, var(--color-primary) 22%, var(--bg-tertiary));
+  color: var(--text-muted);
+  transform: none;
+}
+
+.today-nothing-queued .drift-nudge-form {
+  flex: 0 1 auto;
+}
+
+/* The input takes its own row, so the key result's name in its placeholder is not clipped;
+   Add task and Go to Tasks sit side by side under it. */
+.today-nothing-queued .drift-nudge-input {
+  flex: 1 1 100%;
+}
+
+.today-cycle-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.today-cycle-empty-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.today-add-habit-link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (max-width: 900px) {
+  .first-win-field {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  /* The row's flex-basis would otherwise become the input's height in a column. */
+  .first-win-field .drift-nudge-input {
+    flex: none;
+  }
+
+  .first-win-label {
+    width: auto;
   }
 }
