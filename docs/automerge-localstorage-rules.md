@@ -20,7 +20,8 @@ automerge-storage.ts
     ├─ updateQueue       serial queue — ALL doc mutations go through it
     ▼
 myokr-data.automerge    (Tauri AppData; snapshot + appended incremental chunks)
-    ├─ .bak              pre-compaction backup, written before each compaction
+    ├─ .bak              the file before the last compaction or sync merge (each one rewrites it)
+    ├─ .pre-fold.bak     the local file before a remote with no shared history was folded in (rule 6)
     └─ .corrupt          stash of an unloadable main file (written by recovery)
     ▼
 Dropbox /myokr-data.automerge   (merge-based sync every 15 min + 5 s after start)
@@ -90,7 +91,9 @@ history**. Consequences you must preserve:
 - A compacted doc must **never CRDT-merge** with a remote written before the compaction: with no shared history, every root key is re-decided as a conflict with an unpredictable winner. This silently reverts user data (observed live — "the merge lottery").
 - Therefore compaction sets `FORCE_SYNC_OVERWRITE_FLAG`; while set, `syncWithDropbox` **replaces** the remote instead of merging, then clears the flag only after a successful upload.
 - In `syncWithDropbox`, read the flag **after** `await getAutomergeBinary()` — that await guarantees init (and any compaction) has finished setting it.
-- This force-overwrite assumes a **single device**. If multi-device sync is ever added, this design must be revisited first.
+- This force-overwrite assumes a **single device**: with another one it replaces whatever that device uploaded since (see the limits below).
+- The same lottery hits any merge of docs that share no history, not only after compaction: a new device's first sync (its doc is only its own migration), or a remote another device rebuilt by compaction. On the desktop, `mergeExternalBinary` therefore never plain-merges them. It detects the case (`sharesHistory`, `src/lib/foreign-merge.ts`), keeps the local file as `.pre-fold.bak`, and instead adopts the remote doc and pushes the local items into its lists in place (`foldLocalIntoRemote`). No item is lost, except that a week keeps one review: items are told apart by id (a non-blank string), or by content when they have none, and a root key it does not know is folded too. Where both sides have the same thing the remote's stays: the remote version of an item, its settings and its walkthrough state. The exceptions: `timerState` stays this device's; a week keeps one review, and a finished one replaces a draft (as `saveCompletedReview` does); a local cycle for a month the remote has is adopted by the remote's cycle, with its goals and reviews moved under it; and on a day both have, the sessions are united and the totals are never lower than either side's. Every lookup reads a plain copy of the remote, because a remote written by mobile holds scalar strings, which the doc returns as `ImmutableString` objects, not strings. The result extends the remote's history, so later syncs are ordinary merges. Keep this path a pure function, persist it as one full snapshot (rule 4), and let it throw, with a clear message and nothing changed, rather than fall back to a plain merge (a value JSON cannot copy, such as a 64-bit integer, makes it throw).
+- Limits of that path. (a) The pushes are in place, so another device that overwrites the same list as a whole (rule 11: `saveTasks`, `saveCycles`, `saveObjectives`, ... still do, and so does mobile) orphans them, as in any sync. (b) The force-overwrite above still assumes a single device. After another device's compaction replaced the remote, an edit to an item both sides have (a habit tick, a pomodoro count) is lost, even if it had been uploaded, and an item the compacting device deleted comes back, because the fold cannot tell "deleted there" from "new here". (c) Two devices folding at once into a remote that lacks a root key, or a month, each create their own list or cycle. (d) A fold that throws throws again at every sync until the data changes, and the background sync only logs it. (e) Mobile (`mobile/rust/src/api/simple.rs`, `merge_automerge_binaries`) still plain-merges: a fresh install adopts the remote (the Dart side skips the merge when it has no local doc), but a mobile doc that already has its own history can hit the same lottery.
 
 ### 7. No `undefined` enters the doc
 
@@ -136,8 +139,10 @@ When mutating a single item (e.g. completing a pomodoro on an active task, toggl
   (rules 1–2, 10), `tests/pomodoro-storage.spec.ts`, `tests/habit-storage.spec.ts` and
   `tests/habit-writes-in-place.spec.ts` (rule 11, including merges with another
   device's edits), `tests/sync-upload-failure.spec.ts` (a failed upload after a
-  merge still reloads views), `tests/migration.spec.ts`, `tests/walkthrough.spec.ts`
-  (rule 3).
+  merge still reloads views), `tests/first-sync-merge.spec.ts` and
+  `tests/first-sync-fold.spec.ts` (rule 6: a doc with no shared history keeps
+  the items of both sides), `tests/migration.spec.ts`,
+  `tests/walkthrough.spec.ts` (rule 3).
 - Playwright specs run in Node, so they can `import * as Automerge from
 '@automerge/automerge'` directly to build fixture binaries and decode what
   the app persisted.
@@ -147,8 +152,9 @@ When mutating a single item (e.g. completing a pomodoro on an active task, toggl
 1. **Do not let the app write.** Quit it first. Recovery scripts run only
    while the app is closed — its in-memory doc rewrites the file on any save.
 2. Check `~/Library/Application Support/com.trongdth.myokr/` for
-   `myokr-data.automerge.corrupt` and `.bak`, and copy everything somewhere
-   safe before experimenting.
+   `myokr-data.automerge.corrupt`, `.bak` and `.pre-fold.bak` (the file as it was
+   before a first sync folded another device's doc into it), and copy everything
+   somewhere safe before experimenting.
 3. An "unloadable" file is usually recoverable: Automerge files are chunks
    delimited by magic bytes `85 6F 4A 83`. Load the first (document) chunk
    with `Automerge.load`, then apply each following chunk with

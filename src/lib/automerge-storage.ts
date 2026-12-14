@@ -6,6 +6,7 @@ import type { OKRCycle, Objective, KeyResult, WeeklyReview, WalkthroughState } f
 import type { PomodoroSettings, PomodoroTask, DailyRecord, TimerState } from './pomodoro-storage';
 import { DEFAULT_SETTINGS } from './pomodoro-storage';
 import type { Habit } from './habit-storage';
+import { foldLocalIntoRemote, sharesHistory } from './foreign-merge';
 
 let AutomergeLib: typeof import('@automerge/automerge') | null = null;
 
@@ -49,6 +50,11 @@ export interface AppState {
 
 export const AUTOMERGE_FILE = 'myokr-data.automerge';
 const BACKUP_FILE = 'myokr-data.automerge.bak';
+// The local file as it was just before a doc that shares no history with the
+// remote was folded into it (the one merge that drops this device's own history).
+// An ordinary merge, which rewrites BACKUP_FILE every sync, never touches it; only
+// the next such fold does.
+const PRE_FOLD_FILE = 'myokr-data.automerge.pre-fold.bak';
 // Where an unloadable main file is stashed before recovery overwrites it.
 // Kept on disk so the data stays recoverable offline (chunk-by-chunk
 // loadIncremental can succeed where one-shot load OOMs).
@@ -535,7 +541,34 @@ export function mergeExternalBinary(remoteBinary: Uint8Array): Promise<Uint8Arra
           }
         }
 
-        const merged = Automerge.merge(localDoc, remoteDoc);
+        // A remote that shares no history with this doc (a new device's first
+        // sync, or a remote another device rebuilt by compaction) must not go
+        // through a plain merge: every root key would be a conflict with an
+        // unpredictable winner, and the loser's whole list becomes invisible
+        // (rule 6). Adopt the remote and add the local items to it instead.
+        const related = timed('sharesHistory', () => sharesHistory(Automerge, localDoc, remoteDoc));
+        let merged: AutomergeType.Doc<AppState>;
+        if (related) {
+          merged = Automerge.merge(localDoc, remoteDoc);
+        } else {
+          console.warn('[automerge] remote shares no history with this device: adopting it and adding the local items to it');
+          if (persistedBuffer && persistedBuffer.length > 0) {
+            try {
+              await writeFile(PRE_FOLD_FILE, persistedBuffer, { baseDir: BaseDirectory.AppData });
+            } catch (backupErr) {
+              console.warn('Failed to write pre-fold backup:', backupErr);
+            }
+          }
+          try {
+            merged = timed('fold(local into remote)', () => foldLocalIntoRemote(Automerge, localDoc, remoteDoc));
+          } catch (foldErr) {
+            // Fail closed. Nothing has changed yet (currentDoc and persistedBuffer are set
+            // below), and a plain merge would lose a whole list, so the sync stops here.
+            console.error('Failed to add the local data to the remote doc:', foldErr);
+            const reason = foldErr instanceof Error ? foldErr.message : String(foldErr);
+            throw new Error(`Could not combine the cloud data with this device's data, so nothing was changed. (${reason})`);
+          }
+        }
         currentDoc = merged;
         // Persist as ONE full snapshot, not appended incremental chunks: a
         // merge can pull in a large foreign history (e.g. a remote written
