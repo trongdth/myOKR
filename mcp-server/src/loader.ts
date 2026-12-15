@@ -57,6 +57,8 @@ function deepFreeze<T>(value: T): T {
 }
 
 const DETERMINISTIC_EPOCH_ISO = '1970-01-01T00:00:00.000Z';
+const MAX_ID_CHARS = 160;
+const MAX_TIMESTAMP_CHARS = 64;
 
 const deterministicFallbackId = (kind: string, index: number): string => `missing-${kind}-${index}`;
 
@@ -111,10 +113,12 @@ export async function loadMyOkrState(opts: {
       const st1 = await fh.stat({ bigint: true });
 
       if (!st1.isFile()) {
-        throw new LoaderError(`Data path is not a regular file: ${dataPath}`, dataPath);
+        console.error('[myokr-mcp] Data path is not a regular file:', dataPath);
+        throw new LoaderError('Data path is not a regular file', dataPath);
       }
       if (st1.size > MAX_FILE_BYTES) {
-        throw new LoaderError(`Data file exceeds 100 MiB safety limit (${st1.size} bytes): ${dataPath}`, dataPath);
+        console.error(`[myokr-mcp] Data file exceeds 100 MiB safety limit (${st1.size} bytes):`, dataPath);
+        throw new LoaderError(`Data file exceeds 100 MiB safety limit (${st1.size} bytes)`, dataPath);
       }
       if (st1.size === 0n) {
         throw new TornReadError('Data file is empty');
@@ -138,6 +142,8 @@ export async function loadMyOkrState(opts: {
         normalizeAppState(rawDoc, {
           fallbackId: deterministicFallbackId,
           nowIso: DETERMINISTIC_EPOCH_ISO,
+          maxIdChars: MAX_ID_CHARS,
+          maxTimestampChars: MAX_TIMESTAMP_CHARS,
         }),
       );
 
@@ -164,13 +170,14 @@ export async function loadMyOkrState(opts: {
           dataPath,
           state: deepFreeze(emptyAppState()),
           fromCache: false,
-          message: `No myokr-data.automerge found yet at ${dataPath}. Launch myOKR once to initialize data.`,
+          message: 'No myokr-data.automerge found yet. Launch myOKR once to initialize data.',
         };
       }
 
       if (code === 'EISDIR' || code === 'ENOTDIR') {
         stateCache.delete(dataPath);
-        throw new LoaderError(`Invalid data path (${code}): ${dataPath}`, dataPath);
+        console.error(`[myokr-mcp] Invalid data path (${code}):`, dataPath);
+        throw new LoaderError(`Invalid data path (${code})`, dataPath);
       }
 
       if (err instanceof LoaderError) {
@@ -184,7 +191,8 @@ export async function loadMyOkrState(opts: {
           const st = await fs.stat(dataPath);
           if (!st.isFile()) {
             stateCache.delete(dataPath);
-            throw new LoaderError(`Data path is not a regular file: ${dataPath}`, dataPath);
+            console.error('[myokr-mcp] Data path is not a regular file:', dataPath);
+            throw new LoaderError('Data path is not a regular file', dataPath);
           }
         } catch (statErr) {
           if (statErr instanceof LoaderError) throw statErr;
@@ -214,11 +222,12 @@ export async function loadMyOkrState(opts: {
   stateCache.delete(dataPath);
   const hasBak = await hasBackupFile(dataPath);
   const reason = lastError instanceof Error ? lastError.message : String(lastError);
+  console.error(`[myokr-mcp] Failed to read or decode ${dataPath}: ${reason}`);
   const bakNote = hasBak
-    ? ` A backup file exists at ${dataPath}.bak (not loaded automatically to avoid serving stale data).`
+    ? ' A backup file (.bak) exists (not loaded automatically to avoid serving stale data).'
     : '';
   throw new LoaderError(
-    `Failed to read or decode ${dataPath}: ${reason}.${bakNote}`,
+    `Failed to read or decode myokr-data.automerge: ${reason}.${bakNote}`,
     dataPath,
     hasBak,
   );

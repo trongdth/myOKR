@@ -283,9 +283,10 @@ function diffCalendarDays(a: string, b: string): number {
   return Math.round((parseDateKey(b).getTime() - parseDateKey(a).getTime()) / 86_400_000);
 }
 
-export function computeHabitStreaks(ticks: string[]): { current: number; best: number } {
-  if (ticks.length === 0) return { current: 0, best: 0 };
-  const sortedTicks = [...new Set(ticks)].sort();
+export function computeHabitStreaks(ticks: string[], upToDate?: string): { current: number; best: number } {
+  const filteredTicks = upToDate ? ticks.filter((t) => t <= upToDate) : ticks;
+  if (filteredTicks.length === 0) return { current: 0, best: 0 };
+  const sortedTicks = [...new Set(filteredTicks)].sort();
 
   let best = 0;
   let currentRun = 0;
@@ -360,13 +361,15 @@ export function buildHabitWeekMatrix(habits: Habit[], weekStart: string, todaySt
   }
 
   const weekEnd = getLocalDateString(addDays(start, 6));
+  const effectiveWeekEnd = weekEnd < todayStr ? weekEnd : todayStr;
   const rows: HabitMatrixRow[] = habits.map((habit) => {
-    const ticked = new Set(habit.ticks);
+    // Ignore ticks after todayStr (clock/timezone skew) consistently across UI and MCP.
+    const ticked = new Set(habit.ticks.filter((t) => t <= todayStr));
     const cells: HabitMatrixCell[] = days.map((day) => ({
       date: day.date,
-      state: ticked.has(day.date) ? 'completed' : day.date > todayStr ? 'future' : 'pending',
+      state: day.date > todayStr ? 'future' : ticked.has(day.date) ? 'completed' : 'pending',
     }));
-    const ticksInWeek = habit.ticks.filter((t) => t >= weekStart && t <= weekEnd).length;
+    const ticksInWeek = [...ticked].filter((t) => t >= weekStart && t <= effectiveWeekEnd).length;
     return {
       habitId: habit.id,
       name: habit.name,

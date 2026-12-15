@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import zlib from 'node:zlib';
 import * as Automerge from '@automerge/automerge';
 import { toPlainValue } from '../../src/lib/normalizers';
 import {
@@ -124,19 +125,93 @@ test('splitAutomergeChunks rejects empty, malformed magic, overflowing/untermina
   assert.equal(splitAutomergeChunks(zeroPayload).length, 1);
 });
 
-test('decodeAutomergeBytes handles corrupt non-snapshot chunk without leaving poisoned state and supports compressed changes', async () => {
+test('decodeAutomergeBytes handles corrupt non-snapshot chunk without leaving poisoned state and decodes real chunkType=2 compressed changes', async () => {
   const corruptChange = buildRawChunk(1, [4], [1, 2, 3, 4]);
   await assert.rejects(() => decodeAutomergeBytes(corruptChange), AutomergeDecodeError);
 
-  // Build valid compressed change (chunkType 2 in Automerge v3 when deflateChunks / large change runs or saveIncremental stream)
   let doc = Automerge.init<Record<string, unknown>>();
   doc = Automerge.change(doc, (d) => {
-    d.large = 'x'.repeat(2000);
+    d.large = 'compressible-'.repeat(40);
+  });
+  const inc = Automerge.saveIncremental(doc);
+  Automerge.free(doc);
+
+  // Extract raw change payload after magic(4) + checksum(4) + type(1) + ULEB128(len)
+  let p = 9;
+  while (inc[p++] & 0x80) {
+    // advance past varint
+  }
+  const deflatedPayload = zlib.deflateRawSync(inc.subarray(p));
+  const lenBytes: number[] = [];
+  let n = deflatedPayload.length;
+  do {
+    let b = n & 0x7f;
+    n >>= 7;
+    if (n > 0) b |= 0x80;
+    lenBytes.push(b);
+  } while (n > 0);
+  const compressedChunk = Uint8Array.from([
+    ...MAGIC,
+    inc[4], inc[5], inc[6], inc[7],
+    2,
+    ...lenBytes,
+    ...deflatedPayload,
+  ]);
+
+  const chunks = splitAutomergeChunks(compressedChunk);
+  assert.equal(chunks.length, 1);
+  assert.equal(chunks[0].chunkType, 2);
+
+  const decoded = (await decodeAutomergeBytes(compressedChunk)) as { large: string };
+  assert.equal(decoded.large, 'compressible-'.repeat(40));
+});
+
+test('decodeAutomergeBytes decodes 5001-chunk stream quickly via batched incremental loading', async () => {
+  let doc = Automerge.init<Record<string, unknown>>();
+  doc = Automerge.change(doc, (d) => {
+    d.items = [];
+  });
+  const parts: Uint8Array[] = [Automerge.save(doc)];
+  for (let i = 0; i < 5000; i++) {
+    doc = Automerge.change(doc, (d) => {
+      (d.items as Array<{ id: string; v: number }>).push({ id: `t-${i}`, v: i });
+    });
+    parts.push(Automerge.saveIncremental(doc));
+  }
+  Automerge.free(doc);
+
+  const combined = new Uint8Array(parts.reduce((sum, p) => sum + p.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    combined.set(part, offset);
+    offset += part.length;
+  }
+
+  const t0 = performance.now();
+  const decoded = (await decodeAutomergeBytes(combined)) as { items: Array<{ id: string; v: number }> };
+  const elapsedMs = performance.now() - t0;
+
+  assert.equal(decoded.items.length, 5000);
+  assert.equal(decoded.items[4999]?.id, 't-4999');
+  assert.ok(elapsedMs < 1500, `Expected batched decode under 1500ms, took ${Math.round(elapsedMs)}ms`);
+});
+
+test('decodeAutomergeBytes rejects compressed bombs whose decoded content exceeds memory budget', async () => {
+  let doc = Automerge.init<Record<string, unknown>>();
+  const chunkStr = new Automerge.ImmutableString('a'.repeat(1024 * 1024));
+  doc = Automerge.change(doc, (d) => {
+    // 18 MiB total decoded characters compresses to ~18 KiB on disk
+    d.bomb = Array.from({ length: 18 }, () => chunkStr);
   });
   const saved = Automerge.save(doc);
   Automerge.free(doc);
-  const decoded = (await decodeAutomergeBytes(saved)) as { large: string };
-  assert.equal(decoded.large.length, 2000);
+  assert.ok(saved.length < 100 * 1024);
+
+  await assert.rejects(() => decodeAutomergeBytes(saved), (err) => {
+    assert.ok(err instanceof AutomergeDecodeError);
+    assert.match(err.message, /budget|exceeds/i);
+    return true;
+  });
 });
 
 test('toPlainValue preserves shared DAG nodes, breaks true cycles, strips undefined/NaN, and unwraps Automerge wrappers', () => {

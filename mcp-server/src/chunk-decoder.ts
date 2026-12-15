@@ -8,6 +8,10 @@ const MAGIC_2 = 0x4a;
 const MAGIC_3 = 0x83;
 const MAX_VARINT_BYTES = 7;
 const MAX_CHUNKS = 100_000;
+const MAX_BATCH_BYTES = 512 * 1024;
+const MAX_BATCH_CHUNKS = 512;
+const MAX_DECODE_MS = 10_000;
+const MAX_DECODED_BYTES = 16 * 1024 * 1024;
 
 export class AutomergeDecodeError extends Error {
   constructor(message: string) {
@@ -18,6 +22,8 @@ export class AutomergeDecodeError extends Error {
 
 export interface AutomergeChunk {
   chunkType: number;
+  startOffset: number;
+  endOffset: number;
   bytes: Uint8Array;
 }
 
@@ -97,6 +103,8 @@ export function splitAutomergeChunks(bytes: Uint8Array): AutomergeChunk[] {
     const end = pos + payloadLength;
     chunks.push({
       chunkType,
+      startOffset: offset,
+      endOffset: end,
       bytes: bytes.subarray(offset, end),
     });
     offset = end;
@@ -109,26 +117,46 @@ export function splitAutomergeChunks(bytes: Uint8Array): AutomergeChunk[] {
 }
 
 /**
- * Decode an Automerge binary chunk-by-chunk to avoid WASM OOM on uncompacted
- * multi-chunk files, verify zero missing dependencies, flatten to plain JS,
- * and free the WASM document handle immediately.
+ * Decode an Automerge binary stream using length-prefixed chunk validation and
+ * bounded contiguous batches (avoids both full-doc WASM OOM and per-chunk
+ * superlinear JS<->WASM overhead), verify zero missing dependencies, flatten
+ * under a decoded-size ceiling, and free the WASM document handle immediately.
  */
 export async function decodeAutomergeBytes(bytes: Uint8Array): Promise<unknown> {
   await ensureAutomergeWasm();
+  const startedAt = performance.now();
   const chunks = splitAutomergeChunks(bytes);
 
   let doc: Automerge.Doc<Record<string, unknown>> | null = null;
   try {
-    const first = chunks[0];
-    if (first.chunkType === 0) {
-      doc = Automerge.load<Record<string, unknown>>(first.bytes);
+    let i = 0;
+    if (chunks[0].chunkType === 0) {
+      doc = Automerge.load<Record<string, unknown>>(chunks[0].bytes);
+      i = 1;
     } else {
       doc = Automerge.init<Record<string, unknown>>();
-      doc = Automerge.loadIncremental<Record<string, unknown>>(doc, first.bytes);
     }
 
-    for (let i = 1; i < chunks.length; i++) {
-      doc = Automerge.loadIncremental(doc, chunks[i].bytes);
+    while (i < chunks.length) {
+      if (performance.now() - startedAt > MAX_DECODE_MS) {
+        throw new AutomergeDecodeError(`Automerge decode exceeded time budget (${MAX_DECODE_MS} ms)`);
+      }
+      const batchStart = chunks[i].startOffset;
+      let batchEnd = chunks[i].endOffset;
+      let batchCount = 1;
+      i++;
+
+      while (
+        i < chunks.length &&
+        batchCount < MAX_BATCH_CHUNKS &&
+        chunks[i].endOffset - batchStart <= MAX_BATCH_BYTES
+      ) {
+        batchEnd = chunks[i].endOffset;
+        batchCount++;
+        i++;
+      }
+
+      doc = Automerge.loadIncremental<Record<string, unknown>>(doc, bytes.subarray(batchStart, batchEnd));
     }
 
     const missing = Automerge.getMissingDeps(doc, Automerge.getHeads(doc));
@@ -136,7 +164,7 @@ export async function decodeAutomergeBytes(bytes: Uint8Array): Promise<unknown> 
       throw new AutomergeDecodeError(`Automerge document is incomplete (${missing.length} missing dependencies)`);
     }
 
-    return toPlainValue(doc);
+    return toPlainValue(doc, new WeakSet(), { remainingBytes: MAX_DECODED_BYTES });
   } catch (err) {
     if (err instanceof AutomergeDecodeError) throw err;
     const msg = err instanceof Error ? err.message : String(err);

@@ -257,3 +257,56 @@ test('E2E stdio bundle handles fresh install (ENOENT) gracefully without crashin
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('E2E stdio bundle returns scrubbed isError on corrupt file with .bak without crashing', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'myokr-e2e-corrupt-'));
+  const corruptPath = path.join(dir, 'corrupt.automerge');
+  await fs.writeFile(corruptPath, Uint8Array.from([0xde, 0xad, 0xbe, 0xef]));
+  await fs.writeFile(`${corruptPath}.bak`, createMultiChunkAutomergeBytes());
+
+  const { client, transport } = await connectStdioBundle(corruptPath);
+  try {
+    const res = await client.callTool({
+      name: 'plan_list_tasks',
+      arguments: { today: '2026-12-15' },
+    });
+    assert.equal(res.isError, true);
+    assert.equal(res.structuredContent, undefined);
+    const errText = (res.content as Array<{ text: string }>)[0].text;
+    assert.match(errText, /\.bak\) exists/);
+    assert.equal(errText.includes(dir), false);
+  } finally {
+    await Promise.allSettled([client.close(), transport.close()]);
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('stdio-guard redirects all console output and stray stdout.write to stderr while preserving mcpStdout', () => {
+  const guardPath = path.resolve(process.cwd(), 'src', 'stdio-guard.ts');
+  const script = [
+    `import { mcpStdout } from ${JSON.stringify(guardPath)};`,
+    `console.log('LOG_LEAK');`,
+    `console.info('INFO_LEAK');`,
+    `console.debug('DEBUG_LEAK');`,
+    `console.dir({ dirLeak: true });`,
+    `console.dirxml({ dirxmlLeak: true });`,
+    `console.table([{ tableLeak: 1 }]);`,
+    `process.stdout.write('RAW_STDOUT_LEAK\\n');`,
+    `mcpStdout.write('{"jsonrpc":"2.0","id":1}\\n');`,
+  ].join('\n');
+
+  const esbuildBin = path.resolve(process.cwd(), '..', 'node_modules', '.bin', 'esbuild');
+  const compiled = spawnSync(
+    existsSync(esbuildBin) ? esbuildBin : 'npx',
+    [...(existsSync(esbuildBin) ? [] : ['esbuild']), '--bundle', '--platform=node', '--format=esm', '--loader=ts'],
+    { input: script, encoding: 'utf8' },
+  );
+  assert.equal(compiled.status, 0, compiled.stderr);
+
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', compiled.stdout], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout, '{"jsonrpc":"2.0","id":1}\n');
+  assert.match(run.stderr, /LOG_LEAK/);
+  assert.match(run.stderr, /dirxmlLeak/);
+  assert.match(run.stderr, /RAW_STDOUT_LEAK/);
+});

@@ -2,9 +2,10 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { computeBestFocusWindow, computeFocusWindowBuckets } from '../../../src/lib/best-focus-window';
 import { getExclusiveCycleForDate, getExclusiveCycleMondays } from '../../../src/lib/cycle-windows';
-import { parseDateKey, parseIsoDateParts } from '../../../src/lib/date-utils';
-import type { DailyRecord, OKRCycle, ReviewEntry, WeeklyReview } from '../../../src/lib/domain-types';
+import { parseDateKey } from '../../../src/lib/date-utils';
+import type { OKRCycle, ReviewEntry, WeeklyReview } from '../../../src/lib/domain-types';
 import { pickMonthCycle } from '../../../src/lib/month-cycle';
+import { aggregateHistoryByDate } from '../../../src/lib/normalizers';
 import {
   computeFocusBreakdown,
   computeFocusStreak,
@@ -71,30 +72,6 @@ const MAX_ENTRIES = 100;
 const MAX_PROMPTS = 30;
 const MAX_AT_RISK = 50;
 const MAX_PBY_KR = 100;
-
-function aggregateHistoryByDate(history: readonly DailyRecord[]): DailyRecord[] {
-  const byDate = new Map<string, DailyRecord>();
-  for (const r of history) {
-    if (parseIsoDateParts(r.date) === null) continue;
-    const date = r.date.trim();
-    const existing = byDate.get(date);
-    if (!existing) {
-      byDate.set(date, {
-        date,
-        completedPomodoros: r.completedPomodoros,
-        totalFocusMinutes: r.totalFocusMinutes,
-        tasksCompleted: r.tasksCompleted,
-        sessions: [...r.sessions],
-      });
-    } else {
-      existing.completedPomodoros += r.completedPomodoros;
-      existing.totalFocusMinutes += r.totalFocusMinutes;
-      existing.tasksCompleted += r.tasksCompleted;
-      existing.sessions.push(...r.sessions);
-    }
-  }
-  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
-}
 
 function buildSelectedTarget(
   kind: 'objective' | 'kr',
@@ -190,7 +167,7 @@ export function registerAnalyticsTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ exists, dataPath, message, state }, args) => {
+    withReadState(({ exists, message, state }, args) => {
       const { todayISO, todayDate } = resolveToday(args.today);
       const targetCycle = resolvePlanCycle(state, todayDate, args.cycleId);
       const validHistory = aggregateHistoryByDate(state.history);
@@ -244,7 +221,6 @@ export function registerAnalyticsTools(server: McpServer): void {
 
       return {
         exists,
-        dataPath,
         ...(message ? { message } : {}),
         today: {
           date: todayISO,
@@ -303,7 +279,7 @@ export function registerAnalyticsTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ exists, dataPath, message, state }, args) => {
+    withReadState(({ exists, message, state }, args) => {
       const { todayISO, todayDate } = resolveToday(args.today);
       const targetCycle = resolvePlanCycle(state, todayDate, args.cycleId);
 
@@ -313,7 +289,6 @@ export function registerAnalyticsTools(server: McpServer): void {
         }
         return {
           exists,
-          dataPath,
           ...(message ? { message } : {}),
           today: todayISO,
           cycle: null,
@@ -424,20 +399,6 @@ export function registerAnalyticsTools(server: McpServer): void {
             ctx,
             todayISO,
           );
-        } else {
-          const fallbackObj = cycleObjs[0];
-          selectedTarget = buildSelectedTarget(
-            'objective',
-            fallbackObj.id,
-            fallbackObj.title,
-            snapshot.objectives[0]?.paceStatus ?? null,
-            { kind: 'objective', krs: [] },
-            targetCycle,
-            snapshot.span,
-            snapshot.closed,
-            ctx,
-            todayISO,
-          );
         }
       }
 
@@ -454,7 +415,6 @@ export function registerAnalyticsTools(server: McpServer): void {
 
       return {
         exists,
-        dataPath,
         ...(message ? { message } : {}),
         today: todayISO,
         cycle: {
@@ -490,7 +450,7 @@ export function registerAnalyticsTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ exists, dataPath, message, state }, args) => {
+    withReadState(({ exists, message, state }, args) => {
       const { todayISO } = resolveToday(args.today);
       const explicitCycle = requireCycleIfGiven(state.cycles, args.cycleId);
       const targetCycles = sortCyclesNewestFirst(explicitCycle ? [explicitCycle] : state.cycles);
@@ -554,7 +514,6 @@ export function registerAnalyticsTools(server: McpServer): void {
 
       return {
         exists,
-        dataPath,
         ...(message ? { message } : {}),
         today: todayISO,
         total,
@@ -580,7 +539,7 @@ export function registerAnalyticsTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ exists, dataPath, message, state }, args) => {
+    withReadState(({ exists, message, state }, args) => {
       const { todayISO } = resolveToday(args.today);
       const weekStart = args.weekStart ?? addDaysStr(weekStartOf(todayISO), -7);
       assertMonday(weekStart, 'weekStart');
@@ -602,7 +561,6 @@ export function registerAnalyticsTools(server: McpServer): void {
       if (!resolvedCycle) {
         return {
           exists,
-          dataPath,
           ...(message ? { message } : {}),
           today: todayISO,
           weekStart,
@@ -709,7 +667,6 @@ export function registerAnalyticsTools(server: McpServer): void {
 
       return {
         exists,
-        dataPath,
         ...(message ? { message } : {}),
         today: todayISO,
         weekStart,

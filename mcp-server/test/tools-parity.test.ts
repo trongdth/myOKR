@@ -11,10 +11,15 @@ import { parseDateKey } from '../../src/lib/date-utils';
 import type { AppState } from '../../src/lib/domain-types';
 import { resolveCurrentCycle, resolveTodayCycle } from '../../src/lib/month-cycle';
 import { emptyAppState } from '../../src/lib/normalizers';
-import { buildHabitWeekMatrix, computeFocusBreakdown, computeFocusStreak } from '../../src/lib/okr-pure';
+import {
+  buildHabitWeekMatrix,
+  computeFocusBreakdown,
+  computeFocusStreak,
+  computeHabitStreaks,
+} from '../../src/lib/okr-pure';
 import { computeCyclePaceSnapshot, computeWhyRows } from '../../src/lib/pace';
 import { computeWeekGlance } from '../../src/lib/review-insights';
-import { buildTodayList } from '../../src/lib/today-focus-pure';
+import { buildTodayList, getCompletedPomodorosToday } from '../../src/lib/today-focus-pure';
 import { clearLoaderCache } from '../src/loader';
 import { createMyOkrMcpServer } from '../src/server';
 
@@ -535,14 +540,31 @@ test('Focus, Plan, and Analytics tools match UI pure helpers and handle month bo
     });
     assert.equal(inProgHabits.habits.length, 1);
     assert.equal(inProgHabits.weekMatrixSummary.scope, 'all_habits');
-    // Ticks on 2026-12-16 and 2026-12-21 (> 2026-12-15) must NOT mark completed in weekCells/ticksInWeek/summary
-    const habit1Cells = inProgHabits.habits[0].weekCells as Array<{ date: string; state: string }>;
-    assert.equal(habit1Cells.find((c) => c.date === '2026-12-16')?.state, 'future');
+    // Both shared pure helpers AND MCP clamp ticks dated > today consistently
+    const clampedDirectMatrix = buildHabitWeekMatrix(state.habits, '2026-12-14', '2026-12-15');
+    assert.equal(clampedDirectMatrix.rows[1].cells.find((c) => c.date === '2026-12-16')?.state, 'future');
+    assert.equal(clampedDirectMatrix.rows[0].ticksInWeek, 2);
+    assert.equal(clampedDirectMatrix.rows[1].ticksInWeek, 1);
+    assert.equal(clampedDirectMatrix.completed, 3);
+    assert.deepEqual(computeHabitStreaks(state.habits[0].ticks, '2026-12-15'), {
+      current: inProgHabits.habits[0].currentStreak,
+      best: inProgHabits.habits[0].bestStreak,
+    });
+    const allHabitsOn15 = await callJsonTool(ctx.client, 'focus_list_habits', {
+      status: 'all',
+      weekStart: '2026-12-14',
+      today: '2026-12-15',
+    });
+    const habit2Cells = allHabitsOn15.habits[1].weekCells as Array<{ date: string; state: string }>;
+    assert.equal(habit2Cells.find((c) => c.date === '2026-12-16')?.state, 'future');
+    assert.equal(allHabitsOn15.habits[1].ticksInWeek, 1);
     assert.equal(inProgHabits.habits[0].ticksInWeek, 2);
     assert.equal(inProgHabits.weekMatrixSummary.completed, 3); // habit-1 (Dec 14, 15) + habit-2 (Dec 14)
 
     // 4. plan_list_tasks preserves category='delete', handles regex chars & cycleScope
+    // Default (no cycleId, no cycleScope) uses 'all' matching Plan UI openTasks
     const activeTasks = await callJsonTool(ctx.client, 'plan_list_tasks', { today: todayISO });
+    assert.equal(activeTasks.cycleScope, 'all');
     assert.equal(activeTasks.total, 4);
     assert.ok(activeTasks.items.some((t: { id: string; category: string }) => t.id === 'task-delete-cat' && t.category === 'delete'));
     assert.ok(activeTasks.items.some((t: { id: string }) => t.id === 'task-rollover'));
@@ -875,6 +897,18 @@ test('Edge cases: empty cycles schema consistency, orphan/future KRs, emoji surr
 
   const edgeCtx = await setupClient(edgeState);
   try {
+    // Default plan_list_tasks includes future-cycle open task (task-jan-future) matching Plan UI openTasks
+    const defaultActive = await callJsonTool(edgeCtx.client, 'plan_list_tasks', { today: '2026-12-22' });
+    assert.equal(defaultActive.cycleScope, 'all');
+    assert.ok(defaultActive.items.some((t: { id: string }) => t.id === 'task-jan-future'));
+
+    // Explicit cycleScope: 'active_and_rolled_over' still excludes future-cycle task-jan-future
+    const activeRolledOnly = await callJsonTool(edgeCtx.client, 'plan_list_tasks', {
+      cycleScope: 'active_and_rolled_over',
+      today: '2026-12-22',
+    });
+    assert.equal(activeRolledOnly.items.some((t: { id: string }) => t.id === 'task-jan-future'), false);
+
     // Future-cycle KR filter without explicit cycleScope defaults to 'all' so task-jan-future is returned
     const janTasks = await callJsonTool(edgeCtx.client, 'plan_list_tasks', {
       keyResultId: 'kr-jan',
@@ -882,6 +916,11 @@ test('Edge cases: empty cycles schema consistency, orphan/future KRs, emoji surr
     });
     assert.equal(janTasks.cycleScope, 'all');
     assert.equal(janTasks.items[0].id, 'task-jan-future');
+
+    // Duplicate DailyRecord dates agree canonically across Focus Day plan, Focus Analytics, and UI helper
+    const dupDayPlan = await callJsonTool(edgeCtx.client, 'focus_get_day_plan', { today: '2026-12-22' });
+    assert.equal(dupDayPlan.completedToday, 2);
+    assert.equal(getCompletedPomodorosToday(edgeState.history, parseDateKey('2026-12-22')), 2);
 
     // Orphan task preserves keyResultId + flags keyResultOrphan + never emits unpaired UTF-16 surrogates
     const orphanList = await callJsonTool(edgeCtx.client, 'plan_list_tasks', {
@@ -936,16 +975,35 @@ test('Edge cases: empty cycles schema consistency, orphan/future KRs, emoji surr
     );
     assert.equal(badOnlyBest.hasData, false);
 
-    // On Dec 29 (Dec cycle closed), planUiValue=80 matches Plan Objectives while effectiveValue reflects closed pace snapshot
+    // On Dec 29 (Dec cycle closed), planUiValue=80 matches Plan Objectives while effectiveValue=40 reflects closed pace snapshot
     const dec29Obj = await callJsonTool(edgeCtx.client, 'plan_list_objectives', {
       cycleId: 'cycle-dec-main',
       today: '2026-12-29',
     });
     const krMan = dec29Obj.objectives[0].keyResults.find((k: { id: string }) => k.id === 'kr-manual');
+    assert.equal(krMan.effectiveValue, 40);
     assert.equal(krMan.planUiValue, 80);
     assert.equal(krMan.storedCurrentValue, 80);
+    assert.notEqual(krMan.effectiveValue, krMan.planUiValue);
   } finally {
     await edgeCtx.cleanup();
+  }
+
+  // Zero-KR objective cycle matches ObjectivesProgressTab by returning selectedTarget: null unless targetId passed
+  const zeroKrState = emptyAppState();
+  zeroKrState.cycles = [{ id: 'c0', name: 'Dec 2026', month: 11, year: 2026, isActive: true, createdAt: '2026-12-01' }];
+  zeroKrState.objectives = [{ id: 'o0', cycleId: 'c0', title: 'Obj without KRs', order: 0, createdAt: '2026-12-01' }];
+  const zeroCtx = await setupClient(zeroKrState);
+  try {
+    const zeroPace = await callJsonTool(zeroCtx.client, 'analytics_get_cycle_pace', { today: '2026-12-15' });
+    assert.equal(zeroPace.selectedTarget, null);
+    const explicitPace = await callJsonTool(zeroCtx.client, 'analytics_get_cycle_pace', {
+      targetId: 'o0',
+      today: '2026-12-15',
+    });
+    assert.equal(explicitPace.selectedTarget?.id, 'o0');
+  } finally {
+    await zeroCtx.cleanup();
   }
 });
 
@@ -966,5 +1024,76 @@ test('Bounds enforcement: limit max 100 and lookbackDays max 90', async () => {
     assert.equal(tooHighLookback.isError, true);
   } finally {
     await ctx.cleanup();
+  }
+});
+
+test('Size budgets and privacy: 2 MiB IDs stay correlated & compact, huge payloads return isError, and dataPath is never disclosed', async () => {
+  const bombState = emptyAppState();
+  const hugeId = `task-${'z'.repeat(2 * 1024 * 1024)}`;
+  const hugeCreated = `2026-12-01T00:00:00.000Z-${'y'.repeat(100_000)}`;
+  bombState.cycles = [{ id: 'c1', name: 'Dec', month: 11, year: 2026, isActive: true, createdAt: '2026-12-01' }];
+  bombState.objectives = [{ id: 'o1', cycleId: 'c1', title: 'Obj', order: 0, createdAt: '2026-12-01' }];
+  bombState.tasks = [{
+    id: hugeId,
+    title: 'Huge ID task',
+    estimatedPomodoros: 1,
+    completedPomodoros: 0,
+    isCompleted: false,
+    createdAt: hugeCreated,
+    category: 'do',
+    bucket: 'today',
+  }];
+
+  const ctx = await setupClient(bombState);
+  try {
+    const dir = path.dirname(ctx.dataPath);
+    const listRaw = await ctx.client.callTool({ name: 'plan_list_tasks', arguments: { today: '2026-12-15' } });
+    assert.notEqual(listRaw.isError, true);
+    const rawText = (listRaw.content as Array<{ text: string }>)[0].text;
+    assert.ok(rawText.length < 20_000, `Expected compact payload, got ${rawText.length} chars`);
+    assert.equal(rawText.includes(dir), false, 'Tool output must not leak local directory path');
+
+    const parsed = JSON.parse(rawText) as { items: Array<{ id: string }>; dataPath?: unknown };
+    assert.equal('dataPath' in parsed, false, 'Tool output must omit dataPath');
+    const detail = await callJsonTool(ctx.client, 'plan_get_task', { taskId: parsed.items[0].id });
+    assert.equal(detail.title, 'Huge ID task');
+  } finally {
+    await ctx.cleanup();
+  }
+
+  // Stuffed review payload (> 200 KiB serialized JSON) fails cleanly with isError: true
+  const bloated = makeParityFixture();
+  bloated.reviews = [{
+    id: 'rev-stuffed',
+    weekStartDate: '2026-12-14',
+    weekEndDate: '2026-12-20',
+    cycleId: 'cycle-dec-main',
+    completedAt: '2026-12-21T08:00:00.000Z',
+    reflection: 'r'.repeat(2000),
+    entries: Array.from({ length: 100 }, (_, i) => ({
+      keyResultId: `kr-x-${i}`,
+      previousValue: 0,
+      currentValue: 1,
+      confidence: 'on_track' as const,
+      note: 'n'.repeat(1000),
+    })),
+    prompts: Array.from({ length: 30 }, (_, i) => ({
+      id: `p-${i}`,
+      type: 'free' as const,
+      text: `Prompt ${i}`,
+      answer: 'a'.repeat(4000),
+    })),
+    pomodoroStats: { totalPomodoros: 1, totalFocusMinutes: 25, tasksCompleted: 0, pomodorosByKeyResult: {} },
+  }];
+  const bloatCtx = await setupClient(bloated);
+  try {
+    const bloatRes = await bloatCtx.client.callTool({
+      name: 'analytics_get_week_review_context',
+      arguments: { weekStart: '2026-12-14', today: '2026-12-22' },
+    });
+    assert.equal(bloatRes.isError, true);
+    assert.match((bloatRes.content as Array<{ text: string }>)[0].text, /budget|size|exceeds/i);
+  } finally {
+    await bloatCtx.cleanup();
   }
 });

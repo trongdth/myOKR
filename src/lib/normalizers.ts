@@ -53,22 +53,45 @@ export type FallbackIdFn = (kind: EntityKind, index: number) => string;
 export interface NormalizeOptions {
   fallbackId?: FallbackIdFn;
   nowIso?: string;
+  maxIdChars?: number;
+  maxTimestampChars?: number;
   /** Internal: skips redundant `toPlainValue` passes after `normalizeAppState` already flattened the tree. */
   _plain?: boolean;
 }
 
 const defaultFallbackId: FallbackIdFn = (kind, index) => `missing-${kind}-${index}`;
 
+export interface PlainValueBudget {
+  remainingBytes: number;
+}
+
+function consumeBudget(budget: PlainValueBudget | undefined, bytes: number): void {
+  if (!budget) return;
+  budget.remainingBytes -= bytes;
+  if (budget.remainingBytes < 0) {
+    throw new Error('Decoded Automerge document exceeds memory budget');
+  }
+}
+
 /**
  * Safely convert an Automerge document/proxy (which may contain ImmutableString,
  * Counter, BigInt, Uint/Int/F64 proxies, Date, or Uint8Array) into plain JS objects
- * and primitives while preserving shared DAG nodes, breaking cycles, and stripping
- * unsafe prototype keys, non-finite numbers, and `undefined`.
+ * and primitives while preserving shared DAG nodes, breaking cycles, enforcing an
+ * optional decoded-size budget, and stripping unsafe prototype keys, non-finite
+ * numbers, and `undefined`.
  */
-export function toPlainValue(raw: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
+export function toPlainValue(
+  raw: unknown,
+  seen: WeakSet<object> = new WeakSet(),
+  budget?: PlainValueBudget,
+): unknown {
   if (raw === null || raw === undefined) return raw;
   const t = typeof raw;
-  if (t === 'string' || t === 'boolean') return raw;
+  if (t === 'string') {
+    consumeBudget(budget, (raw as string).length);
+    return raw;
+  }
+  if (t === 'boolean') return raw;
   if (t === 'number') return Number.isFinite(raw) ? raw : undefined;
   if (t === 'bigint') {
     const asNum = Number(raw);
@@ -80,7 +103,9 @@ export function toPlainValue(raw: unknown, seen: WeakSet<object> = new WeakSet()
 
   if (obj[IMMUTABLE_STRING_SYM] === true) {
     const val = obj.val;
-    return typeof val === 'string' ? val : String(val ?? '');
+    const str = typeof val === 'string' ? val : String(val ?? '');
+    consumeBudget(budget, str.length);
+    return str;
   }
   if (obj[COUNTER_SYM] === true) {
     const val = obj.value;
@@ -101,10 +126,11 @@ export function toPlainValue(raw: unknown, seen: WeakSet<object> = new WeakSet()
   if (Array.isArray(raw)) {
     if (seen.has(raw)) return [];
     seen.add(raw);
+    consumeBudget(budget, raw.length);
     try {
       const outArr: unknown[] = [];
       for (let i = 0; i < raw.length; i++) {
-        const val = toPlainValue(raw[i], seen);
+        const val = toPlainValue(raw[i], seen, budget);
         if (val !== undefined) outArr.push(val);
       }
       return outArr;
@@ -113,7 +139,9 @@ export function toPlainValue(raw: unknown, seen: WeakSet<object> = new WeakSet()
     }
   }
   if (ArrayBuffer.isView(raw)) {
-    return raw instanceof Uint8Array ? Array.from(raw) : undefined;
+    if (!(raw instanceof Uint8Array)) return undefined;
+    consumeBudget(budget, raw.length);
+    return Array.from(raw);
   }
 
   if (seen.has(obj)) return {};
@@ -122,7 +150,8 @@ export function toPlainValue(raw: unknown, seen: WeakSet<object> = new WeakSet()
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(obj)) {
       if (UNSAFE_KEYS.has(key)) continue;
-      const val = toPlainValue(obj[key], seen);
+      consumeBudget(budget, key.length);
+      const val = toPlainValue(obj[key], seen, budget);
       if (val !== undefined) {
         out[key] = val;
       }
@@ -155,8 +184,41 @@ function safeString(v: unknown, fallback = ''): string {
   return typeof v === 'string' ? v : fallback;
 }
 
+function hashHex64(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193);
+    h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function canonicalizeId(raw: string, opts?: NormalizeOptions): string {
+  const maxLen = opts?.maxIdChars;
+  if (!maxLen || raw.length <= maxLen) return raw;
+  const keep = Math.max(8, Math.min(48, maxLen - 32));
+  const end = keep > 0 && raw.charCodeAt(keep - 1) >= 0xd800 && raw.charCodeAt(keep - 1) <= 0xdbff
+    ? keep - 1
+    : keep;
+  return `${raw.slice(0, end)}~${hashHex64(raw)}~${raw.length}`;
+}
+
+function canonicalOptionalId(raw: unknown, opts?: NormalizeOptions): string | undefined {
+  const s = nonEmptyString(raw);
+  return s !== undefined ? canonicalizeId(s, opts) : undefined;
+}
+
+function clampTimestamp(v: unknown, fallback = '', opts?: NormalizeOptions): string {
+  const s = safeString(v, fallback);
+  const maxLen = opts?.maxTimestampChars;
+  if (!maxLen || s.length <= maxLen) return s;
+  return s.slice(0, maxLen);
+}
+
 function resolveId(rawId: unknown, kind: EntityKind, index: number, opts?: NormalizeOptions): string {
-  if (typeof rawId === 'string' && rawId.trim() !== '') return rawId;
+  if (typeof rawId === 'string' && rawId.trim() !== '') return canonicalizeId(rawId, opts);
   const fn = opts?.fallbackId ?? defaultFallbackId;
   return fn(kind, index);
 }
@@ -188,10 +250,10 @@ function normalizeTodoItem(raw: unknown, index: number, opts?: NormalizeOptions)
   const rec = asPlainRecord(raw, opts);
   if (!rec) return null;
   return {
-    id: nonEmptyString(rec.id) ?? `missing-todo-${index}`,
+    id: canonicalOptionalId(rec.id, opts) ?? `missing-todo-${index}`,
     text: safeString(rec.text, ''),
     completed: typeof rec.completed === 'boolean' ? rec.completed : false,
-    createdAt: safeString(rec.createdAt, ''),
+    createdAt: clampTimestamp(rec.createdAt, '', opts),
   };
 }
 
@@ -199,9 +261,9 @@ function normalizeTaskComment(raw: unknown, index: number, opts?: NormalizeOptio
   const rec = asPlainRecord(raw, opts);
   if (!rec) return null;
   return {
-    id: nonEmptyString(rec.id) ?? `missing-comment-${index}`,
+    id: canonicalOptionalId(rec.id, opts) ?? `missing-comment-${index}`,
     text: safeString(rec.text, ''),
-    createdAt: safeString(rec.createdAt, ''),
+    createdAt: clampTimestamp(rec.createdAt, '', opts),
   };
 }
 
@@ -219,7 +281,7 @@ export function normalizeTask(t: unknown, opts?: NormalizeOptions & { index?: nu
     estimatedPomodoros: finiteNumber(task.estimatedPomodoros, 0, 0),
     completedPomodoros: finiteNumber(task.completedPomodoros, 0, 0),
     isCompleted: typeof task.isCompleted === 'boolean' ? task.isCompleted : false,
-    createdAt: safeString(task.createdAt, ''),
+    createdAt: clampTimestamp(task.createdAt, '', opts),
     category: EISENHOWER_CATEGORIES.includes(category as EisenhowerCategory) ? (category as EisenhowerCategory) : undefined,
     bucket: TASK_BUCKETS.includes(bucket as TaskBucket) ? (bucket as TaskBucket) : 'backlog',
     ...(dueDate !== undefined ? { dueDate } : {}),
@@ -231,9 +293,10 @@ export function normalizeTask(t: unknown, opts?: NormalizeOptions & { index?: nu
       : {}),
   };
   if (typeof task.description === 'string') normalized.description = task.description;
-  if (nonEmptyString(task.completedAt)) normalized.completedAt = task.completedAt as string;
-  if (nonEmptyString(task.updatedAt)) normalized.updatedAt = task.updatedAt as string;
-  if (nonEmptyString(task.keyResultId)) normalized.keyResultId = task.keyResultId as string;
+  if (nonEmptyString(task.completedAt)) normalized.completedAt = clampTimestamp(task.completedAt, '', opts);
+  if (nonEmptyString(task.updatedAt)) normalized.updatedAt = clampTimestamp(task.updatedAt, '', opts);
+  const krId = canonicalOptionalId(task.keyResultId, opts);
+  if (krId !== undefined) normalized.keyResultId = krId;
   return normalized;
 }
 
@@ -244,12 +307,13 @@ function normalizeSession(s: unknown, opts?: NormalizeOptions): SessionRecord | 
   if (!sess) return null;
   const type = sess.type;
   const session: SessionRecord = {
-    startedAt: safeString(sess.startedAt, ''),
-    endedAt: safeString(sess.endedAt, ''),
+    startedAt: clampTimestamp(sess.startedAt, '', opts),
+    endedAt: clampTimestamp(sess.endedAt, '', opts),
     type: VALID_SESSION_TYPES.includes(type as SessionType) ? (type as SessionType) : 'focus',
     completed: typeof sess.completed === 'boolean' ? sess.completed : false,
   };
-  if (nonEmptyString(sess.taskId)) session.taskId = sess.taskId as string;
+  const taskId = canonicalOptionalId(sess.taskId, opts);
+  if (taskId !== undefined) session.taskId = taskId;
   return session;
 }
 
@@ -266,6 +330,34 @@ export function normalizeDailyRecord(r: unknown, opts?: NormalizeOptions): Daily
       ? rec.sessions.map((s) => normalizeSession(s, opts)).filter((s): s is SessionRecord => s !== null)
       : [],
   };
+}
+
+/**
+ * Canonical duplicate-date aggregation for `DailyRecord[]`: drops records with
+ * invalid calendar dates and sums numeric counters + sessions per YYYY-MM-DD date.
+ */
+export function aggregateHistoryByDate(history: readonly DailyRecord[]): DailyRecord[] {
+  const byDate = new Map<string, DailyRecord>();
+  for (const r of history) {
+    if (parseIsoDateParts(r.date) === null) continue;
+    const date = r.date.trim();
+    const existing = byDate.get(date);
+    if (!existing) {
+      byDate.set(date, {
+        date,
+        completedPomodoros: r.completedPomodoros,
+        totalFocusMinutes: r.totalFocusMinutes,
+        tasksCompleted: r.tasksCompleted,
+        sessions: [...r.sessions],
+      });
+    } else {
+      existing.completedPomodoros += r.completedPomodoros;
+      existing.totalFocusMinutes += r.totalFocusMinutes;
+      existing.tasksCompleted += r.tasksCompleted;
+      existing.sessions.push(...r.sessions);
+    }
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
 }
 
 // ===== HABITS =====
@@ -285,7 +377,7 @@ export function normalizeHabit(h: unknown, opts?: NormalizeOptions & { index?: n
   }
 
   const id = typeof habit.id === 'string' && habit.id.trim() !== ''
-    ? habit.id
+    ? canonicalizeId(habit.id, opts)
     : (opts?.fallbackId ? opts.fallbackId('habit', opts.index ?? 0) : '');
 
   return {
@@ -293,8 +385,8 @@ export function normalizeHabit(h: unknown, opts?: NormalizeOptions & { index?: n
     name: safeString(habit.name, ''),
     status: HABIT_STATUS_VALUES.includes(status as HabitStatus) ? (status as HabitStatus) : 'want_to_form',
     ticks,
-    createdAt: safeString(habit.createdAt, fallbackNow),
-    updatedAt: safeString(habit.updatedAt, fallbackNow),
+    createdAt: clampTimestamp(habit.createdAt, fallbackNow, opts),
+    updatedAt: clampTimestamp(habit.updatedAt, fallbackNow, opts),
   };
 }
 
@@ -321,7 +413,7 @@ export function normalizeCycle(c: unknown, opts?: NormalizeOptions & { index?: n
     month,
     year,
     isActive: Boolean(cy.isActive),
-    createdAt: safeString(cy.createdAt, ''),
+    createdAt: clampTimestamp(cy.createdAt, '', opts),
   };
 }
 
@@ -330,10 +422,10 @@ export function normalizeObjective(o: unknown, opts?: NormalizeOptions & { index
   if (!ob) return null;
   const normalized: Objective = {
     id: resolveId(ob.id, 'objective', opts?.index ?? 0, opts),
-    cycleId: safeString(ob.cycleId, ''),
+    cycleId: canonicalizeId(safeString(ob.cycleId, ''), opts),
     title: safeString(ob.title, ''),
     order: finiteNumber(ob.order, 0),
-    createdAt: safeString(ob.createdAt, ''),
+    createdAt: clampTimestamp(ob.createdAt, '', opts),
   };
   if (typeof ob.description === 'string') normalized.description = ob.description;
   if (typeof ob.reward === 'string') normalized.reward = ob.reward;
@@ -347,7 +439,7 @@ export function normalizeKeyResult(k: unknown, opts?: NormalizeOptions & { index
   const mode = kr.completionMode;
   const normalized: KeyResult = {
     id: resolveId(kr.id, 'kr', opts?.index ?? 0, opts),
-    objectiveId: safeString(kr.objectiveId, ''),
+    objectiveId: canonicalizeId(safeString(kr.objectiveId, ''), opts),
     title: safeString(kr.title, ''),
     targetValue: finiteNumber(kr.targetValue, 0, 0),
     currentValue: finiteNumber(kr.currentValue, 0, 0),
@@ -355,11 +447,12 @@ export function normalizeKeyResult(k: unknown, opts?: NormalizeOptions & { index
     order: finiteNumber(kr.order, 0),
     confidence: CONFIDENCE_VALUES.includes(confidence as Confidence) ? (confidence as Confidence) : 'not_set',
     completionMode: COMPLETION_MODE_VALUES.includes(mode as CompletionMode) ? (mode as CompletionMode) : 'manual',
-    createdAt: safeString(kr.createdAt, ''),
-    updatedAt: safeString(kr.updatedAt, ''),
+    createdAt: clampTimestamp(kr.createdAt, '', opts),
+    updatedAt: clampTimestamp(kr.updatedAt, '', opts),
   };
-  if (nonEmptyString(kr.habitId)) {
-    normalized.habitId = kr.habitId as string;
+  const habitId = canonicalOptionalId(kr.habitId, opts);
+  if (habitId !== undefined) {
+    normalized.habitId = habitId;
   }
   return normalized;
 }
@@ -369,7 +462,7 @@ function normalizeReviewEntry(e: unknown, opts?: NormalizeOptions): ReviewEntry 
   if (!en) return null;
   const confidence = en.confidence;
   const entry: ReviewEntry = {
-    keyResultId: safeString(en.keyResultId, ''),
+    keyResultId: canonicalizeId(safeString(en.keyResultId, ''), opts),
     previousValue: finiteNumber(en.previousValue, 0),
     currentValue: finiteNumber(en.currentValue, 0),
     confidence: CONFIDENCE_VALUES.includes(confidence as Confidence) ? (confidence as Confidence) : 'not_set',
@@ -382,12 +475,13 @@ function normalizeReviewPrompt(p: unknown, opts?: NormalizeOptions): ReviewPromp
   const plainP = asPlainRecord(p, opts);
   if (!plainP) return null;
   const prompt: ReviewPrompt = {
-    id: safeString(plainP.id, ''),
+    id: canonicalizeId(safeString(plainP.id, ''), opts),
     type: REVIEW_PROMPT_TYPES.includes(plainP.type as ReviewPromptType) ? (plainP.type as ReviewPromptType) : 'free',
     text: safeString(plainP.text, ''),
     answer: safeString(plainP.answer, ''),
   };
-  if (nonEmptyString(plainP.keyResultId)) prompt.keyResultId = plainP.keyResultId as string;
+  const krId = canonicalOptionalId(plainP.keyResultId, opts);
+  if (krId !== undefined) prompt.keyResultId = krId;
   return prompt;
 }
 
@@ -399,7 +493,7 @@ export function normalizeReview(r: unknown, opts?: NormalizeOptions & { index?: 
   const pbyKr: Record<string, number> = {};
   for (const [k, v] of Object.entries(rawPbyKr)) {
     if (UNSAFE_KEYS.has(k)) continue;
-    pbyKr[k] = finiteNumber(v, 0, 0);
+    pbyKr[canonicalizeId(k, opts)] = finiteNumber(v, 0, 0);
   }
   const weekStartDate = typeof rv.weekStartDate === 'string' && parseIsoDateParts(rv.weekStartDate) !== null
     ? rv.weekStartDate.trim()
@@ -412,7 +506,7 @@ export function normalizeReview(r: unknown, opts?: NormalizeOptions & { index?: 
     id: resolveId(rv.id, 'review', opts?.index ?? 0, opts),
     weekStartDate,
     weekEndDate,
-    cycleId: safeString(rv.cycleId, ''),
+    cycleId: canonicalizeId(safeString(rv.cycleId, ''), opts),
     entries: Array.isArray(rv.entries)
       ? rv.entries.map((e) => normalizeReviewEntry(e, opts)).filter((e): e is ReviewEntry => e !== null)
       : [],
@@ -423,7 +517,7 @@ export function normalizeReview(r: unknown, opts?: NormalizeOptions & { index?: 
       pomodorosByKeyResult: pbyKr,
     },
   };
-  if (nonEmptyString(rv.completedAt)) normalized.completedAt = rv.completedAt as string;
+  if (nonEmptyString(rv.completedAt)) normalized.completedAt = clampTimestamp(rv.completedAt, '', opts);
   if (typeof rv.reflection === 'string') normalized.reflection = rv.reflection;
   if (Array.isArray(rv.prompts)) {
     normalized.prompts = rv.prompts
@@ -479,9 +573,11 @@ export function normalizeAppState(rawDoc: unknown, opts?: NormalizeOptions): App
     walkthroughState: normalizeWalkthroughState(doc.walkthroughState, plainOpts),
     settings: normalizeSettings(doc.settings, plainOpts),
     tasks: mapList(doc.tasks, normalizeTask),
-    history: Array.isArray(doc.history)
-      ? doc.history.map((r) => normalizeDailyRecord(r, plainOpts)).filter((r): r is DailyRecord => r !== null)
-      : [],
+    history: aggregateHistoryByDate(
+      Array.isArray(doc.history)
+        ? doc.history.map((r) => normalizeDailyRecord(r, plainOpts)).filter((r): r is DailyRecord => r !== null)
+        : [],
+    ),
     timerState: null, // runtime timerState lives in device-local localStorage
     habits: mapList(doc.habits, normalizeHabit),
   };

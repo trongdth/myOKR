@@ -22,6 +22,7 @@ export const CAP_UNIT = 60;
 export const CAP_ONE_CHANGE = 500;
 export const CAP_TEXT = 1000;
 export const CAP_LONG_TEXT = 4000;
+export const MAX_RESPONSE_BYTES = 200 * 1024;
 
 export const isoDateSchema = z.string().refine(
   (val) => parseIsoDateParts(val) !== null && val.trim() === val,
@@ -72,8 +73,14 @@ export function capText(raw: string, maxChars = CAP_TITLE): string {
 }
 
 export function jsonResult(payload: unknown) {
+  const text = JSON.stringify(payload);
+  if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) {
+    throw new ToolInputError(
+      'Response exceeds 200 KiB size budget. Narrow your query with cycleId, status, limit/offset, or a smaller notesMaxChars.',
+    );
+  }
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify(payload) }],
+    content: [{ type: 'text' as const, text }],
   };
 }
 

@@ -1621,7 +1621,7 @@ export default function DayPlanBody({ acceptSignal, onStartTask, onGoToTasks }: 
                 <div className="today-habit-list">
                   {habits.map(habit => {
                     const isTicked = habit.ticks.includes(todayStr);
-                    const streak = computeHabitStreaks(habit.ticks);
+                    const streak = computeHabitStreaks(habit.ticks, todayStr);
 
                     return (
                       <button

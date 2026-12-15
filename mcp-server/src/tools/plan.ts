@@ -48,7 +48,10 @@ export function registerPlanTools(server: McpServer): void {
       inputSchema: {
         status: z.enum(['active', 'done', 'all']).default('active'),
         cycleId: idSchema.optional(),
-        cycleScope: z.enum(['active_and_rolled_over', 'exact_cycle', 'all']).optional(),
+        cycleScope: z
+          .enum(['active_and_rolled_over', 'exact_cycle', 'all'])
+          .optional()
+          .describe("Defaults to 'exact_cycle' when cycleId is provided, otherwise 'all' (matching Plan UI)"),
         bucket: z.enum(['today', 'this_week', 'backlog']).optional(),
         category: z.enum(['do', 'decide', 'delegate', 'delete']).optional(),
         keyResultId: idSchema.optional(),
@@ -59,7 +62,7 @@ export function registerPlanTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ exists, dataPath, message, state }, args) => {
+    withReadState(({ exists, message, state }, args) => {
       if (args.cycleId !== undefined && args.cycleScope === 'all') {
         throw new ToolInputError('Cannot combine explicit cycleId with cycleScope="all"');
       }
@@ -76,13 +79,7 @@ export function registerPlanTools(server: McpServer): void {
         throw new ToolInputError(`Key result not found: ${args.keyResultId}`);
       }
 
-      const effectiveScope = args.cycleScope ?? (
-        args.cycleId !== undefined
-          ? 'exact_cycle'
-          : (args.status === 'done' || args.keyResultId !== undefined)
-            ? 'all'
-            : 'active_and_rolled_over'
-      );
+      const effectiveScope = args.cycleScope ?? (args.cycleId !== undefined ? 'exact_cycle' : 'all');
 
       const objById = indexById(state.objectives);
       const krCycleMap = buildKrCycleMap(state.keyResults, state.objectives, state.cycles);
@@ -192,7 +189,6 @@ export function registerPlanTools(server: McpServer): void {
 
       return {
         exists,
-        dataPath,
         ...(message ? { message } : {}),
         today: todayISO,
         cycleScope: effectiveScope,
@@ -294,7 +290,7 @@ export function registerPlanTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ exists, dataPath, message, state }, args) => {
+    withReadState(({ exists, message, state }, args) => {
       const { todayISO, todayDate } = resolveToday(args.today);
       const currentPlanCycle = resolvePlanCycle(state, todayDate);
       const todayFocusCycle = resolveTodayCycle(state.cycles, state.objectives, todayISO);
@@ -338,7 +334,6 @@ export function registerPlanTools(server: McpServer): void {
 
       return {
         exists,
-        dataPath,
         ...(message ? { message } : {}),
         today: todayISO,
         currentPlanCycleId: currentPlanCycle?.id ?? null,
@@ -365,14 +360,13 @@ export function registerPlanTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ exists, dataPath, message, state }, args) => {
+    withReadState(({ exists, message, state }, args) => {
       const { todayISO, todayDate } = resolveToday(args.today);
       const targetCycle = resolvePlanCycle(state, todayDate, args.cycleId);
 
       if (!targetCycle) {
         return {
           exists,
-          dataPath,
           ...(message ? { message } : {}),
           today: todayISO,
           cycle: null,
@@ -461,7 +455,6 @@ export function registerPlanTools(server: McpServer): void {
 
       return {
         exists,
-        dataPath,
         ...(message ? { message } : {}),
         today: todayISO,
         cycle: {

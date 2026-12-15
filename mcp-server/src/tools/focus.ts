@@ -51,7 +51,7 @@ export function registerFocusTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ exists, dataPath, message, state }, args) => {
+    withReadState(({ exists, message, state }, args) => {
       const { todayISO, todayDate } = resolveToday(args.today);
       const todayCycle = resolveTodayCycle(state.cycles, state.objectives, todayISO);
       const paceSnapshot = computeCyclePaceSnapshot(
@@ -107,7 +107,6 @@ export function registerFocusTools(server: McpServer): void {
 
       return {
         exists,
-        dataPath,
         ...(message ? { message } : {}),
         source: 'disk_ranked',
         note: 'Manual TodayPlan reordering/skips, live timer Active Task (myokr_timer_state), prompt snoozes, and oneChangeHiddenWeek live in desktop localStorage and are excluded in disk-only mode.',
@@ -149,20 +148,15 @@ export function registerFocusTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ exists, dataPath, message, state }, args) => {
+    withReadState(({ exists, message, state }, args) => {
       const { todayISO, todayDate } = resolveToday(args.today);
       const weekStart = args.weekStart ?? getLocalDateString(getMondayOf(todayDate));
       if (args.weekStart) {
         assertMonday(args.weekStart, 'weekStart');
       }
 
-      // Clamp ticks up to `todayISO` consistently across cells, counts, streaks, and analytics.
-      const habitsUpToToday = state.habits.map((h) => ({
-        ...h,
-        ticks: h.ticks.filter((t) => t <= todayISO),
-      }));
-      const matrix = buildHabitWeekMatrix(habitsUpToToday, weekStart, todayISO);
-      const analytics = buildHabitAnalytics(habitsUpToToday, todayISO, args.windowDays);
+      const matrix = buildHabitWeekMatrix(state.habits, weekStart, todayISO);
+      const analytics = buildHabitAnalytics(state.habits, todayISO, args.windowDays);
 
       const matrixById = new Map(matrix.rows.map((r) => [r.habitId, r]));
       const perHabitById = new Map(analytics.perHabit.map((p) => [p.habitId, p]));
@@ -174,11 +168,12 @@ export function registerFocusTools(server: McpServer): void {
       const refMonthKey = refMonth.year * 12 + refMonth.month;
 
       const filtered = args.status === 'all'
-        ? habitsUpToToday
-        : habitsUpToToday.filter((h) => h.status === args.status);
+        ? state.habits
+        : state.habits.filter((h) => h.status === args.status);
 
       const items = filtered.slice(0, args.limit).map((habit) => {
-        const streaks = computeHabitStreaks(habit.ticks);
+        const streaks = computeHabitStreaks(habit.ticks, todayISO);
+        const ticksUpToToday = habit.ticks.filter((t) => t <= todayISO);
         const weekRow = matrixById.get(habit.id);
         const perHabit = perHabitById.get(habit.id);
         const linkedHabitKrs = state.keyResults.filter(
@@ -203,8 +198,8 @@ export function registerFocusTools(server: McpServer): void {
           currentStreak: streaks.current,
           bestStreak: streaks.best,
           ticksInWeek: weekRow?.ticksInWeek ?? 0,
-          totalTicks: habit.ticks.length,
-          lastTickDate: habit.ticks[habit.ticks.length - 1] ?? null,
+          totalTicks: ticksUpToToday.length,
+          lastTickDate: ticksUpToToday[ticksUpToToday.length - 1] ?? null,
           weekCells: weekRow?.cells ?? [],
           windowStats: perHabit
             ? { completed: perHabit.completed, scheduled: perHabit.scheduled, rate: perHabit.rate }
@@ -217,7 +212,6 @@ export function registerFocusTools(server: McpServer): void {
 
       return {
         exists,
-        dataPath,
         ...(message ? { message } : {}),
         today: todayISO,
         weekStart,

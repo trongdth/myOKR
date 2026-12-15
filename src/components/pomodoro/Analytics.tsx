@@ -182,11 +182,11 @@ export default function Analytics({
       const current = new Date(mondayDate);
       current.setDate(mondayDate.getDate() + i);
       const key = getLocalDateString(current);
-      const rec = history.find(r => r.date === key);
+      const value = history.reduce((sum, r) => (r.date === key ? sum + (r.completedPomodoros || 0) : sum), 0);
       days.push({
         label: WEEKDAYS[i],
         date: key,
-        value: rec?.completedPomodoros || 0,
+        value,
         isToday: key === today,
       });
     }

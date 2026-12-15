@@ -160,7 +160,7 @@ test('loadMyOkrState retries torn reads and reports .bak presence without readin
       (err) => {
         assert.ok(err instanceof LoaderError);
         assert.equal(err.hasBackup, true);
-        assert.match(err.message, /\.bak \(not loaded automatically/);
+        assert.match(err.message, /\.bak\) exists \(not loaded automatically/);
         return true;
       },
     );
@@ -267,5 +267,68 @@ test('loadMyOkrState & normalizeAppState neutralize prototype pollution, filter 
     assert.deepEqual(res.state.habits[0]?.ticks, ['2026-05-04']);
     assert.equal(res.state.habits[0]?.createdAt, '1970-01-01T00:00:00.000Z');
     assert.equal(res.state.settings.focusDuration, 30);
+  });
+});
+
+test('loadMyOkrState canonicalizes oversized IDs/timestamps consistently and scrubs OS paths from error/status messages', async () => {
+  await withTempDir(async (dir) => {
+    const missingPath = path.join(dir, 'missing.automerge');
+    const missingRes = await loadMyOkrState({ dataPath: missingPath });
+    assert.equal(missingRes.exists, false);
+    assert.equal((missingRes.message ?? '').includes(dir), false);
+
+    const corruptPath = path.join(dir, 'corrupt.automerge');
+    await fs.writeFile(corruptPath, Uint8Array.from([9, 9, 9]));
+    await assert.rejects(
+      () => loadMyOkrState({ dataPath: corruptPath, retryDelayMs: 5, maxRetries: 0 }),
+      (err) => {
+        assert.ok(err instanceof LoaderError);
+        assert.equal(err.message.includes(dir), false);
+        assert.equal(err.dataPath, corruptPath);
+        return true;
+      },
+    );
+
+    // Crafted tiny Automerge doc containing a 2 MiB task.id, 2 MiB kr.id, and 2 MiB createdAt
+    const hugeKrId = new Automerge.ImmutableString(`kr-${'k'.repeat(2 * 1024 * 1024)}`);
+    const hugeTaskId = new Automerge.ImmutableString(`task-${'t'.repeat(2 * 1024 * 1024)}`);
+    const hugeCreatedAt = new Automerge.ImmutableString(`2026-12-01T00:00:00Z-${'x'.repeat(2 * 1024 * 1024)}`);
+
+    const bytes = makeAutomergeBytes((d) => {
+      d.cycles = [{ id: 'c1', name: 'Dec', month: 11, year: 2026, isActive: true, createdAt: '2026-12-01' }];
+      d.objectives = [{ id: 'o1', cycleId: 'c1', title: 'Obj', order: 0, createdAt: '2026-12-01' }];
+      d.keyResults = [{
+        id: hugeKrId,
+        objectiveId: 'o1',
+        title: 'KR',
+        targetValue: 10,
+        currentValue: 1,
+        unit: '%',
+        confidence: 'on_track',
+        completionMode: 'manual',
+        order: 0,
+        createdAt: '2026-12-01',
+        updatedAt: '2026-12-01',
+      }];
+      d.tasks = [{
+        id: hugeTaskId,
+        title: 'Task with huge ID',
+        estimatedPomodoros: 1,
+        completedPomodoros: 0,
+        isCompleted: false,
+        createdAt: hugeCreatedAt,
+        keyResultId: hugeKrId,
+      }];
+    });
+    const bombPath = path.join(dir, 'huge-ids.automerge');
+    await fs.writeFile(bombPath, bytes);
+
+    const res = await loadMyOkrState({ dataPath: bombPath });
+    const krId = res.state.keyResults[0]?.id ?? '';
+    const taskId = res.state.tasks[0]?.id ?? '';
+    assert.ok(krId.length > 0 && krId.length <= 160, `Expected bounded kr.id <= 160, got ${krId.length}`);
+    assert.ok(taskId.length > 0 && taskId.length <= 160, `Expected bounded task.id <= 160, got ${taskId.length}`);
+    assert.equal(res.state.tasks[0]?.keyResultId, krId);
+    assert.ok((res.state.tasks[0]?.createdAt.length ?? 999) <= 64);
   });
 });

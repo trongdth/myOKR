@@ -9,6 +9,28 @@ on:
   workflow_dispatch:
 
 jobs:
+  mcp:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck pure helpers and MCP server
+        run: npm run mcp:typecheck
+
+      - name: Build and run MCP server tests
+        run: npm run mcp:test
+
   e2e:
     runs-on: ubuntu-22.04
 

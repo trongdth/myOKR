@@ -104,7 +104,7 @@ export function getEffectiveTaskShare(budget: number, completedToday = 0): numbe
 
 export function getCompletedPomodorosToday(history: DailyRecord[], now?: Date): number {
   const today = getLocalDateString(now);
-  return history.find((r) => r.date === today)?.completedPomodoros ?? 0;
+  return history.reduce((sum, r) => (r.date === today ? sum + r.completedPomodoros : sum), 0);
 }
 
 export function remainingPomodoros(task: PomodoroTask): number {

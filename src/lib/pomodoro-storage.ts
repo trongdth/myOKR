@@ -27,6 +27,7 @@ import {
   type IsoDateParts,
 } from './date-utils';
 import {
+  aggregateHistoryByDate,
   normalizeDailyRecord as normalizeDailyRecordCore,
   normalizeSettings as normalizeSettingsCore,
   normalizeTask as normalizeTaskCore,
@@ -215,8 +216,10 @@ export async function appendTask(task: PomodoroTask): Promise<PomodoroTask[]> {
 export async function loadHistory(): Promise<DailyRecord[]> {
   try {
     const doc = await getAutomergeDoc();
-    const hist = Array.isArray(doc.history) ? doc.history.map(normalizeDailyRecord).filter((r): r is DailyRecord => r !== null) : [];
-    return JSON.parse(JSON.stringify(hist));
+    const raw = Array.isArray(doc.history)
+      ? doc.history.map(normalizeDailyRecord).filter((r): r is DailyRecord => r !== null)
+      : [];
+    return JSON.parse(JSON.stringify(aggregateHistoryByDate(raw)));
   } catch {
     return [];
   }

@@ -89,7 +89,7 @@ test.describe('Habit tracker data', () => {
 
   test('matrix STREAK counts the ticks inside the week block, not a global run', async ({ page }) => {
     const result = await page.evaluate(async () => {
-      const { buildHabitWeekMatrix } = await import('/src/lib/habit-storage.ts');
+      const { buildHabitWeekMatrix, computeHabitStreaks } = await import('/src/lib/habit-storage.ts');
       const ts = '2026-05-01T00:00:00Z';
       // 3 ticks inside the block (Mon–Sun May 4–10), 1 tick outside (previous week)
       const habit = {
@@ -97,11 +97,24 @@ test.describe('Habit tracker data', () => {
         ticks: ['2026-04-28', '2026-05-04', '2026-05-05', '2026-05-09'],
         createdAt: ts, updatedAt: ts,
       };
-      const inside = buildHabitWeekMatrix([habit], '2026-05-04', '2026-05-06');
+      const inside = buildHabitWeekMatrix([habit], '2026-05-04', '2026-05-10');
       const outside = buildHabitWeekMatrix([habit], '2026-05-11', '2026-05-13');
-      return { inside: inside.rows[0].ticksInWeek, outside: outside.rows[0].ticksInWeek };
+      const futureClamped = buildHabitWeekMatrix([habit], '2026-05-04', '2026-05-06');
+      const streakClamped = computeHabitStreaks(habit.ticks, '2026-05-06');
+      return {
+        inside: inside.rows[0].ticksInWeek,
+        outside: outside.rows[0].ticksInWeek,
+        futureCellState: futureClamped.rows[0].cells.find(c => c.date === '2026-05-09')?.state,
+        futureTicksInWeek: futureClamped.rows[0].ticksInWeek,
+        streakClamped,
+      };
     });
-    expect(result).toEqual({ inside: 3, outside: 0 });
+    expect(result.inside).toBe(3);
+    expect(result.outside).toBe(0);
+    // Future-dated ticks (> todayStr) stay 'future' and do not inflate counts or streaks
+    expect(result.futureCellState).toBe('future');
+    expect(result.futureTicksInWeek).toBe(2);
+    expect(result.streakClamped).toEqual({ current: 2, best: 2 });
   });
 
   test('computeHabitStreaks counts the consecutive ticked days ending at the last tick', async ({ page }) => {

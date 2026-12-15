@@ -22,6 +22,16 @@ mkdirSync(cacheRoot, { recursive: true });
 const tmpDir = mkdtempSync(path.join(cacheRoot, 'myokr-mcp-tests-'));
 
 try {
+  // Always rebuild dist/index.mjs from current source so E2E stdio tests
+  // work on clean checkouts and never validate a stale bundle.
+  const buildResult = spawnSync(process.execPath, [path.resolve(testDir, '../build.mjs')], {
+    stdio: 'inherit',
+    env: process.env,
+  });
+  if (buildResult.status !== 0) {
+    process.exit(buildResult.status ?? 1);
+  }
+
   await esbuild.build({
     entryPoints: testFiles,
     outdir: tmpDir,
