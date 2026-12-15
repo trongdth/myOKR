@@ -1,11 +1,17 @@
-import type { DailyRecord } from './pomodoro-storage';
+import type { DailyRecord } from './domain-types';
 
 /** Sessions per 2-hour window before the card will crown it "best". */
 const MIN_SESSIONS_PER_WINDOW = 3;
 /** Total timestamped sessions in the lookback before any insight is shown. */
 const MIN_TOTAL_SESSIONS = 5;
-/** Lookback window: 30 calendar days ending today. */
-const LOOKBACK_DAYS = 30;
+/** Default lookback window: 30 calendar days ending today. */
+const DEFAULT_LOOKBACK_DAYS = 30;
+const MAX_LOOKBACK_DAYS = 90;
+
+function clampLookbackDays(days: number): number {
+  if (!Number.isFinite(days)) return DEFAULT_LOOKBACK_DAYS;
+  return Math.min(MAX_LOOKBACK_DAYS, Math.max(1, Math.floor(days)));
+}
 
 export interface BestFocusWindowResult {
   /** False when the lookback holds fewer than MIN_TOTAL_SESSIONS timestamped
@@ -39,16 +45,17 @@ interface RecentWindowScan {
   afternoonCompleted: number;
 }
 
-/** Single-pass 30-day lookback scan shared by best-window and histogram views. */
-function scanRecentWindows(history: DailyRecord[], now: Date): RecentWindowScan {
+/** Single-pass lookback scan shared by best-window and histogram views. */
+function scanRecentWindows(history: DailyRecord[], now: Date, lookbackDays = DEFAULT_LOOKBACK_DAYS): RecentWindowScan {
+  const safeDays = clampLookbackDays(lookbackDays);
   const cutoff = new Date(now);
   cutoff.setHours(0, 0, 0, 0);
-  cutoff.setDate(cutoff.getDate() - (LOOKBACK_DAYS - 1));
+  cutoff.setDate(cutoff.getDate() - (safeDays - 1));
   const cutoffMs = cutoff.getTime();
-  // Calendar-day lookback: [today−29d 00:00, today+30d 00:00) — everything
+  // Calendar-day lookback: [today−(N-1)d 00:00, today+Nd 00:00) — everything
   // from today counts, so late-evening sessions aren't dropped mid-evening.
   const lookbackEnd = new Date(cutoff);
-  lookbackEnd.setDate(lookbackEnd.getDate() + LOOKBACK_DAYS);
+  lookbackEnd.setDate(lookbackEnd.getDate() + safeDays);
   const lookbackEndMs = lookbackEnd.getTime();
 
   const buckets: WindowStats[] = Array.from({ length: 12 }, (_, idx) => ({
@@ -65,9 +72,9 @@ function scanRecentWindows(history: DailyRecord[], now: Date): RecentWindowScan 
 
   for (const r of history) {
     for (const s of r.sessions || []) {
-      if (!s.startedAt) continue;
+      if (s.type !== 'focus' || !s.startedAt) continue;
       const startedMs = new Date(s.startedAt).getTime();
-      if (startedMs < cutoffMs || startedMs >= lookbackEndMs) continue;
+      if (!Number.isFinite(startedMs) || startedMs < cutoffMs || startedMs >= lookbackEndMs) continue;
       totalTimestamped++;
       const hour = new Date(s.startedAt).getHours();
       const idx = Math.floor(hour / 2);
@@ -106,7 +113,11 @@ function scanRecentWindows(history: DailyRecord[], now: Date): RecentWindowScan 
  * (volume is the habit signal when everything ties at 100%), then earliest
  * window. `now` is injectable so tests can pin the lookback cutoff.
  */
-export function computeBestFocusWindow(history: DailyRecord[], now: Date = new Date()): BestFocusWindowResult {
+export function computeBestFocusWindow(
+  history: DailyRecord[],
+  now: Date = new Date(),
+  lookbackDays: number = DEFAULT_LOOKBACK_DAYS,
+): BestFocusWindowResult {
   const {
     buckets,
     totalTimestamped,
@@ -114,7 +125,7 @@ export function computeBestFocusWindow(history: DailyRecord[], now: Date = new D
     morningCompleted,
     afternoonStarted,
     afternoonCompleted,
-  } = scanRecentWindows(history, now);
+  } = scanRecentWindows(history, now, lookbackDays);
 
   if (totalTimestamped < MIN_TOTAL_SESSIONS) {
     return {
@@ -197,8 +208,9 @@ export function computeFocusWindowBuckets(
   history: DailyRecord[],
   bestWindow: string,
   now: Date = new Date(),
+  lookbackDays: number = DEFAULT_LOOKBACK_DAYS,
 ): FocusWindowBucket[] {
-  const { buckets } = scanRecentWindows(history, now);
+  const { buckets } = scanRecentWindows(history, now, lookbackDays);
   return buckets.map(({ startH, started, completed }) => {
     const rangeLabel = `${fmtHour(startH)}–${fmtHour(startH + 2)}`;
     return {

@@ -12,7 +12,7 @@ import {
   type PaceObjective,
   type PaceTask,
 } from './pace';
-import type { PomodoroTask } from './pomodoro-storage'; // a type only: erased, so this module stays storage-free
+import type { PomodoroTask } from './domain-types'; // a type only: erased, so this module stays storage-free
 
 // ===== Input shapes (structural subsets of the storage types) =====
 

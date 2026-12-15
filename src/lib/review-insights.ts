@@ -4,18 +4,20 @@
 // dates whether or not a review exists, so step 1 works on the in-progress
 // week and retro-linked tasks shift the numbers (that is the point).
 
+import { parseIsoDateParts } from './date-utils';
+import { getEffectiveCurrentValueAsOf, computeWeekTaskPomos } from './okr-pure';
 import {
-  getEffectiveCurrentValueAsOf,
   type Confidence,
+  type DailyRecord,
+  type Habit,
   type KeyResult,
   type Objective,
   type OKRCycle,
+  type PomodoroTask,
   type ReviewPrompt,
   type WeeklyReview,
-} from './okr-storage';
+} from './domain-types';
 import { isDraftReview } from './review-weeks';
-import { computeWeekTaskPomos, type DailyRecord, type PomodoroTask } from './pomodoro-storage';
-import type { Habit } from './habit-storage';
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const RISK_CONFIDENCES: Confidence[] = ['at_risk', 'off_track'];
@@ -122,7 +124,7 @@ function asOf(
 
 function completedReviewsBefore(reviews: WeeklyReview[], weekStart: string): WeeklyReview[] {
   return reviews
-    .filter(r => !isDraftReview(r) && r.weekStartDate < weekStart)
+    .filter(r => !isDraftReview(r) && parseIsoDateParts(r.weekStartDate) !== null && r.weekStartDate < weekStart)
     .sort((a, b) => b.weekStartDate.localeCompare(a.weekStartDate));
 }
 

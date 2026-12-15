@@ -19,6 +19,7 @@ import { getDailyPomodoroBudget, DAILY_FOCUS_MINUTES } from '../../lib/today-foc
 import { computeBestFocusWindow, computeFocusWindowBuckets } from '../../lib/best-focus-window';
 import { getExclusiveCycleMondays } from '../../lib/cycle-windows';
 import { getMondayOf } from '../../lib/habit-storage';
+import { computeFocusBreakdown } from '../../lib/okr-pure';
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -414,100 +415,21 @@ export default function Analytics({
   }, [history, today]);
 
   // WHERE YOUR FOCUS WENT
-  // Calculate distribution of completed sessions across active cycle objectives
+  // Calculate distribution of completed focus sessions via shared pure helper
   const { objectiveBreakdown, unlinkedCount, totalPeriodSessions, dormantObjective } = useMemo(() => {
-    const cycleObjs = activeCycle ? objectives.filter(o => o.cycleId === activeCycle.id) : objectives;
-
-    let relevantDates: Set<string> | null = null;
-    if (!isCycleView) {
-      relevantDates = new Set(weekDaysData.map(d => d.date));
-    } else if (cycleStart && cycleEnd) {
-      relevantDates = new Set();
-      for (const r of history) {
-        if (r.date >= cycleStart && r.date <= cycleEnd) {
-          relevantDates.add(r.date);
-        }
-      }
-    }
-
-    const sessionCountsByObj = new Map<string, number>();
-    let unlinked = 0;
-    let periodTotal = 0;
-
-    // Last session date per objective across all history (for dormant alert)
-    const lastSessionByObj = new Map<string, string>();
-
-    // Build task -> objId index map for fast resolution
-    const taskToObjMap = new Map<string, string>();
-    for (const t of tasks) {
-      if (t.keyResultId) {
-        const kr = keyResults.find(k => k.id === t.keyResultId);
-        if (kr?.objectiveId) {
-          taskToObjMap.set(t.id, kr.objectiveId);
-        }
-      }
-    }
-
-    for (const r of history) {
-      const isPeriod = !relevantDates || relevantDates.has(r.date);
-      for (const s of r.sessions || []) {
-        if (!s.completed) continue;
-        const objId = s.taskId ? taskToObjMap.get(s.taskId) : undefined;
-
-        if (objId) {
-          const currentLatest = lastSessionByObj.get(objId);
-          if (!currentLatest || r.date > currentLatest) {
-            lastSessionByObj.set(objId, r.date);
-          }
-          if (isPeriod) {
-            sessionCountsByObj.set(objId, (sessionCountsByObj.get(objId) || 0) + 1);
-            periodTotal++;
-          }
-        } else if (isPeriod) {
-          unlinked++;
-          periodTotal++;
-        }
-      }
-    }
-
-    const breakdown = cycleObjs.map(obj => {
-      const count = sessionCountsByObj.get(obj.id) || 0;
-      const pct = periodTotal > 0 ? Math.round((count / periodTotal) * 100) : 0;
-      return {
-        id: obj.id,
-        title: obj.title,
-        count,
-        pct,
-      };
-    }).sort((a, b) => b.count - a.count);
-
-    // Dormant objective alert: find active objective with 0 sessions in >= 14 days
-    let dormant: { title: string; weeks: number } | null = null;
-    const todayMs = new Date(today).getTime();
-
-    for (const obj of cycleObjs) {
-      const lastDate = lastSessionByObj.get(obj.id);
-      let daysInactive = 0;
-      if (lastDate) {
-        daysInactive = Math.floor((todayMs - new Date(lastDate).getTime()) / (1000 * 60 * 60 * 24));
-      } else if (obj.createdAt) {
-        daysInactive = Math.floor((todayMs - new Date(obj.createdAt).getTime()) / (1000 * 60 * 60 * 24));
-      }
-      if (daysInactive >= 14) {
-        const weeks = Math.max(2, Math.floor(daysInactive / 7));
-        if (!dormant || weeks > dormant.weeks) {
-          dormant = { title: obj.title, weeks };
-        }
-      }
-    }
-
-    return {
-      objectiveBreakdown: breakdown,
-      unlinkedCount: unlinked,
-      totalPeriodSessions: periodTotal,
-      dormantObjective: dormant,
-    };
-  }, [activeCycle, objectives, keyResults, tasks, history, weekDaysData, selectedWeek, today, cycleStart, cycleEnd]);
+    const startDate = !isCycleView ? weekDaysData[0]?.date : (cycleStart || undefined);
+    const endDate = !isCycleView ? weekDaysData[weekDaysData.length - 1]?.date : (cycleEnd || undefined);
+    return computeFocusBreakdown({
+      cycleId: activeCycle?.id ?? null,
+      objectives,
+      keyResults,
+      tasks,
+      history,
+      startDate,
+      endDate,
+      todayISO: today,
+    });
+  }, [activeCycle, objectives, keyResults, tasks, history, isCycleView, weekDaysData, today, cycleStart, cycleEnd]);
 
   const unlinkedPct = totalPeriodSessions > 0
     ? Math.round((unlinkedCount / totalPeriodSessions) * 100)

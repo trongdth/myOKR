@@ -3,7 +3,7 @@
  * Day plan weekly review prompt (RFC 0003). Pure: no storage imports, so
  * pure-Node tests can pin it with fixed dates.
  */
-import type { ReviewPromptType } from './okr-storage';
+import type { ReviewPromptType } from './domain-types';
 import { addDaysStr } from './pace';
 
 /** The fields of a WeeklyReview this module reads. */
