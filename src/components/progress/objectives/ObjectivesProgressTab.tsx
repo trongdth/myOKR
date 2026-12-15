@@ -113,8 +113,14 @@ export default function ObjectivesProgressTab({
     [objectives, cycle],
   );
   const cycleKrs = useMemo(() => {
-    const ids = new Set(cycleObjectives.map(o => o.id));
-    return keyResults.filter(kr => ids.has(kr.objectiveId));
+    const objOrder = new Map(cycleObjectives.map((o, idx) => [o.id, idx]));
+    return keyResults
+      .filter(kr => objOrder.has(kr.objectiveId))
+      .sort((a, b) => {
+        const oa = objOrder.get(a.objectiveId) ?? 0;
+        const ob = objOrder.get(b.objectiveId) ?? 0;
+        return oa !== ob ? oa - ob : a.order - b.order;
+      });
   }, [keyResults, cycleObjectives]);
 
   // Reset only on genuine cycle switches (not initial null -> cycle hydration).

@@ -17,7 +17,7 @@
  * (the app loads it lazily), so pure-Node tests can pass their own.
  */
 import type * as AutomergeType from '@automerge/automerge';
-import type { AppState } from './automerge-storage';
+import type { AppState } from './domain-types';
 import { isDraftReview } from './review-weeks';
 
 type AutomergeLib = typeof import('@automerge/automerge');

@@ -77,3 +77,19 @@ export function resolveTodayCycle<C extends MonthCycle>(
   const { month, year } = todayCycleMonth(todayISO);
   return pickMonthCycle(cycles, month, year, objectives);
 }
+
+/**
+ * The cycle the Plan and Progress screens open on. Picks the current calendar
+ * month's cycle (via `pickMonthCycle`), falling back to the newest cycle by date.
+ */
+export function resolveCurrentCycle<C extends MonthCycle>(
+  cycles: readonly C[],
+  objectives: readonly { cycleId: string }[] = [],
+  now: Date = new Date(),
+): C | null {
+  if (cycles.length === 0) return null;
+  const current = pickMonthCycle(cycles, now.getMonth(), now.getFullYear(), objectives);
+  if (current) return current;
+  const newest = cycles.reduce((latest, c) => (c.year * 12 + c.month) > (latest.year * 12 + latest.month) ? c : latest);
+  return pickMonthCycle(cycles, newest.month, newest.year, objectives) ?? newest;
+}

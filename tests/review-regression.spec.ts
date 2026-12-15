@@ -135,4 +135,89 @@ test.describe('Weekly Review Regressions & UI Enhancements', () => {
     await expect(page.locator('.review-container')).toBeVisible();
     await expect(page.getByText('Something went wrong')).toHaveCount(0);
   });
+
+  test('repairReviews skips invalid completed review date (2026-02-30) without crashing or aborting valid repairs', async ({ page }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+    const consoleErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+
+    await waitForApp(page);
+
+    await page.evaluate(async () => {
+      const updateDoc = (window as any).__updateAutomergeDoc;
+      await updateDoc('Seed invalid completed review', (d: any) => {
+        d.cycles = [
+          { id: 'c-may', name: 'May 2026', month: 4, year: 2026, isActive: true, createdAt: '2026-05-01T00:00:00.000Z' },
+        ];
+        d.objectives = [
+          { id: 'o-may', cycleId: 'c-may', title: 'May Goal', order: 0, createdAt: '2026-05-01T00:00:00.000Z' },
+        ];
+        d.keyResults = [
+          {
+            id: 'kr-tasks',
+            objectiveId: 'o-may',
+            title: 'Done tasks',
+            targetValue: 5,
+            currentValue: 0,
+            unit: 'tasks',
+            confidence: 'on_track',
+            completionMode: 'completed_tasks',
+            order: 0,
+            createdAt: '2026-05-01T00:00:00.000Z',
+            updatedAt: '2026-05-01T00:00:00.000Z',
+          },
+        ];
+        d.tasks = [
+          {
+            id: 't-done-may',
+            title: 'May finished task',
+            estimatedPomodoros: 1,
+            completedPomodoros: 1,
+            isCompleted: true,
+            createdAt: '2026-05-05T08:00:00.000Z',
+            completedAt: '2026-05-06T12:00:00.000Z',
+            keyResultId: 'kr-tasks',
+          },
+        ];
+        d.reviews = [
+          {
+            id: 'rev-bad-date',
+            weekStartDate: '2026-02-30',
+            weekEndDate: '2026-03-01',
+            cycleId: 'c-may',
+            completedAt: '2026-03-02T08:00:00.000Z',
+            entries: [],
+            pomodoroStats: { totalPomodoros: 0, totalFocusMinutes: 0, tasksCompleted: 0, pomodorosByKeyResult: {} },
+          },
+          {
+            id: 'rev-good-stale',
+            weekStartDate: '2026-05-04',
+            weekEndDate: '2026-05-10',
+            cycleId: 'c-may',
+            completedAt: '2026-05-11T08:00:00.000Z',
+            entries: [{ keyResultId: 'kr-tasks', previousValue: 99, currentValue: 99, confidence: 'on_track' }],
+            pomodoroStats: { totalPomodoros: 0, totalFocusMinutes: 0, tasksCompleted: 0, pomodorosByKeyResult: {} },
+          },
+        ];
+      });
+    });
+
+    await openReview(page);
+    await expect(page.locator('.review-container')).toBeVisible();
+    await expect(page.getByText('Something went wrong')).toHaveCount(0);
+
+    // Valid completed review must still get repaired (currentValue: 1) without RangeError aborting init()
+    await expect.poll(async () => {
+      return page.evaluate(async () => {
+        const doc = await (window as any).__getAutomergeDoc();
+        return doc.reviews?.find((r: any) => r.id === 'rev-good-stale')?.entries?.[0]?.currentValue;
+      });
+    }, { timeout: 5000 }).toBe(1);
+
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors.filter((e) => e.includes('Invalid time value'))).toEqual([]);
+  });
 });

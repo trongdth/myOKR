@@ -1,0 +1,36 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "lib": ["ES2020"],
+    "types": [],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": [
+    "src/lib/domain-types.ts",
+    "src/lib/date-utils.ts",
+    "src/lib/normalizers.ts",
+    "src/lib/cycle-windows.ts",
+    "src/lib/month-cycle.ts",
+    "src/lib/pace.ts",
+    "src/lib/best-focus-window.ts",
+    "src/lib/okr-pure.ts",
+    "src/lib/today-focus-pure.ts",
+    "src/lib/review-weeks.ts",
+    "src/lib/review-utils.ts",
+    "src/lib/review-insights.ts",
+    "src/lib/review-nudge.ts",
+    "src/lib/kr-rescue.ts",
+    "src/lib/drift-nudge.ts",
+    "src/lib/first-win.ts",
+    "src/lib/prompt-slot.ts"
+  ]
+}

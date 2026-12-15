@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { ClipboardList, Target } from 'lucide-react';
 import '../styles/review.css';
+import { parseIsoDateParts } from '../lib/date-utils';
 import {
   loadCycles, loadObjectives, loadKeyResults,
   loadReviews, saveReviews, saveKeyResults, saveCompletedReview,
@@ -32,9 +33,10 @@ async function repairReviews(
   let changed = false;
   const repaired = loadedReviews.map(r => {
     if (!r.completedAt) return r;
+    const startParts = parseIsoDateParts(r.weekStartDate);
+    if (!startParts || !parseIsoDateParts(r.weekEndDate)) return r;
 
-    const [y, m, dayVal] = r.weekStartDate.split('-').map(Number);
-    const prevDate = new Date(Date.UTC(y, m - 1, dayVal));
+    const prevDate = new Date(Date.UTC(startParts.year, startParts.month - 1, startParts.day));
     prevDate.setUTCDate(prevDate.getUTCDate() - 1);
     const previousSunday = prevDate.toISOString().slice(0, 10);
 

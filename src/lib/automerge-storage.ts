@@ -2,11 +2,22 @@ import type * as AutomergeType from '@automerge/automerge';
 import { BaseDirectory, exists, readFile, writeFile } from '@tauri-apps/plugin-fs';
 import { load } from '@tauri-apps/plugin-store';
 
-import type { OKRCycle, Objective, KeyResult, WeeklyReview, WalkthroughState } from './okr-storage';
-import type { PomodoroSettings, PomodoroTask, DailyRecord, TimerState } from './pomodoro-storage';
-import { DEFAULT_SETTINGS } from './pomodoro-storage';
-import type { Habit } from './habit-storage';
+import {
+  DEFAULT_SETTINGS,
+  type AppState,
+  type DailyRecord,
+  type KeyResult,
+  type OKRCycle,
+  type Objective,
+  type PomodoroSettings,
+  type PomodoroTask,
+  type TimerState,
+  type WalkthroughState,
+  type WeeklyReview,
+} from './domain-types';
 import { foldLocalIntoRemote, sharesHistory } from './foreign-merge';
+
+export type { AppState };
 
 let AutomergeLib: typeof import('@automerge/automerge') | null = null;
 
@@ -53,19 +64,7 @@ export function sanitizeForAutomerge<T>(obj: T): T {
   return result;
 }
 
-export interface AppState {
-  cycles: OKRCycle[];
-  objectives: Objective[];
-  keyResults: KeyResult[];
-  reviews: WeeklyReview[];
-  walkthroughState: WalkthroughState;
-
-  settings: PomodoroSettings;
-  tasks: PomodoroTask[];
-  history: DailyRecord[];
-  timerState: TimerState | null;
-  habits: Habit[];
-}
+// AppState is defined in ./domain-types and re-exported above.
 
 export const AUTOMERGE_FILE = 'myokr-data.automerge';
 const BACKUP_FILE = 'myokr-data.automerge.bak';

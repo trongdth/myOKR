@@ -7,13 +7,14 @@
  * No storage imports, so pure-Node tests pin every rule with fixed dates.
  */
 import { getExclusiveCycleForDate } from './cycle-windows';
+import { pickMonthCycle } from './month-cycle';
 import { addDaysStr, isDateKey, toLocalDateKey } from './pace';
 import { commitmentForWeek, weekReviewState, type ReviewWeekLike } from './review-weeks';
 
 export interface ReviewNudgeInput {
   /** Local calendar date, 'YYYY-MM-DD'. */
   todayISO: string;
-  cycles: ReadonlyArray<{ id: string; month: number; year: number }>;
+  cycles: ReadonlyArray<{ id: string; month: number; year: number; createdAt?: string }>;
   objectives: ReadonlyArray<{ id: string; cycleId: string }>;
   keyResults: ReadonlyArray<{ objectiveId: string; createdAt: string }>;
   reviews: readonly ReviewWeekLike[];
@@ -74,7 +75,7 @@ export function weekStartOf(dateISO: string): string {
 function cycleOfWeek(input: ReviewNudgeInput, weekStart: string): { id: string } | null {
   const [y, m, d] = weekStart.split('-').map(Number);
   const { month, year } = getExclusiveCycleForDate(new Date(y, m - 1, d));
-  return input.cycles.find(c => c.year === year && c.month === month) ?? null;
+  return pickMonthCycle(input.cycles, month, year, input.objectives);
 }
 
 /** The week's cycle had a key result for the whole week. */
