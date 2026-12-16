@@ -1,26 +1,6 @@
 export type TauriEvent = { payload?: unknown };
 
-const listeners: Record<string, Array<(event: TauriEvent) => void>> = {};
-
-// Test-configured `get_timer_state` return: `[remaining_secs, is_running,
-// session_type]`. Null → the command reports nothing (frontend treats the
-// response as absent, as before).
-let mockTimerState: [number, boolean, string] | null = null;
-
-// One-shot delay for the next `get_timer_state` response (fake-clock-driven
-// setTimeout): lets a test issue a poll, change the world (complete the
-// session, start a new one), and only then deliver the now-stale response —
-// the suspended-webview race where a response resolves after the JS thread
-// was blocked (e.g. by an Automerge write) past a session transition.
-let mockTimerStateDelayMs: number | null = null;
-
-export class Channel<T = unknown> {
-  onmessage?: (response: T) => void;
-
-  constructor(onmessage?: (response: T) => void) {
-    this.onmessage = onmessage;
-  }
-}
+const MOCK_TAURI_STATE_SYMBOL = Symbol.for('myokr.mock.tauri_api_state');
 
 interface MockPendingRequest {
   resolve: (value: {
@@ -34,21 +14,63 @@ interface MockPendingRequest {
   timer: ReturnType<typeof setTimeout>;
 }
 
-const mockBridgeState: {
+interface MockBridgeState {
   channel: Channel<any> | null;
   running: boolean;
   port: number | null;
   deleteEnabled: boolean;
   lastRequestEpochMs: number;
   pending: Map<string, MockPendingRequest>;
-} = {
-  channel: null,
-  running: false,
-  port: null,
-  deleteEnabled: false,
-  lastRequestEpochMs: 0,
-  pending: new Map(),
-};
+}
+
+interface MockTauriRuntimeState {
+  listeners: Record<string, Array<(event: TauriEvent) => void>>;
+  // Test-configured `get_timer_state` return: `[remaining_secs, is_running,
+  // session_type]`. Null -> the command reports nothing (frontend treats the
+  // response as absent, as before).
+  mockTimerState: [number, boolean, string] | null;
+  // One-shot delay for the next `get_timer_state` response (fake-clock-driven
+  // setTimeout): lets a test issue a poll, change the world (complete the
+  // session, start a new one), and only then deliver the now-stale response -
+  // the suspended-webview race where a response resolves after the JS thread
+  // was blocked (e.g. by an Automerge write) past a session transition.
+  mockTimerStateDelayMs: number | null;
+  bridge: MockBridgeState;
+}
+
+function getSharedMockState(): MockTauriRuntimeState {
+  const host = globalThis as Record<PropertyKey, unknown>;
+  let state = host[MOCK_TAURI_STATE_SYMBOL] as MockTauriRuntimeState | undefined;
+  if (!state) {
+    state = {
+      listeners: {},
+      mockTimerState: null,
+      mockTimerStateDelayMs: null,
+      bridge: {
+        channel: null,
+        running: false,
+        port: null,
+        deleteEnabled: false,
+        lastRequestEpochMs: 0,
+        pending: new Map(),
+      },
+    };
+    host[MOCK_TAURI_STATE_SYMBOL] = state;
+  }
+  return state;
+}
+
+const sharedState = getSharedMockState();
+const listeners = sharedState.listeners;
+const mockBridgeState = sharedState.bridge;
+
+export class Channel<T = unknown> {
+  onmessage?: (response: T) => void;
+
+  constructor(onmessage?: (response: T) => void) {
+    this.onmessage = onmessage;
+  }
+}
 
 function installMockMcpHelpers(): void {
   if (typeof window === 'undefined') return;
@@ -176,10 +198,10 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     };
   }
   if (cmd === 'get_timer_state') {
-    if (mockTimerStateDelayMs === null) return mockTimerState ?? undefined;
-    const state = mockTimerState;
-    const delay = mockTimerStateDelayMs;
-    mockTimerStateDelayMs = null;
+    if (sharedState.mockTimerStateDelayMs === null) return sharedState.mockTimerState ?? undefined;
+    const state = sharedState.mockTimerState;
+    const delay = sharedState.mockTimerStateDelayMs;
+    sharedState.mockTimerStateDelayMs = null;
     return new Promise(resolve => { setTimeout(() => resolve(state ?? undefined), delay); });
   }
   return undefined;
@@ -211,9 +233,9 @@ if (typeof window !== 'undefined') {
   };
   window.__mockListen = listen;
   window.__setMockTimerState = (state: [number, boolean, string] | null) => {
-    mockTimerState = state;
+    sharedState.mockTimerState = state;
   };
   window.__delayNextTimerState = (ms: number) => {
-    mockTimerStateDelayMs = ms;
+    sharedState.mockTimerStateDelayMs = ms;
   };
 }
