@@ -31,6 +31,7 @@
     "src/lib/kr-rescue.ts",
     "src/lib/drift-nudge.ts",
     "src/lib/first-win.ts",
-    "src/lib/prompt-slot.ts"
+    "src/lib/prompt-slot.ts",
+    "src/lib/mcp-write-validation.ts"
   ]
 }

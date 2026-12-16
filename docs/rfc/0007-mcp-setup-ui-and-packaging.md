@@ -33,9 +33,9 @@ flowchart LR
    - Render a new `McpSettingsApp.tsx` component inside the existing `.settings-shell` layout (zero sidebar changes, zero layout jump per `docs/design-system.md`).
 2. **Settings UI controls (`src/components/McpSettingsApp.tsx`):**
    - **Status row:** Shows current mode (`Read-only ready` when bridge is off; `Local bridge listening` with last-request timestamp when enabled).
-   - **Local write bridge toggle (opt-in, default off):** Calls new Tauri commands `mcp_bridge_start` / `mcp_bridge_stop`. When enabled for the first time, Rust generates a 256-bit random token and stores it in the OS keychain (`keyring`).
-   - **Client config snippet & one-click copy:** Selector for `Claude Desktop`, `Cursor`, or `Generic MCP JSON`. Displays a **masked** preview (`"MYOKR_MCP_TOKEN": "••••••••"`) on screen; clicking `Copy config` copies the real resolved JSON (with exact executable path, `MYOKR_DATA_PATH`, and token if write bridge is on) to the clipboard and shows a 2-second `Copied` confirmation.
-   - **Rotate token button:** Opens `ConfirmModal` explaining that connected AI clients will need the updated config, then generates a new token in `keyring` and immediately invalidates the old token in the running bridge.
+   - **Local write bridge toggle (opt-in, default off):** Calls `mcp_bridge_start` / `mcp_bridge_stop` (persisting `myokr_mcp_bridge_enabled`). Rust generates an ephemeral 256-bit CSPRNG token per bridge start in memory and writes the discovery + token file (`mcp-bridge.json`) atomically (`0600` / user-SID DACL) in a sibling directory outside WebView's `AppData` scope. A nested `"Allow AI to delete items"` checkbox (default off, `myokr_mcp_allow_delete`) calls `mcp_set_delete_enabled` to gate destructive delete tools.
+   - **Client config snippet & one-click copy:** Selector for `Claude Desktop`, `Cursor`, or `Generic MCP JSON`. Copies the resolved executable path and optional `MYOKR_DATA_PATH` to the clipboard without embedding any bearer token (the MCP server reads the live token directly from the `0600` runtime discovery file), and shows a 2-second `Copied` confirmation.
+   - **Rotate token button:** Opens `ConfirmModal` explaining active write sessions will seamlessly re-authenticate from the refreshed `0600` runtime file (while any older cached token is immediately invalidated in Rust).
 3. **Packaging the TypeScript MCP server:**
    - Bundle `mcp-server/` into a single minified JS entry (`mcp-server/dist/index.mjs`) during `npm run build` and ship it inside Tauri's bundled `resources` directory (or package as a standalone sidecar binary via Tauri `externalBin` — see Open Questions).
    - Expose a Tauri command `mcp_get_paths()` returning the resolved OS-specific `dataPath` and bundled `serverPath` so the Settings UI never guesses paths.
@@ -77,9 +77,10 @@ Access token
 ## 4. Data
 
 - **Automerge CRDT (`AppState`):** Zero schema changes. Never store MCP tokens or local machine paths inside `AppState` (they would upload to Dropbox and leak or break across machines).
-- **OS Keychain (`keyring` via `src-tauri`):** Stores `mcp_bridge_token` (same `service: "myokr"` used by Dropbox credentials in `src-tauri/src/lib.rs`).
-- **`localStorage`:** One device-local preference key, wrapped in `try/catch` (Persistence Rule 8):
+- **OS Keychain (`keyring` via `src-tauri`):** Reserved exclusively for Dropbox credentials (`secure_get`/`secure_set`/`secure_delete` restricted to `DROPBOX_KEYS`). MCP bridge tokens are ephemeral per bridge session and live only in Rust memory + the `0600` sibling runtime file (`com.trongdth.myokr.bridge/mcp-bridge.json`).
+- **`localStorage`:** Device-local preference keys, wrapped in `try/catch` (Persistence Rule 8):
   - `myokr_mcp_bridge_enabled`: `'true' | 'false'` (controls whether `App.tsx` auto-starts the local write bridge on launch; default `'false'`).
+  - `myokr_mcp_allow_delete`: `'true' | 'false'` (controls whether `*_delete_*` tools are allowed by the bridge; default `'false'`).
 - **Mobile (`mobile/`):** Out of scope.
 
 ## 5. Safety

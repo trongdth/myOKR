@@ -4,7 +4,8 @@ import '../styles/review.css';
 import { parseIsoDateParts } from '../lib/date-utils';
 import {
   loadCycles, loadObjectives, loadKeyResults,
-  loadReviews, saveReviews, saveKeyResults, saveCompletedReview,
+  loadReviews, saveCompletedReview,
+  applyReviewRepairsInPlace, syncKeyResultsFromReviewsInPlace,
   getCurrentWeekStart,
   getWeekEndFromStart,
   getEffectiveCurrentValueAsOf,
@@ -122,40 +123,15 @@ export default function ReviewApp({ hideHeader = false, weekStart: weekStartProp
         loadedCycles
       );
       if (changed) {
+        const changedReviews = repaired.filter((r, i) => r !== loadedReviews[i]);
         setReviews(repaired);
         try {
-          await saveReviews(repaired);
+          await applyReviewRepairsInPlace(changedReviews);
         } catch (err) {
           // Persistence rule 3: non-fatal, but never silent.
           console.error('review repair save failed', err);
         }
-        // Sync Key Results with the repaired reviews
-        const updatedKRs = loadedKRs.map(kr => {
-          const krReviews = repaired
-            .filter(r => r.completedAt && r.entries.some(e => e.keyResultId === kr.id))
-            .sort((a, b) => b.weekStartDate.localeCompare(a.weekStartDate)); // latest first
-
-          if (krReviews.length > 0) {
-            const latestReview = krReviews[0];
-            const entry = latestReview.entries.find(e => e.keyResultId === kr.id);
-            if (entry) {
-              return {
-                ...kr,
-                currentValue: entry.currentValue,
-                confidence: entry.confidence,
-                updatedAt: new Date().toISOString(),
-              };
-            }
-          }
-          return kr;
-        });
-        setKeyResults(updatedKRs);
-        try {
-          await saveKeyResults(updatedKRs);
-        } catch (err) {
-          // Persistence rule 3: non-fatal, but never silent.
-          console.error('review repair save failed', err);
-        }
+        setKeyResults(await loadKeyResults());
       }
     }
     init();
@@ -229,29 +205,10 @@ export default function ReviewApp({ hideHeader = false, weekStart: weekStartProp
     try { setTasks(await loadTasks()); } catch (err) { console.error('tasks reload failed', err); }
   };
 
-  const syncKeyResultsFromReviews = async (currentReviews: WeeklyReview[], currentKRs: KeyResult[]) => {
-    const updatedKRs = currentKRs.map(kr => {
-      const krReviews = currentReviews
-        .filter(r => r.completedAt && r.entries.some(e => e.keyResultId === kr.id))
-        .sort((a, b) => b.weekStartDate.localeCompare(a.weekStartDate)); // latest first
-
-      if (krReviews.length > 0) {
-        const latestReview = krReviews[0];
-        const entry = latestReview.entries.find(e => e.keyResultId === kr.id);
-        if (entry) {
-          return {
-            ...kr,
-            currentValue: entry.currentValue,
-            confidence: entry.confidence,
-            updatedAt: new Date().toISOString(),
-          };
-        }
-      }
-      return kr;
-    });
-    setKeyResults(updatedKRs);
+  const syncKeyResultsFromReviews = async () => {
     try {
-      await saveKeyResults(updatedKRs);
+      const updatedKRs = await syncKeyResultsFromReviewsInPlace();
+      setKeyResults(updatedKRs);
     } catch (err) {
       // Persistence rule 3: non-fatal, but never silent.
       console.error('key results sync save failed', err);
@@ -276,8 +233,8 @@ export default function ReviewApp({ hideHeader = false, weekStart: weekStartProp
       console.error('completed review save failed', err);
     }
 
-    // Update Key Result values based on the latest completed review
-    await syncKeyResultsFromReviews(updatedReviews, keyResults);
+    // Update Key Result values based on the latest completed review (in-place Rule 11)
+    await syncKeyResultsFromReviews();
 
     // The picker's week statuses and "N of M reviewed" live in the parent, so
     // finishing must announce itself the way draft autosaves do — otherwise

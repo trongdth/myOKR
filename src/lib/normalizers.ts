@@ -195,7 +195,7 @@ function hashHex64(input: string): string {
   return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
-function canonicalizeId(raw: string, opts?: NormalizeOptions): string {
+export function canonicalizeId(raw: string, opts?: NormalizeOptions): string {
   const maxLen = opts?.maxIdChars;
   if (!maxLen || raw.length <= maxLen) return raw;
   const keep = Math.max(8, Math.min(48, maxLen - 32));

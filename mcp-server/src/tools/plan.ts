@@ -428,6 +428,7 @@ export function registerPlanTools(server: McpServer): void {
                   paceCtx.habits,
                   state.objectives,
                   state.cycles,
+                  todayISO,
                 )
               : krSum.value;
             return {

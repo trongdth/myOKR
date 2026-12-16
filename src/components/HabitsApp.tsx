@@ -7,13 +7,13 @@ import {
   newHabit,
   setHabitTick,
   setHabitStatus,
+  deleteHabitInPlace,
   buildHabitAnalytics,
   type Habit,
   type HabitStatus,
 } from '../lib/habit-storage';
-import { loadKeyResults, getEffectiveCurrentValue, loadObjectives, loadCycles } from '../lib/okr-storage';
-import { updateAutomergeDoc } from '../lib/automerge-storage';
-import { generateId, getLocalDateString, loadTasks, loadSettings } from '../lib/pomodoro-storage';
+import { loadKeyResults } from '../lib/okr-storage';
+import { generateId, getLocalDateString } from '../lib/pomodoro-storage';
 import ConfirmModal from './ConfirmModal';
 import LoadingState from './shared/LoadingState';
 import HabitMatrix from './habits/HabitMatrix';
@@ -141,41 +141,7 @@ export default function HabitsApp({
     const linkedKRs = krs.filter(kr => kr.habitId === habitId);
 
     const performDelete = async () => {
-      const tasks = await loadTasks();
-      const settings = await loadSettings();
-      const objectives = await loadObjectives();
-      const cycles = await loadCycles();
-
-      const computedValuesMap: Record<string, number> = {};
-      linkedKRs.forEach(kr => {
-        computedValuesMap[kr.id] = getEffectiveCurrentValue(
-          kr,
-          tasks,
-          settings?.focusDuration || 25,
-          habits,
-          objectives,
-          cycles
-        );
-      });
-
-      await updateAutomergeDoc('Delete habit', (d) => {
-        if (d.keyResults) {
-          d.keyResults.forEach(kr => {
-            if (kr.habitId === habitId) {
-              kr.completionMode = 'manual';
-              kr.currentValue = computedValuesMap[kr.id] || 0;
-              delete kr.habitId;
-            }
-          });
-        }
-
-        if (d.habits) {
-          const idx = d.habits.findIndex(h => h.id === habitId);
-          if (idx !== -1) {
-            d.habits.splice(idx, 1);
-          }
-        }
-      });
+      await deleteHabitInPlace(habitId, { todayISO: getLocalDateString() });
       setHabits(await loadHabits());
       window.dispatchEvent(new CustomEvent('myokr-data-synced'));
     };

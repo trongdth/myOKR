@@ -2,16 +2,39 @@ import { useState, useEffect, useRef } from 'react';
 import { Target, Plus } from 'lucide-react';
 import '../styles/okr.css';
 import {
-  ensureCyclesExist, saveCycles,
-  loadObjectives, saveObjectives,
-  loadKeyResults, saveKeyResults,
+  ensureCyclesExist,
+  loadObjectives,
+  loadKeyResults,
   computeOverallProgress,
-  cloneCycleStructure, resolveCurrentCycle, newMonthCycle,
-  createGoal, appendKeyResult, ensureCycleForMonth, appendClonedCycle,
+  cloneCycleStructure,
+  resolveCurrentCycle,
+  newMonthCycle,
+  createGoal,
+  appendKeyResult,
+  ensureCycleForMonth,
+  appendClonedCycle,
+  deleteCycleInPlace,
+  updateObjectiveInPlace,
+  deleteObjectiveInPlace,
+  updateKeyResultInPlace,
+  deleteKeyResultInPlace,
   COMPLETION_MODE_META,
-  type OKRCycle, type Objective, type KeyResult,
+  type OKRCycle,
+  type Objective,
+  type KeyResult,
 } from '../lib/okr-storage';
-import { generateId, loadSettings, saveTasks, isTaskInCycle, buildKrCycleMap, stampUpdatedAt, type PomodoroTask } from '../lib/pomodoro-storage';
+import {
+  generateId,
+  getLocalDateString,
+  loadSettings,
+  isTaskInCycle,
+  buildKrCycleMap,
+  stampUpdatedAt,
+  applyTasksDiffInPlace,
+  deleteTaskInPlace,
+  toggleTasksCompletionInPlace,
+  type PomodoroTask,
+} from '../lib/pomodoro-storage';
 import { loadTasks } from '../lib/pomodoro-storage';
 import { loadHabits, type Habit } from '../lib/habit-storage';
 import CycleSelector from './okr/CycleSelector';
@@ -52,7 +75,9 @@ export default function OKRApp() {
 
       setObjectives(objs);
       setKeyResults(await loadKeyResults());
-      setTasks(await loadTasks());
+      const loadedTasks = await loadTasks();
+      setTasks(loadedTasks);
+      setSelectedDetailTask(prev => (prev ? (loadedTasks.find(t => t.id === prev.id) ?? null) : null));
       setHabits(await loadHabits());
       const settings = await loadSettings();
       setFocusDuration(settings.focusDuration);
@@ -75,7 +100,9 @@ export default function OKRApp() {
 
       setObjectives(objs);
       setKeyResults(await loadKeyResults());
-      setTasks(await loadTasks());
+      const loadedTasks = await loadTasks();
+      setTasks(loadedTasks);
+      setSelectedDetailTask(prev => (prev ? (loadedTasks.find(t => t.id === prev.id) ?? null) : null));
       setHabits(await loadHabits());
       const settings = await loadSettings();
       setFocusDuration(settings.focusDuration);
@@ -136,16 +163,17 @@ export default function OKRApp() {
     // handleTasksChange), so stamp updatedAt here too — otherwise edits made
     // from the Objectives screen wouldn't refresh the Task-detail "updated" line.
     const stamped = stampUpdatedAt(updated, new Date().toISOString());
-    const next = tasks.map(t => t.id === stamped.id ? stamped : t);
+    const prevTasks = tasks;
+    const next = prevTasks.map(t => t.id === stamped.id ? stamped : t);
     setTasks(next);
-    saveTasks(next).catch(console.error); // rule 3: act first, persist non-blocking
+    applyTasksDiffInPlace(prevTasks, next).catch(reconcileFailed); // rule 3 + rule 11
     setSelectedDetailTask(stamped);
   };
 
   const deleteTask = (id: string) => {
     const next = tasks.filter(t => t.id !== id);
     setTasks(next);
-    saveTasks(next).catch(console.error); // rule 3: act first, persist non-blocking
+    deleteTaskInPlace(id, { refuseWithHistory: false }).catch(reconcileFailed); // rule 3 + rule 11
     setSelectedDetailTask(null);
   };
 
@@ -154,9 +182,12 @@ export default function OKRApp() {
   const reloadFromDoc = async () => {
     const c = await ensureCyclesExist();
     const objs = await loadObjectives();
+    const loadedTasks = await loadTasks();
     setCycles(c);
     setObjectives(objs);
     setKeyResults(await loadKeyResults());
+    setTasks(loadedTasks);
+    setSelectedDetailTask(prev => (prev ? (loadedTasks.find(t => t.id === prev.id) ?? null) : null));
     setActiveCycleId(prev => (c.some(cycle => cycle.id === prev) ? prev : (resolveCurrentCycle(c, objs)?.id ?? '')));
   };
 
@@ -249,7 +280,7 @@ export default function OKRApp() {
   const executeDeleteCycle = (id: string) => {
     const nextCycles = cycles.filter(c => c.id !== id);
     setCycles(nextCycles);
-    saveCycles(nextCycles);
+    deleteCycleInPlace(id, { todayISO: getLocalDateString(), enforceTodayCycleGuard: false }).catch(reconcileFailed);
     // Deletable cycles are guaranteed empty (no objectives → no KRs), so nothing else to prune.
     if (activeCycleId === id) {
       const fallback = nextCycles.find(c => c.isActive) || nextCycles[0];
@@ -307,7 +338,11 @@ export default function OKRApp() {
   const updateObjective = (updated: Objective) => {
     const next = objectives.map(o => o.id === updated.id ? updated : o);
     setObjectives(next);
-    saveObjectives(next);
+    updateObjectiveInPlace(updated.id, {
+      title: updated.title,
+      description: updated.description ?? null,
+      reward: updated.reward ?? null,
+    }).catch(reconcileFailed);
   };
 
   const deleteObjectiveRequest = (id: string) => {
@@ -320,8 +355,7 @@ export default function OKRApp() {
     const nextKRs = keyResults.filter(kr => kr.objectiveId !== id);
     setObjectives(next);
     setKeyResults(nextKRs);
-    saveObjectives(next);
-    saveKeyResults(nextKRs);
+    deleteObjectiveInPlace(id, { cascadeKeyResults: true, clearTaskLinks: false }).catch(reconcileFailed);
   };
 
   // ----- Key Result handlers -----
@@ -335,7 +369,15 @@ export default function OKRApp() {
   const updateKeyResult = (updated: KeyResult) => {
     const next = keyResults.map(kr => kr.id === updated.id ? updated : kr);
     setKeyResults(next);
-    saveKeyResults(next);
+    updateKeyResultInPlace(updated.id, {
+      title: updated.title,
+      targetValue: updated.targetValue,
+      ...(updated.completionMode === 'manual' ? { currentValue: updated.currentValue } : {}),
+      completionMode: updated.completionMode,
+      unit: updated.unit,
+      habitId: updated.habitId ?? null,
+      confidence: updated.confidence,
+    }).catch(reconcileFailed);
   };
 
   const deleteKeyResultRequest = (id: string) => {
@@ -346,7 +388,7 @@ export default function OKRApp() {
   const executeDeleteKeyResult = (id: string) => {
     const next = keyResults.filter(kr => kr.id !== id);
     setKeyResults(next);
-    saveKeyResults(next);
+    deleteKeyResultInPlace(id, { clearTaskLinks: false }).catch(reconcileFailed);
   };
 
   if (isLoading) {
@@ -462,12 +504,13 @@ export default function OKRApp() {
           onReopenTask={(task) => {
             const updated = tasks.map(t => t.id === task.id ? { ...t, isCompleted: false, completedAt: undefined } : t);
             setTasks(updated);
-            saveTasks(updated);
+            toggleTasksCompletionInPlace([task.id], false).catch(reconcileFailed);
           }}
           onCompleteTask={(task) => {
-            const updated = tasks.map(t => t.id === task.id ? { ...t, isCompleted: true, completedAt: new Date().toISOString() } : t);
+            const nowIso = new Date().toISOString();
+            const updated = tasks.map(t => t.id === task.id ? { ...t, isCompleted: true, completedAt: nowIso } : t);
             setTasks(updated);
-            saveTasks(updated);
+            toggleTasksCompletionInPlace([task.id], true, nowIso).catch(reconcileFailed);
           }}
         />
       )}

@@ -1,13 +1,16 @@
+import crypto from 'node:crypto';
 import { z } from 'zod';
 import { getExclusiveCycleForDate } from '../../../src/lib/cycle-windows';
 import { getLocalDateString, parseDateKey, parseIsoDateParts } from '../../../src/lib/date-utils';
 import type { AppState, KeyResult, OKRCycle, Objective, WeeklyReview } from '../../../src/lib/domain-types';
+import { WRITE_CAPS } from '../../../src/lib/mcp-write-validation';
 import { pickMonthCycle, resolveCurrentCycle } from '../../../src/lib/month-cycle';
 import { cycleDisplayName } from '../../../src/lib/okr-pure';
 import { addDaysStr, toLocalDateKey } from '../../../src/lib/pace';
 import { weekStartOf } from '../../../src/lib/review-nudge';
 import { weekReviewState, type WeekReviewState } from '../../../src/lib/review-weeks';
-import { LoaderError, loadMyOkrState, type LoadedStateResult } from '../loader';
+import { BridgeHttpError, BridgeUnavailableError, callBridgeWrite } from '../bridge-client';
+import { LoaderError, clearLoaderCache, loadMyOkrState, type LoadedStateResult } from '../loader';
 
 export const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -15,6 +18,32 @@ export const READ_ONLY_ANNOTATIONS = {
   idempotentHint: true,
   openWorldHint: false,
 } as const;
+
+export const WRITE_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+} as const;
+
+export const DELETE_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+export const idempotencyKeySchema = z
+  .string()
+  .trim()
+  .min(8, 'idempotencyKey must be at least 8 characters')
+  .max(128, 'idempotencyKey must be at most 128 characters')
+  .optional()
+  .describe('Optional client-generated idempotency key (auto-generated if omitted)');
+
+export const deleteConfirmSchema = z
+  .literal(true)
+  .describe('Explicit safety confirmation required for delete operations (must be true)');
 
 export const CAP_SHORT = 200;
 export const CAP_TITLE = 300;
@@ -40,8 +69,8 @@ export const promptIdSchema = z
   .string()
   .trim()
   .min(1, 'ID must not be empty')
-  .max(120)
-  .regex(/^[A-Za-z0-9._-]+$/, 'ID must contain only alphanumeric characters, dots, underscores, or hyphens');
+  .max(160)
+  .regex(/^[A-Za-z0-9._~-]+$/, 'ID must contain only alphanumeric characters, dots, underscores, tildes, or hyphens');
 
 export class ToolInputError extends Error {
   constructor(message: string) {
@@ -108,6 +137,36 @@ export function withReadState<TArgs>(fn: ReadHandler<TArgs>) {
     }
   };
 }
+
+export function withWriteBridge<TArgs extends { idempotencyKey?: string }>(
+  op: string,
+  mapParams: (args: TArgs) => unknown = (args) => {
+    const { idempotencyKey: _ignored, ...rest } = args;
+    return rest;
+  },
+) {
+  return async (args: TArgs) => {
+    try {
+      const idempotencyKey = args.idempotencyKey ?? crypto.randomUUID();
+      const params = mapParams(args);
+      const payload = await callBridgeWrite(op, params, idempotencyKey);
+      clearLoaderCache();
+      return jsonResult(payload);
+    } catch (err) {
+      if (
+        err instanceof ToolInputError
+        || err instanceof BridgeUnavailableError
+        || err instanceof BridgeHttpError
+      ) {
+        return errorResult(err.message);
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      return errorResult(`Unexpected MCP write error: ${msg}`);
+    }
+  };
+}
+
+export { WRITE_CAPS };
 
 export function requireCycleIfGiven(cycles: readonly OKRCycle[], cycleId?: string): OKRCycle | null {
   if (cycleId === undefined) return null;

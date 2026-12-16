@@ -6,7 +6,7 @@ import {
   loadTimerState, saveTimerState, clearTimerState,
   playCompletionSound, sendNotification,
   requestNotificationPermission, DEFAULT_SETTINGS, completePomodoroForTask, recordSessionInHistory,
-  stampUpdatedAt, resolveSessionEndedAt, appendTask,
+  stampUpdatedAt, resolveSessionEndedAt, appendTask, applyTasksDiffInPlace,
   type PomodoroSettings, type SessionType, type PomodoroTask, type DailyRecord,
 } from '../../lib/pomodoro-storage';
 import { startAmbient, stopAmbient } from '../../lib/focus-music';
@@ -240,6 +240,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     tasksRef.current = tasks;
   }, [tasks]);
 
+  const activeTaskIdRef = useRef(activeTaskId);
+  useEffect(() => {
+    activeTaskIdRef.current = activeTaskId;
+  }, [activeTaskId]);
+
   // Listen to background sync and reload the session data dynamically.
   useEffect(() => {
     async function refreshData() {
@@ -257,6 +262,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
       const loadedTasks = await loadTasks();
       setTasks(prev => (jsonEqual(prev, loadedTasks) ? prev : loadedTasks));
+      const curActiveId = activeTaskIdRef.current;
+      if (curActiveId && !loadedTasks.some(t => t.id === curActiveId && !t.isCompleted)) {
+        setActiveTaskId(null);
+        if (isRunningRef.current && sessionTypeRef.current === 'focus') {
+          setIsRunning(false);
+          sessionStartRef.current = null;
+          completionAtRef.current = null;
+          if (IS_TAURI) invoke('pause_timer').catch(console.error);
+        }
+      }
       const loadedHistory = await loadHistory();
       setHistory(prev => (jsonEqual(prev, loadedHistory) ? prev : loadedHistory));
     }
@@ -738,8 +753,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const p = prev.find(x => x.id === t.id);
       return (!p || p !== t) ? stampUpdatedAt(t, now) : t;
     });
+    tasksRef.current = stamped;
     setTasks(stamped);
-    saveTasks(stamped).catch(console.error); // rule 3: act (setState) first, persist non-blocking
+    applyTasksDiffInPlace(prev, stamped).catch(console.error); // rule 3 + rule 11: act first, mutate in-place
   }, []);
 
   // Add one task IN PLACE (rule 11), not through handleTasksChange, which saves

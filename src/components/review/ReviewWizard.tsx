@@ -1,7 +1,12 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { Check } from 'lucide-react';
 import type { ReviewEntry, ReviewPrompt, WeeklyReview, KeyResult, Objective, OKRCycle } from '../../lib/okr-storage';
-import { getEffectiveCurrentValueAsOf, isDraftReview, findReviewForWeek, saveReviewDraft } from '../../lib/okr-storage';
+import {
+  getEffectiveCurrentValueAsOf,
+  isDraftReview,
+  findReviewForWeek,
+  mergeReviewDraftInPlace,
+} from '../../lib/okr-storage';
 import type { PomodoroTask, DailyRecord } from '../../lib/pomodoro-storage';
 import { computeWeekTaskPomos } from '../../lib/pomodoro-storage';
 import type { Habit } from '../../lib/habit-storage';
@@ -82,15 +87,10 @@ export default function ReviewWizard({
     return map;
   }, [cycleKRs, tasks, history, weekStart, weekEnd, focusDurationMinutes, habits, objectives, cycles]);
 
-  // Entries: an in-progress draft wins; otherwise values carry over from
-  // tasks (derived) and the KR itself (manual). Confidence starts unset so
-  // "N of M key results scored" is honest.
-  const initialEntries = useMemo<ReviewEntry[]>(() => {
-    if (draft && draft.entries.length > 0) return draft.entries;
+  const buildFreshEntries = (): ReviewEntry[] => {
     const completedReviews = reviews
       .filter(r => r.completedAt)
       .sort((a, b) => b.weekStartDate.localeCompare(a.weekStartDate));
-
     return cycleKRs.map(kr => {
       const lastEntry = completedReviews.flatMap(r => r.entries).find(e => e.keyResultId === kr.id);
       const isManual = kr.completionMode === 'manual' || !kr.completionMode;
@@ -106,6 +106,14 @@ export default function ReviewWizard({
         confidence: kr.confidence,
       };
     });
+  };
+
+  // Entries: an in-progress draft wins; otherwise values carry over from
+  // tasks (derived) and the KR itself (manual). Confidence starts unset so
+  // "N of M key results scored" is honest.
+  const initialEntries = useMemo<ReviewEntry[]>(() => {
+    if (draft && draft.entries.length > 0) return draft.entries;
+    return buildFreshEntries();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -140,6 +148,13 @@ export default function ReviewWizard({
   // would dirty a draft that must not be written.
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
+  const promptsRef = useRef(prompts);
+  promptsRef.current = prompts;
+  const dirtyEntryIdsRef = useRef<Set<string>>(new Set());
+  const dirtyPromptIdsRef = useRef<Set<string>>(new Set());
+  const lastSavedDraftSigRef = useRef<string | null>(
+    draft ? JSON.stringify({ entries: draft.entries, prompts: draft.prompts ?? [] }) : null,
+  );
   useEffect(() => {
     if (readOnly) return;
     const prev = entriesRef.current;
@@ -152,11 +167,13 @@ export default function ReviewWizard({
       return { ...entry, currentValue: derived.currentValue, previousValue: derived.previousValue };
     });
     if (!changed) return;
-    // The draft must carry the recomputed numbers too, or a reload would
-    // restore the stale ones.
-    dirtyRef.current = true;
+    // Only refresh an already-persisted draft; avoid creating or resurrecting
+    // a deleted draft solely from an external task/habit sync.
+    if (draftRef.current !== null) {
+      dirtyRef.current = true;
+    }
     setEntries(next);
-  }, [derivedValues]);
+  }, [derivedValues, readOnly]);
 
   const glance = useMemo(() => computeWeekGlance(insightsInput), [insightsInput]);
   const moves = useMemo(() => computeKrMoves(insightsInput), [insightsInput]);
@@ -219,6 +236,48 @@ export default function ReviewWizard({
   const latestRef = useRef({ entries, prompts, pomodoroStats, weekStart, weekEnd, cycleId });
   latestRef.current = { entries, prompts, pomodoroStats, weekStart, weekEnd, cycleId };
 
+  // Reconcile external draft changes / deletions arriving via `myokr-data-synced`
+  // without clobbering locally edited entries or prompts (and without resurrecting deleted drafts).
+  useEffect(() => {
+    if (readOnly) return;
+    const incomingSig = draft ? JSON.stringify({ entries: draft.entries, prompts: draft.prompts ?? [] }) : null;
+    if (incomingSig === lastSavedDraftSigRef.current) return;
+    lastSavedDraftSigRef.current = incomingSig;
+
+    if (!draft) {
+      if (dirtyEntryIdsRef.current.size === 0 && dirtyPromptIdsRef.current.size === 0) {
+        draftRef.current = null;
+        dirtyRef.current = false;
+        window.clearTimeout(timerRef.current);
+        setSaveState('idle');
+        setEntries(buildFreshEntries());
+        setPrompts(buildReflectPrompts(insightsInput));
+      }
+      return;
+    }
+
+    draftRef.current = draft;
+    const curEntryMap = new Map(entriesRef.current.map(e => [e.keyResultId, e]));
+    const rebasedEntries = draft.entries.map(e =>
+      dirtyEntryIdsRef.current.has(e.keyResultId) && curEntryMap.has(e.keyResultId)
+        ? curEntryMap.get(e.keyResultId)!
+        : e,
+    );
+    const curPromptMap = new Map(promptsRef.current.map(p => [p.id, p]));
+    const incomingPrompts = draft.prompts && draft.prompts.length > 0 ? draft.prompts : promptsRef.current;
+    const rebasedPrompts = incomingPrompts.map(p =>
+      dirtyPromptIdsRef.current.has(p.id) && curPromptMap.has(p.id)
+        ? curPromptMap.get(p.id)!
+        : p,
+    );
+    if (dirtyEntryIdsRef.current.size === 0 && dirtyPromptIdsRef.current.size === 0) {
+      dirtyRef.current = false;
+    }
+    setEntries(rebasedEntries);
+    setPrompts(rebasedPrompts);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, readOnly]);
+
   useEffect(() => {
     if (readOnly || !dirtyRef.current) return;
     setSaveState('saving');
@@ -238,9 +297,17 @@ export default function ReviewWizard({
         pomodoroStats: l.pomodoroStats,
       };
       draftRef.current = next;
+      const dirtyEntriesSnapshot = new Set(dirtyEntryIdsRef.current);
+      const dirtyPromptsSnapshot = new Set(dirtyPromptIdsRef.current);
       try {
-        await saveReviewDraft(next);
-        dirtyRef.current = false;
+        const saved = await mergeReviewDraftInPlace(next, dirtyEntriesSnapshot, dirtyPromptsSnapshot);
+        if (saved) {
+          draftRef.current = saved;
+          lastSavedDraftSigRef.current = JSON.stringify({ entries: saved.entries, prompts: saved.prompts ?? [] });
+        }
+        for (const id of dirtyEntriesSnapshot) dirtyEntryIdsRef.current.delete(id);
+        for (const id of dirtyPromptsSnapshot) dirtyPromptIdsRef.current.delete(id);
+        dirtyRef.current = dirtyEntryIdsRef.current.size > 0 || dirtyPromptIdsRef.current.size > 0;
         setSaveState('saved');
         onDraftSaved?.();
       } catch (err) {
@@ -259,15 +326,19 @@ export default function ReviewWizard({
     if (!dirtyRef.current) return;
     dirtyRef.current = false;
     const l = latestRef.current;
-    saveReviewDraft({
-      id: draftRef.current?.id ?? `draft-${l.weekStart}`,
-      weekStartDate: l.weekStart,
-      weekEndDate: l.weekEnd,
-      cycleId: l.cycleId,
-      entries: l.entries,
-      prompts: l.prompts,
-      pomodoroStats: l.pomodoroStats,
-    }).then(() => onDraftSaved?.()).catch(err => {
+    mergeReviewDraftInPlace(
+      {
+        id: draftRef.current?.id ?? `draft-${l.weekStart}`,
+        weekStartDate: l.weekStart,
+        weekEndDate: l.weekEnd,
+        cycleId: l.cycleId,
+        entries: l.entries,
+        prompts: l.prompts,
+        pomodoroStats: l.pomodoroStats,
+      },
+      new Set(dirtyEntryIdsRef.current),
+      new Set(dirtyPromptIdsRef.current),
+    ).then(() => onDraftSaved?.()).catch(err => {
       // Persistence rule 3: non-fatal, but never silent.
       console.error('review draft flush failed', err);
     });
@@ -275,10 +346,12 @@ export default function ReviewWizard({
   }, []);
 
   const updateEntry = (keyResultId: string, updated: ReviewEntry) => {
+    dirtyEntryIdsRef.current.add(keyResultId);
     dirtyRef.current = true;
     setEntries(prev => prev.map(e => e.keyResultId === keyResultId ? updated : e));
   };
   const updatePrompt = (promptId: string, answer: string) => {
+    dirtyPromptIdsRef.current.add(promptId);
     dirtyRef.current = true;
     setPrompts(prev => prev.map(p => p.id === promptId ? { ...p, answer } : p));
   };

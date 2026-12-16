@@ -75,6 +75,13 @@ export default function SessionView({
   const [selectedDetailTask, setSelectedDetailTask] = useState<PomodoroTask | null>(null);
   const [isConfirmResetOpen, setIsConfirmResetOpen] = useState(false);
 
+  useEffect(() => {
+    if (!selectedDetailTask) return;
+    if (!tasks.some(t => t.id === selectedDetailTask.id)) {
+      setSelectedDetailTask(null);
+    }
+  }, [tasks, selectedDetailTask]);
+
   // Day plan queue (ADR-0017): SessionView reads TodayPlan directly so the
   // Queue widget + picker reflect what the user staged on the Day plan tab.
   // The resolved queue lives in state and is recomputed in an effect whenever

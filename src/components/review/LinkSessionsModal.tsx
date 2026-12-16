@@ -77,9 +77,15 @@ export default function LinkSessionsModal({
   const handleSave = async () => {
     setSaving(true);
     try {
-      // In-place per-task writes (rule 11) — a snapshot save here would wipe
-      // tasks created after ReviewApp loaded its state.
-      await assignTaskKeyResults(assignments);
+      const assignableIds = new Set(groups.assignable.map(g => g.task!.id));
+      const scopedAssignments = Object.fromEntries(
+        Object.entries(assignments).filter(([taskId]) => assignableIds.has(taskId)),
+      );
+      if (Object.keys(scopedAssignments).length > 0) {
+        // In-place per-task writes (rule 11) — a snapshot save here would wipe
+        // tasks created after ReviewApp loaded its state.
+        await assignTaskKeyResults(scopedAssignments);
+      }
       onLinked();
     } catch (err) {
       // Persistence rule 3: non-fatal, but never silent.

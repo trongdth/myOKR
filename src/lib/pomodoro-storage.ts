@@ -1,6 +1,14 @@
 // Pomodoro storage helpers — Automerge persistence + Tauri notifications/audio
 
-import { getAutomergeDoc, updateAutomergeDoc, sanitizeForAutomerge, plainId } from './automerge-storage';
+import {
+  getAutomergeDoc,
+  plainId,
+  plainStr,
+  sanitizeForAutomerge,
+  updateAutomergeDoc,
+  updateAutomergeDocWithDeadline,
+} from './automerge-storage';
+import { WRITE_CAPS, WriteValidationError, resolveEntityId } from './mcp-write-validation';
 import {
   AMBIENT_PRESETS,
   DEFAULT_SETTINGS,
@@ -108,7 +116,7 @@ export async function completePomodoroForTask(taskId: string, now: string): Prom
     if (!Array.isArray(d.tasks)) {
       d.tasks = [];
     }
-    const idx = d.tasks.findIndex((t) => t && t.id === taskId);
+    const idx = d.tasks.findIndex((t) => plainId(t) === taskId);
     if (idx !== -1) {
       const normalized = normalizeTask(d.tasks[idx], idx);
       if (normalized) {
@@ -187,31 +195,510 @@ export async function saveTasks(tasks: PomodoroTask[]): Promise<void> {
   notifyDataChanged();
 }
 
-export async function assignTaskKeyResults(assignments: Record<string, string>): Promise<void> {
-  await updateAutomergeDoc('Assign tasks to key results', (d) => {
+export interface AssignKeyResultsResult {
+  updatedTaskIds: string[];
+  skippedTaskIds: Array<{ taskId: string; reason: string }>;
+}
+
+export async function assignTaskKeyResults(
+  assignments: Record<string, string>,
+  opts: {
+    onlyUnlinkedForCycleId?: string;
+    strict?: boolean;
+    nowIso?: string;
+    deadlineEpochMs?: number;
+  } = {},
+): Promise<AssignKeyResultsResult> {
+  const result: AssignKeyResultsResult = { updatedTaskIds: [], skippedTaskIds: [] };
+  const nowIso = opts.nowIso ?? new Date().toISOString();
+
+  await updateAutomergeDocWithDeadline('Assign tasks to key results', (d) => {
     const tasks = Array.isArray(d.tasks) ? d.tasks : [];
-    for (const [taskId, keyResultId] of Object.entries(assignments)) {
-      const task = tasks.find((t) => plainId(t) === taskId);
-      if (task) {
-        if (keyResultId) task.keyResultId = keyResultId;
-        else delete task.keyResultId;
+    const keyResults = Array.isArray(d.keyResults) ? d.keyResults : [];
+    const objectives = Array.isArray(d.objectives) ? d.objectives : [];
+
+    const cycleKrIds = new Set<string>();
+    if (opts.onlyUnlinkedForCycleId) {
+      const objIds = new Set(
+        objectives.filter((o) => plainStr((o as { cycleId?: unknown })?.cycleId) === opts.onlyUnlinkedForCycleId).map((o) => plainId(o)),
+      );
+      for (const kr of keyResults) {
+        if (objIds.has(plainStr((kr as { objectiveId?: unknown })?.objectiveId))) {
+          const kid = plainId(kr);
+          if (kid) cycleKrIds.add(kid);
+        }
+      }
+    }
+
+    for (const [rawTaskId, rawKrId] of Object.entries(assignments)) {
+      const resolvedTaskId = resolveEntityId(tasks, rawTaskId, plainId, 'Task');
+      if (!resolvedTaskId) {
+        if (opts.strict) {
+          throw new WriteValidationError(`Task not found: ${rawTaskId}`, 'NOT_FOUND');
+        }
+        result.skippedTaskIds.push({ taskId: rawTaskId, reason: 'Task not found' });
+        continue;
+      }
+
+      const task = tasks.find((t) => plainId(t) === resolvedTaskId) as Record<string, unknown> | undefined;
+      if (!task) continue;
+
+      let resolvedKrId = '';
+      if (rawKrId && rawKrId.trim() !== '') {
+        const foundKr = resolveEntityId(keyResults, rawKrId, plainId, 'Key result');
+        if (!foundKr) {
+          if (opts.strict) {
+            throw new WriteValidationError(`Key result not found: ${rawKrId}`, 'NOT_FOUND');
+          }
+          if (opts.onlyUnlinkedForCycleId) {
+            result.skippedTaskIds.push({ taskId: resolvedTaskId, reason: `Key result not found: ${rawKrId}` });
+            continue;
+          }
+          // Preserve direct legacy assignment when caller doesn't pass strict/cycle validation
+          resolvedKrId = rawKrId.trim();
+        } else {
+          if (opts.onlyUnlinkedForCycleId && !cycleKrIds.has(foundKr)) {
+            throw new WriteValidationError(
+              `Target key result "${foundKr}" does not belong to cycle "${opts.onlyUnlinkedForCycleId}".`,
+              'CYCLE_MISMATCH',
+            );
+          }
+          resolvedKrId = foundKr;
+        }
+      }
+
+      const currentKrId = plainStr(task.keyResultId);
+      if (opts.onlyUnlinkedForCycleId && currentKrId && cycleKrIds.has(currentKrId) && currentKrId !== resolvedKrId) {
+        if (opts.strict) {
+          throw new WriteValidationError(
+            `Task "${resolvedTaskId}" is already linked to key result "${currentKrId}" in cycle "${opts.onlyUnlinkedForCycleId}".`,
+            'ALREADY_LINKED',
+          );
+        }
+        result.skippedTaskIds.push({ taskId: resolvedTaskId, reason: 'Already linked to a key result in this cycle' });
+        continue;
+      }
+
+      if (resolvedKrId) {
+        task.keyResultId = resolvedKrId;
+      } else {
+        delete task.keyResultId;
+      }
+      task.updatedAt = nowIso;
+      result.updatedTaskIds.push(resolvedTaskId);
+    }
+  }, opts.deadlineEpochMs);
+
+  notifyDataChanged();
+  return result;
+}
+
+export async function appendTask(
+  task: PomodoroTask,
+  opts: { deadlineEpochMs?: number } = {},
+): Promise<PomodoroTask[]> {
+  let updatedTasks: PomodoroTask[] = [];
+  await updateAutomergeDocWithDeadline('Append task', (d) => {
+    if (!Array.isArray(d.tasks)) d.tasks = [];
+    if (!d.tasks.some((t) => plainId(t) === task.id)) {
+      d.tasks.push(sanitizeForAutomerge(task));
+    }
+    updatedTasks = d.tasks.map((t, i) => normalizeTask(t, i)).filter((t): t is PomodoroTask => t !== null);
+  }, opts.deadlineEpochMs);
+  return updatedTasks;
+}
+
+/**
+ * Rule-11 UI diff applicator: updates/adds/removes only the tasks changed vs `prevTasks`
+ * inside `updateAutomergeDoc`, preserving concurrent writes from the MCP bridge or Dropbox sync.
+ */
+export async function applyTasksDiffInPlace(
+  prevTasks: readonly PomodoroTask[],
+  nextTasks: readonly PomodoroTask[],
+): Promise<void> {
+  const prevById = new Map(prevTasks.map((t) => [t.id, t]));
+  const nextById = new Map(nextTasks.map((t) => [t.id, t]));
+
+  const deletedIds: string[] = [];
+  for (const prev of prevTasks) {
+    if (!nextById.has(prev.id)) deletedIds.push(prev.id);
+  }
+  const addedTasks: PomodoroTask[] = [];
+  const changedTasks: PomodoroTask[] = [];
+  for (const next of nextTasks) {
+    const prev = prevById.get(next.id);
+    if (!prev) addedTasks.push(next);
+    else if (prev !== next) changedTasks.push(next);
+  }
+
+  if (deletedIds.length === 0 && addedTasks.length === 0 && changedTasks.length === 0) {
+    return;
+  }
+
+  await updateAutomergeDoc('Update tasks in place', (d) => {
+    if (!Array.isArray(d.tasks)) d.tasks = [];
+    for (const delId of deletedIds) {
+      const idx = d.tasks.findIndex((t) => plainId(t) === delId);
+      if (idx !== -1) d.tasks.splice(idx, 1);
+    }
+    for (const updated of changedTasks) {
+      const idx = d.tasks.findIndex((t) => plainId(t) === updated.id);
+      const clean = sanitizeForAutomerge(updated);
+      if (idx !== -1) d.tasks[idx] = clean;
+      else d.tasks.push(clean);
+    }
+    for (const added of addedTasks) {
+      if (!d.tasks.some((t) => plainId(t) === added.id)) {
+        d.tasks.push(sanitizeForAutomerge(added));
       }
     }
   });
   notifyDataChanged();
 }
 
-export async function appendTask(task: PomodoroTask): Promise<PomodoroTask[]> {
-  let updatedTasks: PomodoroTask[] = [];
-  await updateAutomergeDoc('Append task', (d) => {
-    if (!Array.isArray(d.tasks)) d.tasks = [];
-    if (!d.tasks.some((t) => t && t.id === task.id)) {
-      d.tasks.push(sanitizeForAutomerge(task));
-    }
-    updatedTasks = d.tasks.map((t, i) => normalizeTask(t, i)).filter((t): t is PomodoroTask => t !== null);
-  });
-  return updatedTasks;
+export interface CreateTaskInput {
+  id?: string;
+  title: string;
+  notes?: string;
+  bucket?: TaskBucket;
+  category?: EisenhowerCategory;
+  dueDate?: string;
+  estimatedPomodoros?: number;
+  keyResultId?: string;
+  todos?: Array<{ id?: string; text: string; completed?: boolean }>;
 }
+
+export async function createTaskInPlace(
+  input: CreateTaskInput,
+  opts: { nowIso?: string; deadlineEpochMs?: number } = {},
+): Promise<PomodoroTask> {
+  const nowIso = opts.nowIso ?? new Date().toISOString();
+  const taskId = input.id?.trim() || generateId();
+  let created: PomodoroTask | null = null;
+
+  await updateAutomergeDocWithDeadline('Create task', (d) => {
+    if (!Array.isArray(d.tasks)) d.tasks = [];
+    const existingIdx = d.tasks.findIndex((t) => plainId(t) === taskId);
+    if (existingIdx !== -1) {
+      const norm = normalizeTask(d.tasks[existingIdx], existingIdx);
+      if (norm) {
+        created = JSON.parse(JSON.stringify(norm));
+        return;
+      }
+    }
+
+    let resolvedKrId: string | undefined;
+    if (input.keyResultId !== undefined) {
+      const keyResults = Array.isArray(d.keyResults) ? d.keyResults : [];
+      const foundKr = resolveEntityId(keyResults, input.keyResultId, plainId, 'Key result');
+      if (!foundKr) {
+        throw new WriteValidationError(`Key result not found: ${input.keyResultId}`, 'NOT_FOUND');
+      }
+      resolvedKrId = foundKr;
+    }
+
+    const todos: TodoItem[] | undefined = input.todos?.map((td) => ({
+      id: td.id?.trim() || generateId(),
+      text: td.text,
+      completed: Boolean(td.completed),
+      createdAt: nowIso,
+    }));
+
+    const task: PomodoroTask = {
+      id: taskId,
+      title: input.title,
+      ...(input.notes !== undefined ? { description: input.notes } : {}),
+      ...(todos && todos.length > 0 ? { todos } : {}),
+      estimatedPomodoros: input.estimatedPomodoros ?? 1,
+      completedPomodoros: 0,
+      isCompleted: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      ...(input.category !== undefined ? { category: input.category } : { category: 'decide' }),
+      bucket: input.bucket ?? 'backlog',
+      ...(input.dueDate !== undefined ? { dueDate: input.dueDate } : {}),
+      ...(resolvedKrId !== undefined ? { keyResultId: resolvedKrId } : {}),
+    };
+
+    d.tasks.push(sanitizeForAutomerge(task));
+    created = JSON.parse(JSON.stringify(task));
+  }, opts.deadlineEpochMs);
+
+  return created!;
+}
+
+export interface TaskTodoOps {
+  add?: Array<{ id?: string; text: string; completed?: boolean }>;
+  toggleIds?: string[];
+  update?: Array<{ id: string; text?: string; completed?: boolean }>;
+  removeIds?: string[];
+}
+
+export interface TaskCommentOps {
+  add?: Array<{ id?: string; text: string }>;
+  update?: Array<{ id: string; text: string }>;
+  removeIds?: string[];
+}
+
+export interface UpdateTaskPatch {
+  title?: string;
+  notes?: string;
+  allowClearNotes?: boolean;
+  bucket?: TaskBucket;
+  category?: EisenhowerCategory | null;
+  dueDate?: string | null;
+  estimatedPomodoros?: number;
+  keyResultId?: string | null;
+  isCompleted?: boolean;
+  todoOps?: TaskTodoOps;
+  commentOps?: TaskCommentOps;
+}
+
+export async function updateTaskInPlace(
+  taskId: string,
+  patch: UpdateTaskPatch,
+  opts: { expectedUpdatedAt?: string; nowIso?: string; deadlineEpochMs?: number } = {},
+): Promise<PomodoroTask> {
+  const nowIso = opts.nowIso ?? new Date().toISOString();
+  let updatedOut: PomodoroTask | null = null;
+
+  await updateAutomergeDocWithDeadline('Update task', (d) => {
+    if (!Array.isArray(d.tasks)) {
+      throw new WriteValidationError(`Task not found: ${taskId}`, 'NOT_FOUND');
+    }
+    const resolvedId = resolveEntityId(d.tasks, taskId, plainId, 'Task');
+    if (!resolvedId) {
+      throw new WriteValidationError(`Task not found: ${taskId}`, 'NOT_FOUND');
+    }
+    const idx = d.tasks.findIndex((t) => plainId(t) === resolvedId);
+    const raw = d.tasks[idx] as unknown as Record<string, unknown>;
+
+    if (opts.expectedUpdatedAt !== undefined) {
+      const currentUpdatedAt = plainStr(raw.updatedAt);
+      if (currentUpdatedAt !== opts.expectedUpdatedAt) {
+        throw new WriteValidationError(
+          `Task "${resolvedId}" was modified concurrently (expected updatedAt="${opts.expectedUpdatedAt}", actual="${currentUpdatedAt}").`,
+          'CONFLICT',
+        );
+      }
+    }
+
+    if (patch.notes !== undefined) {
+      const existingDesc = plainStr(raw.description);
+      if (patch.notes === '' && existingDesc !== '' && !patch.allowClearNotes) {
+        throw new WriteValidationError(
+          'Clearing non-empty Notes requires allowClearNotes: true.',
+          'CLEAR_NOTES_GUARD',
+        );
+      }
+      if (patch.notes === '') {
+        delete raw.description;
+      } else {
+        raw.description = patch.notes;
+      }
+    }
+
+    if (patch.title !== undefined) raw.title = patch.title;
+    if (patch.bucket !== undefined) raw.bucket = patch.bucket;
+    if (patch.category === null) delete raw.category;
+    else if (patch.category !== undefined) raw.category = patch.category;
+
+    if (patch.dueDate === null) delete raw.dueDate;
+    else if (patch.dueDate !== undefined) raw.dueDate = patch.dueDate;
+
+    if (patch.estimatedPomodoros !== undefined) {
+      raw.estimatedPomodoros = patch.estimatedPomodoros;
+    }
+
+    if (patch.keyResultId === null || patch.keyResultId === '') {
+      delete raw.keyResultId;
+    } else if (patch.keyResultId !== undefined) {
+      const keyResults = Array.isArray(d.keyResults) ? d.keyResults : [];
+      const resolvedKr = resolveEntityId(keyResults, patch.keyResultId, plainId, 'Key result');
+      if (!resolvedKr) {
+        throw new WriteValidationError(`Key result not found: ${patch.keyResultId}`, 'NOT_FOUND');
+      }
+      raw.keyResultId = resolvedKr;
+    }
+
+    if (patch.isCompleted !== undefined) {
+      raw.isCompleted = patch.isCompleted;
+      if (patch.isCompleted) {
+        if (!plainStr(raw.completedAt)) raw.completedAt = nowIso;
+      } else {
+        delete raw.completedAt;
+      }
+    }
+
+    if (patch.todoOps) {
+      if (!Array.isArray(raw.todos)) raw.todos = [];
+      const todos = raw.todos as Array<Record<string, unknown>>;
+
+      if (patch.todoOps.removeIds?.length) {
+        const removeSet = new Set(patch.todoOps.removeIds);
+        for (let i = todos.length - 1; i >= 0; i--) {
+          const canonical = plainId(todos[i]);
+          if (!canonical) continue;
+          const matched = removeSet.has(canonical) || patch.todoOps.removeIds.some(
+            (r) => r.includes('~') && resolveEntityId([todos[i]], r, plainId, 'Todo') === canonical,
+          );
+          if (matched) {
+            todos.splice(i, 1);
+          }
+        }
+      }
+
+      if (patch.todoOps.toggleIds?.length) {
+        for (const reqId of patch.todoOps.toggleIds) {
+          const resolvedTodoId = resolveEntityId(todos, reqId, plainId, 'Todo');
+          if (!resolvedTodoId) {
+            throw new WriteValidationError(`Todo not found: ${reqId}`, 'NOT_FOUND');
+          }
+          const td = todos.find((item) => plainId(item) === resolvedTodoId);
+          if (td) td.completed = !Boolean(td.completed);
+        }
+      }
+
+      if (patch.todoOps.update?.length) {
+        for (const upd of patch.todoOps.update) {
+          const resolvedTodoId = resolveEntityId(todos, upd.id, plainId, 'Todo');
+          if (!resolvedTodoId) {
+            throw new WriteValidationError(`Todo not found: ${upd.id}`, 'NOT_FOUND');
+          }
+          const td = todos.find((item) => plainId(item) === resolvedTodoId);
+          if (td) {
+            if (upd.text !== undefined) td.text = upd.text;
+            if (upd.completed !== undefined) td.completed = upd.completed;
+          }
+        }
+      }
+
+      if (patch.todoOps.add?.length) {
+        for (const item of patch.todoOps.add) {
+          const todoId = item.id?.trim() || generateId();
+          if (!todos.some((t) => plainId(t) === todoId)) {
+            todos.push(sanitizeForAutomerge({
+              id: todoId,
+              text: item.text,
+              completed: Boolean(item.completed),
+              createdAt: nowIso,
+            }));
+          }
+        }
+      }
+    }
+
+    if (patch.commentOps) {
+      if (!Array.isArray(raw.comments)) raw.comments = [];
+      const comments = raw.comments as Array<Record<string, unknown>>;
+
+      if (patch.commentOps.removeIds?.length) {
+        for (const reqId of patch.commentOps.removeIds) {
+          const resolvedCommentId = resolveEntityId(comments, reqId, plainId, 'Comment');
+          if (!resolvedCommentId) continue;
+          const cIdx = comments.findIndex((c) => plainId(c) === resolvedCommentId);
+          if (cIdx !== -1) comments.splice(cIdx, 1);
+        }
+      }
+
+      if (patch.commentOps.update?.length) {
+        for (const upd of patch.commentOps.update) {
+          const resolvedCommentId = resolveEntityId(comments, upd.id, plainId, 'Comment');
+          if (!resolvedCommentId) {
+            throw new WriteValidationError(`Comment not found: ${upd.id}`, 'NOT_FOUND');
+          }
+          const cm = comments.find((item) => plainId(item) === resolvedCommentId);
+          if (cm) cm.text = upd.text;
+        }
+      }
+
+      if (patch.commentOps.add?.length) {
+        for (const item of patch.commentOps.add) {
+          const cmId = item.id?.trim() || generateId();
+          if (!comments.some((c) => plainId(c) === cmId)) {
+            comments.push(sanitizeForAutomerge({
+              id: cmId,
+              text: item.text,
+              createdAt: nowIso,
+            }));
+          }
+        }
+      }
+    }
+
+    raw.updatedAt = nowIso;
+    const normalized = normalizeTask(raw, idx);
+    updatedOut = normalized ? JSON.parse(JSON.stringify(normalized)) : null;
+  }, opts.deadlineEpochMs);
+
+  return updatedOut!;
+}
+
+export async function deleteTaskInPlace(
+  taskId: string,
+  opts: { refuseWithHistory?: boolean; deadlineEpochMs?: number } = {},
+): Promise<{ deleted: boolean; taskId: string }> {
+  let deletedId = '';
+  const refuseWithHistory = opts.refuseWithHistory !== false;
+
+  await updateAutomergeDocWithDeadline('Delete task', (d) => {
+    if (!Array.isArray(d.tasks)) {
+      throw new WriteValidationError(`Task not found: ${taskId}`, 'NOT_FOUND');
+    }
+    const resolvedId = resolveEntityId(d.tasks, taskId, plainId, 'Task');
+    if (!resolvedId) {
+      throw new WriteValidationError(`Task not found: ${taskId}`, 'NOT_FOUND');
+    }
+    const idx = d.tasks.findIndex((t) => plainId(t) === resolvedId);
+    const norm = normalizeTask(d.tasks[idx], idx);
+
+    if (refuseWithHistory) {
+      const completedPomos = norm?.completedPomodoros ?? 0;
+      const hasSessionInHistory = Array.isArray(d.history) && d.history.some((day) => {
+        if (!day || typeof day !== 'object' || !Array.isArray((day as DailyRecord).sessions)) return false;
+        return (day as DailyRecord).sessions.some((s) => plainStr((s as unknown as { taskId?: unknown })?.taskId) === resolvedId);
+      });
+      if (completedPomos > 0 || hasSessionInHistory) {
+        throw new WriteValidationError(
+          `Cannot delete task "${resolvedId}" because it has logged Pomodoro focus history (${completedPomos} pomodoros). Complete or unlink it instead so derived KR progress and past weekly reviews stay intact.`,
+          'TASK_HAS_HISTORY',
+        );
+      }
+    }
+
+    d.tasks.splice(idx, 1);
+    deletedId = resolvedId;
+  }, opts.deadlineEpochMs);
+
+  return { deleted: true, taskId: deletedId };
+}
+
+export async function toggleTasksCompletionInPlace(
+  taskIds: readonly string[],
+  completed: boolean,
+  nowIso: string = new Date().toISOString(),
+): Promise<void> {
+  if (taskIds.length === 0) return;
+  const idSet = new Set(taskIds);
+  await updateAutomergeDoc(completed ? 'Complete tasks' : 'Reopen tasks', (d) => {
+    if (!Array.isArray(d.tasks)) return;
+    for (const raw of d.tasks) {
+      const id = plainId(raw);
+      if (!id || !idSet.has(id)) continue;
+      const task = raw as unknown as Record<string, unknown>;
+      task.isCompleted = completed;
+      if (completed) {
+        task.completedAt = nowIso;
+      } else {
+        delete task.completedAt;
+      }
+      task.updatedAt = nowIso;
+    }
+  });
+  notifyDataChanged();
+}
+
+export { WRITE_CAPS };
 
 export async function loadHistory(): Promise<DailyRecord[]> {
   try {

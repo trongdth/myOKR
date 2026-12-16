@@ -137,6 +137,7 @@ export function getEffectiveCurrentValue(
   habits: Habit[] = [],
   objectives: Objective[] = [],
   cycles: OKRCycle[] = [],
+  todayISO: string = getLocalDateString(),
 ): number {
   if (kr.completionMode === 'manual' || !kr.completionMode) {
     return kr.currentValue;
@@ -149,7 +150,7 @@ export function getEffectiveCurrentValue(
     if (!objective) return 0;
     const cycle = cycles.find((c) => c.id === objective.cycleId);
     if (!cycle) return 0;
-    return habit.ticks.filter((tick) => isTickInCycleMonth(tick, cycle.month, cycle.year)).length;
+    return habit.ticks.filter((tick) => tick <= todayISO && isTickInCycleMonth(tick, cycle.month, cycle.year)).length;
   }
   const linked = tasks.filter((t) => t.keyResultId === kr.id);
   switch (kr.completionMode) {

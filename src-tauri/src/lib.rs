@@ -1,10 +1,13 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{
+    menu::{MenuBuilder, MenuItemBuilder},
     tray::TrayIconBuilder,
-    AppHandle, Emitter, Manager, State,
+    AppHandle, Emitter, Manager, RunEvent, State,
 };
 use tauri_plugin_notification::NotificationExt;
+
+mod mcp_bridge;
 
 #[derive(Default)]
 struct TimerData {
@@ -133,10 +136,19 @@ fn hide_window(window: tauri::Window) {
     let _ = window.hide();
 }
 
+const ALLOWED_KEYCHAIN_KEYS: &[&str] = &["dropbox_client_id", "dropbox_refresh_token"];
+
+fn is_allowed_keychain_key(key: &str) -> bool {
+    ALLOWED_KEYCHAIN_KEYS.contains(&key)
+}
+
 /// Reads a credential from the OS keychain (service "myokr"). Returns None
-/// when absent or the keychain is unavailable (ticket 28).
+/// when absent, disallowed, or the keychain is unavailable (ticket 28).
 #[tauri::command]
 fn secure_get(key: String) -> Option<String> {
+    if !is_allowed_keychain_key(&key) {
+        return None;
+    }
     keyring::Entry::new("myokr", &key)
         .ok()?
         .get_password()
@@ -146,6 +158,9 @@ fn secure_get(key: String) -> Option<String> {
 /// Stores a credential in the OS keychain (ticket 28).
 #[tauri::command]
 fn secure_set(key: String, value: String) -> Result<(), String> {
+    if !is_allowed_keychain_key(&key) {
+        return Err(format!("Unsupported keychain key: {key}"));
+    }
     let entry = keyring::Entry::new("myokr", &key).map_err(|e| e.to_string())?;
     entry.set_password(&value).map_err(|e| e.to_string())
 }
@@ -153,6 +168,9 @@ fn secure_set(key: String, value: String) -> Result<(), String> {
 /// Removes a credential from the OS keychain (ticket 28).
 #[tauri::command]
 fn secure_delete(key: String) -> Result<(), String> {
+    if !is_allowed_keychain_key(&key) {
+        return Err(format!("Unsupported keychain key: {key}"));
+    }
     match keyring::Entry::new("myokr", &key) {
         Ok(entry) => match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -265,7 +283,14 @@ fn get_timer_state(state: State<'_, Arc<TimerState>>) -> (u32, bool, String) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
@@ -273,12 +298,30 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .setup(|app| {
             app.manage(Arc::new(TimerState::default()));
+            app.manage(Arc::new(mcp_bridge::McpBridgeState::default()));
+
+            let show_item = MenuItemBuilder::with_id("tray-show", "Show myOKR").build(app)?;
+            let quit_item = MenuItemBuilder::with_id("tray-quit", "Quit myOKR").build(app)?;
+            let tray_menu = MenuBuilder::new(app).items(&[&show_item, &quit_item]).build()?;
 
             // Build system tray
             let _tray = TrayIconBuilder::with_id("main-tray")
                 .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png")).unwrap())
                 .icon_as_template(true)
                 .tooltip("myOKR — Pomodoro Timer")
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| {
+                    if event.id() == "tray-show" {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
+                        }
+                    } else if event.id() == "tray-quit" {
+                        app.exit(0);
+                    }
+                })
                 .on_tray_icon_event(|tray, event| {
                     if let tauri::tray::TrayIconEvent::Click {
                         button: tauri::tray::MouseButton::Left,
@@ -314,15 +357,40 @@ pub fn run() {
             hide_window,
             secure_get,
             secure_set,
-            secure_delete
+            secure_delete,
+            mcp_bridge::mcp_webview_ready,
+            mcp_bridge::mcp_write_response,
+            mcp_bridge::mcp_read_response,
+            mcp_bridge::mcp_bridge_start,
+            mcp_bridge::mcp_bridge_stop,
+            mcp_bridge::mcp_bridge_status,
+            mcp_bridge::mcp_rotate_token,
+            mcp_bridge::mcp_set_delete_enabled
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            mcp_bridge::shutdown_sync(app_handle);
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secure_keychain_commands_enforce_dropbox_allowlist() {
+        assert!(is_allowed_keychain_key("dropbox_client_id"));
+        assert!(is_allowed_keychain_key("dropbox_refresh_token"));
+        assert!(!is_allowed_keychain_key("mcp_bridge_token"));
+        assert!(!is_allowed_keychain_key("arbitrary_secret"));
+        assert!(secure_get("mcp_bridge_token".into()).is_none());
+        assert!(secure_set("mcp_bridge_token".into(), "x".into()).is_err());
+        assert!(secure_delete("mcp_bridge_token".into()).is_err());
+    }
 
     // The frontend's window-focus sync detects a missed `timer-complete`
     // event via `!running && secs == 0` and processes the completion itself,

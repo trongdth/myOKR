@@ -84,16 +84,20 @@ interface Props {
 }
 
 export default function TaskDetailModal({ task: taskProp, tasks, onUpdate, onClose, onDelete, keyResults = [], onStartFocus }: Props) {
-  const task = tasks?.find(t => t.id === taskProp.id) ?? taskProp;
+  const matchedTask = tasks?.find(t => t.id === taskProp.id);
+  const isExternallyDeleted = tasks !== undefined && !matchedTask;
+  const task = matchedTask ?? taskProp;
   const [activeTab, setActiveTab] = useState<DetailTab>('todos');
   const [description, setDescription] = useState(task.description || '');
   const [isEditingDesc, setIsEditingDesc] = useState(false);
   const [notesSaved, setNotesSaved] = useState(false);
+  const [externalNotesNotice, setExternalNotesNotice] = useState(false);
   const [showAllTodos, setShowAllTodos] = useState(false);
   const [newTodoText, setNewTodoText] = useState('');
   const [newComment, setNewComment] = useState('');
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [editingTitleText, setEditingTitleText] = useState(task.title);
+  const [externalTitleNotice, setExternalTitleNotice] = useState(false);
   const [editingTodoId, setEditingTodoId] = useState<string | null>(null);
   const [editingTodoText, setEditingTodoText] = useState('');
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
@@ -166,11 +170,55 @@ export default function TaskDetailModal({ task: taskProp, tasks, onUpdate, onClo
     onClose();
   });
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    if (isExternallyDeleted) {
+      onCloseRef.current();
+    }
+  }, [isExternallyDeleted]);
+
+  const editingTitleRef = useRef(editingTitleText);
+  editingTitleRef.current = editingTitleText;
+  const descriptionRef = useRef(description);
+  descriptionRef.current = description;
+
   useEffect(() => {
     if (!isEditingTitle) {
       setEditingTitleText(task.title);
+      titleBaselineRef.current = task.title;
+      setExternalTitleNotice(false);
+      return;
+    }
+    if (task.title !== titleBaselineRef.current) {
+      if (editingTitleRef.current === titleBaselineRef.current) {
+        setEditingTitleText(task.title);
+        titleBaselineRef.current = task.title;
+        setExternalTitleNotice(false);
+      } else {
+        setExternalTitleNotice(true);
+      }
     }
   }, [task.title, isEditingTitle]);
+
+  useEffect(() => {
+    const incoming = task.description || '';
+    if (!isEditingDesc) {
+      setDescription(incoming);
+      notesBaselineRef.current = incoming;
+      setExternalNotesNotice(false);
+      return;
+    }
+    if (incoming !== notesBaselineRef.current) {
+      if (descriptionRef.current === notesBaselineRef.current) {
+        setDescription(incoming);
+        notesBaselineRef.current = incoming;
+        setExternalNotesNotice(false);
+      } else {
+        setExternalNotesNotice(true);
+      }
+    }
+  }, [task.description, isEditingDesc]);
 
   useEffect(() => {
     if (isEditingTitle && titleInputRef.current) {
@@ -189,6 +237,7 @@ export default function TaskDetailModal({ task: taskProp, tasks, onUpdate, onClo
   const startEditTitle = () => {
     skipBlurSaveRef.current = false;
     titleBaselineRef.current = task.title;
+    setExternalTitleNotice(false);
     setEditingTitleText(task.title);
     setIsEditingTitle(true);
   };
@@ -210,6 +259,7 @@ export default function TaskDetailModal({ task: taskProp, tasks, onUpdate, onClo
     } else {
       setEditingTitleText(trimmed);
     }
+    setExternalTitleNotice(false);
     setIsEditingTitle(false);
   };
   // Esc cancels: revert the draft to the session baseline and skip the imminent
@@ -220,6 +270,7 @@ export default function TaskDetailModal({ task: taskProp, tasks, onUpdate, onClo
       onUpdate({ ...task, title: titleBaselineRef.current });
     }
     setEditingTitleText(titleBaselineRef.current);
+    setExternalTitleNotice(false);
     setIsEditingTitle(false);
     clearSkipBlurNextTick();
   };
@@ -247,6 +298,7 @@ export default function TaskDetailModal({ task: taskProp, tasks, onUpdate, onClo
     skipBlurSaveRef.current = false;
     const initial = task.description || '';
     notesBaselineRef.current = initial;
+    setExternalNotesNotice(false);
     setDescription(initial);
     setIsEditingDesc(true);
   };
@@ -267,6 +319,7 @@ export default function TaskDetailModal({ task: taskProp, tasks, onUpdate, onClo
       if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
       savedTimerRef.current = setTimeout(() => setNotesSaved(false), 1800);
     }
+    setExternalNotesNotice(false);
     setIsEditingDesc(false);
   };
   const cancelNotes = () => {
@@ -276,6 +329,7 @@ export default function TaskDetailModal({ task: taskProp, tasks, onUpdate, onClo
       onUpdate({ ...task, description: baselineDesc });
     }
     setDescription(baseline);
+    setExternalNotesNotice(false);
     skipBlurSaveRef.current = true;
     setIsEditingDesc(false);
     clearSkipBlurNextTick();
@@ -471,6 +525,11 @@ export default function TaskDetailModal({ task: taskProp, tasks, onUpdate, onClo
               <span className="eyebrow-hint">Click any field to edit</span>
             </span>
             <div className="detail-title-block">
+              {externalTitleNotice && isEditingTitle && (
+                <div className="external-update-notice" role="status">
+                  Updated externally. Saving will replace recent changes.
+                </div>
+              )}
               {isEditingTitle ? (
                 <input
                   ref={titleInputRef}
@@ -664,6 +723,12 @@ export default function TaskDetailModal({ task: taskProp, tasks, onUpdate, onClo
                 )}
               </div>
             </div>
+
+            {externalNotesNotice && isEditingDesc && (
+              <div className="external-update-notice" role="status">
+                Updated externally. Saving will replace recent changes.
+              </div>
+            )}
 
             {isEditingDesc ? (
               <textarea

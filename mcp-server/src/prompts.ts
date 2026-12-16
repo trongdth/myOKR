@@ -8,7 +8,7 @@ export function registerPrompts(server: McpServer): void {
     {
       title: 'Weekly Review Coach',
       description:
-        'Guides the user through Week at a glance, Score key results, and Reflect (One change) using live read-only myOKR review context and cycle pace.',
+        'Guides the user through Week at a glance, Score key results, and Reflect (One change) using myOKR review context and cycle pace, with optional draft saving when the write bridge is active.',
       argsSchema: {
         weekStart: mondayIsoDateSchema.optional().describe('Optional Monday YYYY-MM-DD (defaults to last finished week)'),
       },
@@ -27,7 +27,7 @@ export function registerPrompts(server: McpServer): void {
                 `2. Summarize Week at a glance (focus sessions, tasks done vs carried, habits %, KR moves, and any unlinked sessions that would change derived KR numbers).`,
                 `3. Walk me through **Score key results** (using canonical Confidence labels: On track, At risk, Off track; clearly distinguishing them from derived Pace status).`,
                 `4. Help me draft concise answers for **Reflect**, ending with one concrete **One change** commitment for next week.`,
-                `Note: This MCP server is read-only — remind me to record scores and click Finish inside myOKR.`,
+                `Note: After I confirm my choices, if myOKR desktop is open with the write bridge enabled you may use \`analytics_link_unlinked_tasks\` and \`analytics_save_review_draft\` (never overwriting completed reviews — I will click Finish inside myOKR).`,
               ].join('\n'),
             },
           },
@@ -61,7 +61,7 @@ export function registerPrompts(server: McpServer): void {
                 `1. Call \`focus_get_day_plan\`, \`analytics_get_cycle_pace\`, and \`focus_list_habits\`.`,
                 `2. Check remaining Pomodoro budget today, any active One change commitment, and whether any tracked KR is Behind pace or At risk.`,
                 `3. Propose a realistic NOW task + ordered Up Next sequence fitting inside the remaining Pomodoro budget, calling out any high-urgency overflow tasks or habits due today.`,
-                `Note: Disk-only Day plan reflects deterministic ranking; any manual drag/click reordering in myOKR stays in desktop localStorage.`,
+                `Note: When myOKR desktop is open with the write bridge enabled, \`focus_get_day_plan\` includes live TodayPlan ordering and active timer state (\`source: "live_bridge"\`), and once I confirm a plan you may apply it via \`focus_update_day_plan\`. When myOKR is closed, \`focus_get_day_plan\` returns \`disk_ranked\`.`,
               ].join('\n'),
             },
           },
@@ -95,7 +95,7 @@ export function registerPrompts(server: McpServer): void {
                 `Diagnose why my OKRs are falling behind pace in myOKR.`,
                 `1. Call \`analytics_get_cycle_pace\`${cycleArg}, \`plan_list_objectives\`${cycleArg}, and \`plan_list_tasks\` (${taskArgs}; also check \`cycleScope="all"\` if unlinked/rolled-over backlog tasks might help).`,
                 `2. Explain the gap between current progress and the Pace marker, using WhyRows (needed/week, actual avg, to finish) and Trajectory gaps.`,
-                `3. Flag any unlinked sessions or unserved KRs (0 linked tasks via \`linkedOpenTaskCount\` / \`linkedTotalTaskCount\`, or \`completionMode="habit"\` missing \`habitId\`) and suggest the top 2–3 concrete next tasks to recover pace.`,
+                `3. Flag any unlinked sessions or unserved KRs (0 linked tasks via \`linkedOpenTaskCount\` / \`linkedTotalTaskCount\`, or \`completionMode="habit"\` missing \`habitId\`), suggest the top 2–3 concrete next tasks to recover pace, and offer to create them via \`plan_create_task\` once confirmed.`,
               ].join('\n'),
             },
           },

@@ -4277,6 +4277,17 @@
   font-size: 0.65rem;
   color: var(--okr-on-track);
 }
+.external-update-notice {
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  color: var(--color-pace-behind);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  line-height: 1.4;
+}
 .notes-format-hint {
   font-family: var(--font-sans);
   font-size: 0.7rem;
