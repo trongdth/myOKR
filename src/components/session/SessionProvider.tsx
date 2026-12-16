@@ -245,10 +245,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     activeTaskIdRef.current = activeTaskId;
   }, [activeTaskId]);
 
+  const refreshSeqRef = useRef(0);
+
   // Listen to background sync and reload the session data dynamically.
   useEffect(() => {
     async function refreshData() {
-      const s = await loadSettings();
+      const seq = ++refreshSeqRef.current;
+      const [s, loadedTasks, loadedHistory] = await Promise.all([
+        loadSettings(),
+        loadTasks(),
+        loadHistory(),
+      ]);
+      if (seq !== refreshSeqRef.current) return;
+
       setSettings(prev => (jsonEqual(prev, s) ? prev : s));
 
       if (!isRunning) {
@@ -260,7 +269,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      const loadedTasks = await loadTasks();
       setTasks(prev => (jsonEqual(prev, loadedTasks) ? prev : loadedTasks));
       const curActiveId = activeTaskIdRef.current;
       if (curActiveId && !loadedTasks.some(t => t.id === curActiveId && !t.isCompleted)) {
@@ -272,11 +280,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           if (IS_TAURI) invoke('pause_timer').catch(console.error);
         }
       }
-      const loadedHistory = await loadHistory();
       setHistory(prev => (jsonEqual(prev, loadedHistory) ? prev : loadedHistory));
     }
 
-    const handleSync = () => { refreshData(); };
+    const handleSync = () => { void refreshData(); };
     window.addEventListener('myokr-data-synced', handleSync);
     return () => window.removeEventListener('myokr-data-synced', handleSync);
   }, [isRunning, settings.focusDuration, settings.shortBreakDuration, settings.longBreakDuration]);

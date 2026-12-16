@@ -16,6 +16,20 @@ async function maybeCapture(page: Page, filename: string, targetSelector?: strin
   }
 }
 
+async function dispatchOk(
+  page: Page,
+  req: { requestId: string; kind: 'read' | 'write'; op: string; params: Record<string, unknown> },
+): Promise<any> {
+  const res = await page.evaluate(async (payload) => {
+    return await window.__dispatchMockMcpBridgeRequest!({
+      ...payload,
+      deadlineEpochMs: Date.now() + 10_000,
+    });
+  }, req);
+  expect(res, `Bridge call ${req.op} (${req.requestId}) failed: ${JSON.stringify(res)}`).toMatchObject({ ok: true });
+  return res.data;
+}
+
 async function seedAppState(page: Page): Promise<void> {
   await page.evaluate(async () => {
     await window.__updateAutomergeDoc!('Seed UI reconciliation test', (d: any) => {
@@ -135,6 +149,10 @@ test.describe('Rule 11 UI Live Sync & Modal Reconciliation', () => {
     await page.goto('/');
     await page.waitForLoadState('networkidle');
     await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10_000 });
+    await page.waitForFunction(() =>
+      Boolean(window.__dispatchMockMcpBridgeRequest) &&
+      (window.__tauriInvokes ?? []).includes('mcp_webview_ready'),
+    );
     await seedAppState(page);
   });
 
@@ -142,23 +160,17 @@ test.describe('Rule 11 UI Live Sync & Modal Reconciliation', () => {
     await page.locator('[title="Day plan"]').first().click();
     await expect(page.locator('text=Audit loopback transport')).toBeVisible();
 
-    await page.evaluate(async () => {
-      const dispatch = window.__dispatchMockMcpBridgeRequest!;
-      const dl = Date.now() + 10_000;
-      await dispatch({
-        requestId: 'ui-1',
-        deadlineEpochMs: dl,
-        kind: 'write',
-        op: 'focus_update_day_plan',
-        params: { action: 'pin_first', taskIds: ['t-2'] },
-      });
-      await dispatch({
-        requestId: 'ui-2',
-        deadlineEpochMs: dl,
-        kind: 'write',
-        op: 'focus_set_habit_tick',
-        params: { habitId: 'h-1', date: '2026-01-15', ticked: true },
-      });
+    await dispatchOk(page, {
+      requestId: 'ui-1',
+      kind: 'write',
+      op: 'focus_update_day_plan',
+      params: { action: 'pin_first', taskIds: ['t-2'] },
+    });
+    await dispatchOk(page, {
+      requestId: 'ui-2',
+      kind: 'write',
+      op: 'focus_set_habit_tick',
+      params: { habitId: 'h-1', date: '2026-01-15', ticked: true },
     });
 
     await expect(page.locator('text=Write Rule-11 modal tests')).toBeVisible();
@@ -167,36 +179,28 @@ test.describe('Rule 11 UI Live Sync & Modal Reconciliation', () => {
 
     await page.locator('[title="Plan"]').first().click();
     await page.locator('[title="Objectives"]').first().click();
-    await page.evaluate(async () => {
-      const dispatch = window.__dispatchMockMcpBridgeRequest!;
-      const dl = Date.now() + 10_000;
-      const objRes = await dispatch({
-        requestId: 'ui-3',
-        deadlineEpochMs: dl,
-        kind: 'write',
-        op: 'plan_create_objective',
-        params: { cycleId: 'c-jan', title: 'Automate Agent Workflows', reward: 'Friday espresso' },
-      });
-      const objId = (objRes.data as any).objective.id;
-      await dispatch({
-        requestId: 'ui-4',
-        deadlineEpochMs: dl,
-        kind: 'write',
-        op: 'plan_create_key_result',
-        params: {
-          objectiveId: objId,
-          title: 'Zero split-brain sync failures',
-          targetValue: 5,
-          completionMode: 'completed_tasks',
-        },
-      });
-      await dispatch({
-        requestId: 'ui-5',
-        deadlineEpochMs: dl,
-        kind: 'write',
-        op: 'plan_create_task',
-        params: { title: 'Verify 30 MCP tools live', bucket: 'today', category: 'do', estimatedPomodoros: 2 },
-      });
+    const objData = await dispatchOk(page, {
+      requestId: 'ui-3',
+      kind: 'write',
+      op: 'plan_create_objective',
+      params: { cycleId: 'c-jan', title: 'Automate Agent Workflows', reward: 'Friday espresso' },
+    });
+    await dispatchOk(page, {
+      requestId: 'ui-4',
+      kind: 'write',
+      op: 'plan_create_key_result',
+      params: {
+        objectiveId: objData.objective.id,
+        title: 'Zero split-brain sync failures',
+        targetValue: 5,
+        completionMode: 'completed_tasks',
+      },
+    });
+    await dispatchOk(page, {
+      requestId: 'ui-5',
+      kind: 'write',
+      op: 'plan_create_task',
+      params: { title: 'Verify 30 MCP tools live', bucket: 'today', category: 'do', estimatedPomodoros: 2 },
     });
 
     await expect(page.locator('text=Automate Agent Workflows')).toBeVisible();
@@ -209,6 +213,9 @@ test.describe('Rule 11 UI Live Sync & Modal Reconciliation', () => {
   });
 
   test('TaskDetailModal preserves dirty edits with external notice, auto-closes on external delete, and PlanDayModal shows re-rank notice', async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(String(err)));
+
     await page.locator('[title="Plan"]').first().click();
     await page.locator('[title="Tasks"]').first().click();
     await expect(page.locator('text=Audit loopback transport')).toBeVisible();
@@ -219,19 +226,18 @@ test.describe('Rule 11 UI Live Sync & Modal Reconciliation', () => {
     await expect(modal).toBeVisible();
     await modal.locator('.notes-edit-btn').click();
     const textarea = modal.locator('.notes-textarea');
+    await expect(textarea).toBeVisible();
     await textarea.fill('My unsaved local edits in progress');
 
     // External MCP update on t-1 notes triggers inline notice without overwriting textarea
-    await page.evaluate(async () => {
-      await window.__dispatchMockMcpBridgeRequest!({
-        requestId: 'modal-1',
-        deadlineEpochMs: Date.now() + 10_000,
-        kind: 'write',
-        op: 'plan_update_task',
-        params: { taskId: 't-1', notes: 'Updated notes written by MCP bridge.' },
-      });
+    await dispatchOk(page, {
+      requestId: 'modal-1',
+      kind: 'write',
+      op: 'plan_update_task',
+      params: { taskId: 't-1', notes: 'Updated notes written by MCP bridge.' },
     });
 
+    expect(pageErrors, `Unexpected page errors: ${pageErrors.join('; ')}`).toEqual([]);
     await expect(modal.locator('.external-update-notice')).toContainText(
       'Updated externally. Saving will replace recent changes.',
     );
@@ -244,14 +250,11 @@ test.describe('Rule 11 UI Live Sync & Modal Reconciliation', () => {
     await page.setViewportSize({ width: 1280, height: 800 });
 
     // External delete closes TaskDetailModal cleanly
-    await page.evaluate(async () => {
-      await window.__dispatchMockMcpBridgeRequest!({
-        requestId: 'modal-2',
-        deadlineEpochMs: Date.now() + 10_000,
-        kind: 'write',
-        op: 'plan_delete_task',
-        params: { taskId: 't-1', confirm: true },
-      });
+    await dispatchOk(page, {
+      requestId: 'modal-2',
+      kind: 'write',
+      op: 'plan_delete_task',
+      params: { taskId: 't-1', confirm: true },
     });
     await expect(modal).toHaveCount(0);
 
@@ -261,14 +264,11 @@ test.describe('Rule 11 UI Live Sync & Modal Reconciliation', () => {
     const planModal = page.locator('.planday-modal');
     await expect(planModal).toBeVisible();
 
-    await page.evaluate(async () => {
-      await window.__dispatchMockMcpBridgeRequest!({
-        requestId: 'modal-3',
-        deadlineEpochMs: Date.now() + 10_000,
-        kind: 'write',
-        op: 'plan_create_task',
-        params: { title: 'Urgent External Priority', bucket: 'today', category: 'do', estimatedPomodoros: 1 },
-      });
+    await dispatchOk(page, {
+      requestId: 'modal-3',
+      kind: 'write',
+      op: 'plan_create_task',
+      params: { title: 'Urgent External Priority', bucket: 'today', category: 'do', estimatedPomodoros: 1 },
     });
 
     const syncNotice = planModal.locator('.planday-sync-notice');
@@ -296,21 +296,18 @@ test.describe('Rule 11 UI Live Sync & Modal Reconciliation', () => {
     await oneChangeInput.fill('User typed reflection stays intact');
 
     // External MCP saves a score entry on kr-1 AND another prompt while user has edited One change
-    await page.evaluate(async () => {
-      await window.__dispatchMockMcpBridgeRequest!({
-        requestId: 'rev-1',
-        deadlineEpochMs: Date.now() + 10_000,
-        kind: 'write',
-        op: 'analytics_save_review_draft',
-        params: {
-          weekStart: '2026-01-05',
-          cycleId: 'c-jan',
-          entries: [{ keyResultId: 'kr-1', currentValue: 60, confidence: 'at_risk' }],
-          prompts: [
-            { id: 'ext-free-1', type: 'free', text: 'External AI takeaway', answer: 'Pomodoro completion rose in afternoon slots.' },
-          ],
-        },
-      });
+    await dispatchOk(page, {
+      requestId: 'rev-1',
+      kind: 'write',
+      op: 'analytics_save_review_draft',
+      params: {
+        weekStart: '2026-01-05',
+        cycleId: 'c-jan',
+        entries: [{ keyResultId: 'kr-1', currentValue: 60, confidence: 'at_risk' }],
+        prompts: [
+          { id: 'ext-free-1', type: 'free', text: 'External AI takeaway', answer: 'Pomodoro completion rose in afternoon slots.' },
+        ],
+      },
     });
 
     await expect(oneChangeInput).toHaveValue('User typed reflection stays intact');
@@ -318,14 +315,11 @@ test.describe('Rule 11 UI Live Sync & Modal Reconciliation', () => {
     await maybeCapture(page, 'review-wizard-live-rebase.png');
 
     // External draft deletion resets cleanly without resurrecting stale draft
-    await page.evaluate(async () => {
-      await window.__dispatchMockMcpBridgeRequest!({
-        requestId: 'rev-2',
-        deadlineEpochMs: Date.now() + 10_000,
-        kind: 'write',
-        op: 'analytics_delete_review_draft',
-        params: { weekStart: '2026-01-05', confirm: true },
-      });
+    await dispatchOk(page, {
+      requestId: 'rev-2',
+      kind: 'write',
+      op: 'analytics_delete_review_draft',
+      params: { weekStart: '2026-01-05', confirm: true },
     });
 
     await page.waitForTimeout(300);
