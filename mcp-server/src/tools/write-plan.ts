@@ -122,6 +122,10 @@ export function registerWritePlanTools(server: McpServer): void {
             removeIds: z.array(idSchema).max(WRITE_CAPS.MAX_COMMENTS_PER_OP).optional(),
           })
           .optional(),
+        confirm: z
+          .boolean()
+          .optional()
+          .describe('Must be true when todoOps.removeIds or commentOps.removeIds is non-empty (requires AI delete permission).'),
         idempotencyKey: idempotencyKeySchema,
       },
       annotations: WRITE_ANNOTATIONS,
@@ -141,6 +145,11 @@ export function registerWritePlanTools(server: McpServer): void {
         (args.commentOps?.removeIds?.length ?? 0);
       if (commentOpsTotal > WRITE_CAPS.MAX_COMMENTS_PER_OP) {
         throw new ToolInputError(`commentOps exceeds max ${WRITE_CAPS.MAX_COMMENTS_PER_OP} total operations.`);
+      }
+      const hasRemovals =
+        (args.todoOps?.removeIds?.length ?? 0) > 0 || (args.commentOps?.removeIds?.length ?? 0) > 0;
+      if (hasRemovals && args.confirm !== true) {
+        throw new ToolInputError('Removing todos or comments requires confirm: true.');
       }
       const hasChange =
         args.title !== undefined ||

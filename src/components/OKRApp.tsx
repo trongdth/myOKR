@@ -375,7 +375,7 @@ export default function OKRApp() {
       ...(updated.completionMode === 'manual' ? { currentValue: updated.currentValue } : {}),
       completionMode: updated.completionMode,
       unit: updated.unit,
-      habitId: updated.habitId ?? null,
+      habitId: updated.completionMode === 'habit' ? (updated.habitId ?? null) : null,
       confidence: updated.confidence,
     }).catch(reconcileFailed);
   };

@@ -291,7 +291,7 @@ test.describe('Rule 11 UI Live Sync & Modal Reconciliation', () => {
     await page.getByRole('button', { name: /Score key results/i }).click();
     await page.getByRole('button', { name: /Reflect/i }).click();
 
-    const oneChangeInput = page.locator('.review-wizard textarea, .review-wizard input[type="text"]').first();
+    const oneChangeInput = page.getByRole('textbox', { name: 'One change for next week?' });
     await expect(oneChangeInput).toBeVisible();
     await oneChangeInput.fill('User typed reflection stays intact');
 
@@ -314,7 +314,8 @@ test.describe('Rule 11 UI Live Sync & Modal Reconciliation', () => {
     await expect(page.locator('text=External AI takeaway')).toBeVisible();
     await maybeCapture(page, 'review-wizard-live-rebase.png');
 
-    // External draft deletion resets cleanly without resurrecting stale draft
+    // External draft deletion cancels pending autosave, surfaces inline notice without wiping input,
+    // and never resurrects deleted draft across debounce window or unmount.
     await dispatchOk(page, {
       requestId: 'rev-2',
       kind: 'write',
@@ -322,11 +323,202 @@ test.describe('Rule 11 UI Live Sync & Modal Reconciliation', () => {
       params: { weekStart: '2026-01-05', confirm: true },
     });
 
-    await page.waitForTimeout(300);
-    const revCount = await page.evaluate(async () => {
+    await expect(oneChangeInput).toHaveValue('User typed reflection stays intact');
+    await expect(page.locator('.rw-external-delete-notice')).toContainText(
+      'This draft was deleted externally.',
+    );
+    await maybeCapture(page, 'review-wizard-external-delete-notice.png');
+
+    await page.waitForTimeout(1400);
+    const revCountAfterDebounce = await page.evaluate(async () => {
       const doc = await window.__getAutomergeDoc!();
       return (doc.reviews ?? []).length;
     });
-    expect(revCount).toBe(0);
+    expect(revCountAfterDebounce).toBe(0);
+
+    // Unmount ReviewWizard (navigate to Focus analytics) -> unmount flush must NOT resurrect either
+    await page.locator('[title="Focus analytics"]').first().click();
+    await page.waitForTimeout(200);
+    const revCountAfterUnmount = await page.evaluate(async () => {
+      const doc = await window.__getAutomergeDoc!();
+      return (doc.reviews ?? []).length;
+    });
+    expect(revCountAfterUnmount).toBe(0);
+  });
+
+  test('habit-linked Key Result can switch to another completion mode via UI and clears habitId', async ({ page }) => {
+    await page.evaluate(async () => {
+      await window.__updateAutomergeDoc!('Add habit-linked KR', (d: any) => {
+        d.keyResults.push({
+          id: 'kr-habit',
+          objectiveId: 'o-1',
+          title: 'Habit-linked KR',
+          targetValue: 10,
+          currentValue: 1,
+          unit: 'ticks',
+          confidence: 'on_track',
+          completionMode: 'habit',
+          habitId: 'h-1',
+          order: 1,
+          createdAt: '2026-01-02T00:00:00.000Z',
+          updatedAt: '2026-01-02T00:00:00.000Z',
+        });
+      });
+      window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+    });
+
+    await page.locator('[title="Plan"]').first().click();
+    await page.locator('[title="Objectives"]').first().click();
+    const modeTrigger = page.getByRole('combobox', { name: 'KR mode for Habit-linked KR' });
+    await expect(modeTrigger).toContainText('Habit Ticks');
+
+    await modeTrigger.click();
+    await page.getByRole('option', { name: 'Completed Tasks' }).click();
+    await expect(modeTrigger).toContainText('Completed Tasks');
+
+    // Wait for Automerge persistence and verify it does NOT revert after reload or reconcile
+    await expect.poll(async () => {
+      return await page.evaluate(async () => {
+        const doc = await window.__getAutomergeDoc!();
+        const kr = doc.keyResults.find((k: any) => String(k.id) === 'kr-habit');
+        return kr ? { mode: String(kr.completionMode), unit: String(kr.unit), habitId: kr.habitId ?? null } : null;
+      });
+    }, { timeout: 3000 }).toEqual({ mode: 'completed_tasks', unit: 'tasks', habitId: null });
+
+    await expect(modeTrigger).toContainText('Completed Tasks');
+    await maybeCapture(page, 'kr-mode-switched-from-habit.png');
+
+    // Option A bridge check: explicit non-null habitId with non-habit mode still rejects, omitting habitId clears it.
+    const rejectAttach = await page.evaluate(async () => {
+      return await window.__dispatchMockMcpBridgeRequest!({
+        requestId: 'kr-mode-reject',
+        deadlineEpochMs: Date.now() + 10_000,
+        kind: 'write',
+        op: 'plan_update_key_result',
+        params: { keyResultId: 'kr-habit', completionMode: 'manual', habitId: 'h-1' },
+      });
+    });
+    expect(rejectAttach.ok).toBe(false);
+    expect(rejectAttach.status).toBe(400);
+
+    await dispatchOk(page, {
+      requestId: 'kr-mode-habit',
+      kind: 'write',
+      op: 'plan_update_key_result',
+      params: { keyResultId: 'kr-habit', completionMode: 'habit', habitId: 'h-1' },
+    });
+    const bridgeSwitch = await dispatchOk(page, {
+      requestId: 'kr-mode-clear',
+      kind: 'write',
+      op: 'plan_update_key_result',
+      params: { keyResultId: 'kr-habit', completionMode: 'manual' },
+    });
+    expect(bridgeSwitch.keyResult.completionMode).toBe('manual');
+    expect(bridgeSwitch.keyResult.habitId).toBeUndefined();
+  });
+
+  test('ReviewWizard persists recomputed derived KR values into existing draft without overwriting entry metadata', async ({ page }) => {
+    await page.evaluate(async () => {
+      await window.__updateAutomergeDoc!('Seed habit KR and existing review draft', (d: any) => {
+        d.keyResults = [
+          {
+            id: 'kr-habit-derived',
+            objectiveId: 'o-1',
+            title: 'Weekly Habit Consistency',
+            targetValue: 7,
+            currentValue: 0,
+            unit: 'ticks',
+            confidence: 'at_risk',
+            completionMode: 'habit',
+            habitId: 'h-1',
+            order: 0,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        ];
+        d.reviews = [
+          {
+            id: 'draft-2026-01-05',
+            weekStartDate: '2026-01-05',
+            weekEndDate: '2026-01-11',
+            cycleId: 'c-jan',
+            entries: [
+              {
+                keyResultId: 'kr-habit-derived',
+                previousValue: 0,
+                currentValue: 0,
+                confidence: 'at_risk',
+                note: 'Keep existing reflection note',
+              },
+            ],
+            prompts: [
+              { id: 'one_change-2026-01-05', type: 'one_change', text: 'One change for next week?', answer: '' },
+            ],
+            pomodoroStats: { totalPomodoros: 0, totalFocusMinutes: 0, tasksCompleted: 0, pomodorosByKeyResult: {} },
+          },
+        ];
+      });
+      window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+    });
+
+    await page.locator('[title="Progress"]').first().click();
+    await page.locator('[title="Weekly review"]').first().click();
+    await expect(page.locator('.review-wizard')).toBeVisible();
+
+    // Ticking habit inside 2026-01-05..2026-01-11 recomputes derived value to 1
+    await dispatchOk(page, {
+      requestId: 'rev-derived-tick',
+      kind: 'write',
+      op: 'focus_set_habit_tick',
+      params: { habitId: 'h-1', date: '2026-01-08', ticked: true },
+    });
+
+    // Wait past 1s debounce and assert persisted draft receives recomputed currentValue AND keeps existing note/confidence
+    await expect.poll(async () => {
+      return await page.evaluate(async () => {
+        const doc = await window.__getAutomergeDoc!();
+        const entry = (doc.reviews ?? [])[0]?.entries?.find((e: any) => String(e.keyResultId) === 'kr-habit-derived');
+        return entry
+          ? { currentValue: entry.currentValue, confidence: String(entry.confidence), note: String(entry.note ?? '') }
+          : null;
+      });
+    }, { timeout: 3500 }).toEqual({ currentValue: 1, confidence: 'at_risk', note: 'Keep existing reflection note' });
+  });
+
+  test('ReviewWizard autosave preserves prompt edits typed while an earlier save is in flight', async ({ page }) => {
+    await page.locator('[title="Progress"]').first().click();
+    await page.locator('[title="Weekly review"]').first().click();
+    await expect(page.locator('.review-wizard')).toBeVisible();
+    await page.getByRole('button', { name: /Score key results/i }).click();
+    await page.getByRole('button', { name: /Reflect/i }).click();
+
+    const oneChangeInput = page.getByRole('textbox', { name: 'One change for next week?' });
+    await expect(oneChangeInput).toBeVisible();
+
+    // Pause Automerge queue before first autosave runs so save #1 hangs in flight
+    await page.evaluate(() => {
+      window.__getQueueInfoForTesting!().setIsUpdating(true);
+    });
+    await oneChangeInput.fill('First edit queued for save');
+    // Wait past 1000ms debounce so save #1 captures snapshot and blocks inside Automerge queue
+    await page.waitForTimeout(1150);
+
+    // While save #1 is still in flight, user edits the same prompt again
+    await oneChangeInput.fill('Final keystrokes while save in flight');
+
+    // Release the queue shortly after so save #1 settles before debounce #2 fires
+    await page.waitForTimeout(100);
+    await page.evaluate(() => {
+      window.__getQueueInfoForTesting!().setIsUpdating(false);
+    });
+
+    await expect.poll(async () => {
+      return await page.evaluate(async () => {
+        const doc = await window.__getAutomergeDoc!();
+        const rev = (doc.reviews ?? [])[0];
+        const prompt = (rev?.prompts ?? []).find((p: any) => String(p.type) === 'one_change');
+        return prompt ? String(prompt.answer) : null;
+      });
+    }, { timeout: 3500 }).toBe('Final keystrokes while save in flight');
   });
 });

@@ -14,7 +14,7 @@ Writing directly to `myokr-data.automerge` from an external MCP process is unsaf
 
 ## 3. How it works
 
-When the user enables the local bridge, `src-tauri` (Rust) binds a `hyper` HTTP/1.1 server strictly to `127.0.0.1:0` with a per-session 256-bit CSPRNG bearer token and atomically writes the runtime discovery file + token to a `0600` (POSIX) / user-SID DACL (Windows) sibling directory outside the WebView's `AppData` filesystem scope. Before sending the bearer token, `mcp-server` verifies the listener via `GET /v1/hello` HMAC challenge-response to defeat port-squatting. Rust forwards validated requests over a `tauri::ipc::Channel` (`mcp_webview_ready` handshake) to the WebView, which validates `deadlineEpochMs` and `idempotencyKey`, runs the mutation inside `updateAutomergeDocWithDeadline` using Rule-11 in-place helpers, dispatches `myokr-data-synced`, and replies with the saved record.
+When the user enables the local bridge, `src-tauri` (Rust) binds a `hyper` HTTP/1.1 server strictly to `127.0.0.1:0` with a per-session 256-bit CSPRNG bearer token and atomically writes the runtime discovery file + token to a sibling directory outside the WebView's `AppData` filesystem scope (`0700`/`0600` + `O_NOFOLLOW` on POSIX; `%LOCALAPPDATA%` user-profile inherited ACLs + `share_mode(0)` lock on Windows, with explicit Windows user-SID DACL hardening left as future Windows work). Before sending the bearer token, `mcp-server` verifies the listener via `GET /v1/hello` HMAC challenge-response (and re-verifies `/v1/hello` on cached connections) to defeat port-squatting. Rust forwards validated requests over a `tauri::ipc::Channel` (`mcp_webview_ready` handshake) to the WebView, which validates `deadlineEpochMs` (`12s` budget below Rust's `15s` wait timeout) and concurrency-safe `idempotencyKey`, runs the mutation inside `updateAutomergeDocWithDeadline` using Rule-11 in-place helpers, dispatches `myokr-data-synced`, and replies with `{ ok: true, data }` (unwrapped by `bridge-client.ts` into the flat tool result).
 
 ```mermaid
 sequenceDiagram
@@ -39,9 +39,9 @@ sequenceDiagram
     Web->>Web: Check idempotencyKey + deadlineEpochMs -> Rule-11 updateAutomergeDocWithDeadline
     Web->>Web: Dispatch myokr-data-synced (UI rebases live)
     Web->>Rust: invoke("mcp_write_response", { requestId, result })
-    Rust-->>MCP: 200 OK (saved entity JSON)
+    Rust-->>MCP: 200 OK ({ ok: true, data: ... }, unwrapped by client)
     MCP->>MCP: clearLoaderCache()
-    MCP-->>AI: Structured result
+    MCP-->>AI: Flat structured result
   end
 ```
 
@@ -60,20 +60,20 @@ sequenceDiagram
 
 ### Module boundaries
 
-- **`src-tauri/src/mcp_bridge.rs` (Rust):** `hyper` HTTP/1.1 server bound strictly to `127.0.0.1:0` with `500 ms` read timeouts, `256 KB` body cap, `15 s` WebView timeout (`oneshot` keyed by 128-bit `requestId`), `GET /v1/hello` HMAC challenge, `GET /v1/state/focus`, `POST /v1/write`, post-auth sliding-window rate limiter, delete toggle gate, macOS App Nap suppression (`NSProcessInfo`), exclusive lockfile + atomic `0600` runtime discovery file outside WebView `AppData` scope, and `RunEvent::Exit` + Tray `Quit` cleanup.
-- **`src-tauri/src/lib.rs`:** Locks `secure_get`/`secure_set`/`secure_delete` to `DROPBOX_KEYS` only, registers `tauri-plugin-single-instance`, and mounts `mcp_bridge` commands & `RunEvent::Exit` cleanup.
+- **`src-tauri/src/mcp_bridge.rs` (Rust):** `hyper` HTTP/1.1 server bound strictly to `127.0.0.1:0` with `500 ms` read timeouts, `256 KB` body cap, `12s` WebView `deadlineEpochMs` budget below a `15s` Rust wait timeout (`oneshot` keyed by 128-bit `requestId`, reporting ambiguous outcome rather than false cancellation on 504), `GET /v1/hello` HMAC challenge, `GET /v1/state/focus`, `POST /v1/write`, post-auth sliding-window rate limiter, delete toggle gate (covering `*_delete_*` and destructive sub-ops), macOS App Nap suppression (`NSProcessInfo`), exclusive `mcp-bridge.lock` + atomic runtime discovery file outside WebView `AppData` scope, and `RunEvent::Exit` cleanup.
+- **`src-tauri/src/lib.rs`:** Locks `secure_get`/`secure_set`/`secure_delete` to `DROPBOX_KEYS` only, registers `tauri-plugin-single-instance`, routes Tray `Quit` through `app-quit-requested` -> `flushAutomergeQueue(5000)` -> `quit_app` (with bounded watchdog), and mounts `mcp_bridge` commands & `RunEvent::Exit` cleanup.
 - **`src/lib/mcp-write-validation.ts` (Pure TS):** Shared bounds, date checks, and canonicalized `>160`-char ID resolution (`tsconfig.pure.json`).
 - **`src/lib/mcp-write-handler.ts` & `src/App.tsx` (WebView TypeScript):** Registered once via `mcp_webview_ready` `Channel` (StrictMode & HMR safe). Enforces `idempotencyKey` cache and `deadlineEpochMs` pre-mutation check inside `updateAutomergeDocWithDeadline`, calls Rule-11 `plainId()`-safe storage helpers, dispatches `myokr-data-synced`, and reconciles open modals/sessions (`SessionProvider`, `OKRApp`, `ReviewApp`, `ReviewWizard`, `TaskDetailModal`, `PlanDayModal`, `LinkSessionsModal`, `ObjectiveCard`).
-- **`mcp-server/src/bridge-client.ts` (MCP Server):** Reads runtime port + token from the `0600` runtime file (supporting `MYOKR_BRIDGE_PATH`), verifies `/v1/hello` HMAC before sending Bearer, auto-reloads once on `401` for zero-restart token rotation, clears `loader.ts` cache on successful writes, and routes live `focus_get_day_plan` + write tool calls.
+- **`mcp-server/src/bridge-client.ts` (MCP Server):** Reads runtime port + token from the runtime discovery file (supporting `MYOKR_BRIDGE_PATH`), verifies `/v1/hello` HMAC on initial discovery and before reusing cached connections, unwraps `{ ok: true, data }` envelopes, auto-reloads once on `401` for zero-restart token rotation, clears `loader.ts` cache on successful writes, and routes live `focus_get_day_plan` + write tool calls.
 
 ## 4. Data
 
 - **Automerge CRDT (`AppState`):** Zero schema changes. Every write mutates existing `cycles`, `objectives`, `keyResults`, `reviews`, `tasks`, and `habits` arrays in place via `updateAutomergeDocWithDeadline` using `plainId()` and `delete` for cleared optional fields.
-- **Runtime discovery & secret file (device-local, never synced, outside WebView `AppData` scope):** Sibling dir `com.trongdth.myokr.bridge/mcp-bridge.json` (`.dev.bridge` in debug builds, overridable via `MYOKR_BRIDGE_PATH`), created atomically with `0600` permissions (POSIX) / user-SID DACL (Windows) and paired with an exclusive lockfile `mcp-bridge.lock`:
+- **Runtime discovery & secret file (device-local, never synced, outside WebView `AppData` scope):** Sibling dir `com.trongdth.myokr.bridge/mcp-bridge.json` (`.dev.bridge` in debug builds, overridable via `MYOKR_BRIDGE_PATH`), written atomically (`0700`/`0600` + `O_NOFOLLOW` on POSIX; user-profile ACLs + `share_mode(0)` on Windows) and paired with an exclusive lockfile `mcp-bridge.lock` that prevents multiple desktop bridge listeners from claiming the runtime directory:
   ```json
   { "version": 1, "port": 54321, "pid": 12345, "instanceId": "...", "token": "...", "deleteEnabled": false }
   ```
-  Removed cleanly on `RunEvent::Exit` / Tray `Quit`; stale files are detected via lockfile + `/v1/hello` HMAC failure and ignored without ever transmitting the bearer token.
+  Removed cleanly on `RunEvent::Exit` / Tray `Quit`; the MCP client detects stale/dead discovery files via socket errors (`ECONNREFUSED`) or `/v1/hello` HMAC failure (re-verified even on cached connections) without ever transmitting the bearer token.
 - **Ephemeral bearer token (secret, never in Automerge, never in client env):** 256-bit random CSPRNG token generated per bridge session (`getrandom`), kept in Rust memory + the `0600` runtime file (not stored in `AppState`, `localStorage`, AI client JSON, or `keyring`).
 - **`localStorage` preferences (Rule 8):** `myokr_mcp_bridge_enabled` (`'true' | 'false'`, default `'false'`) and `myokr_mcp_allow_delete` (`'true' | 'false'`, default `'false'`).
 - **Mobile (`mobile/`):** Out of scope. Existing CRDT shapes stay unchanged.
@@ -87,7 +87,7 @@ sequenceDiagram
   - Constant-time SHA-256 `Authorization: Bearer <token>` validation on every protected request.
   - Reject any request containing `Origin`, `Referer`, or `Sec-Fetch-*` headers (`403 Forbidden`), require `Content-Type: application/json` on `POST`, reject `Transfer-Encoding: chunked` / duplicate `Content-Length` (`400`), and enforce a single `Host: 127.0.0.1:<port>` header (`403`).
 - **Guarded deletes & blast-radius limits:**
-  - Every `*_delete_*` tool requires **both** the Settings opt-in (`myokr_mcp_allow_delete`, default OFF) enforced in Rust (`403`) and WebView, **and** explicit `confirm: true`, deleting at most one entity by exact ID.
+  - Every `*_delete_*` tool **and** destructive sub-operations (`plan_update_task` with `todoOps.removeIds`/`commentOps.removeIds`, `focus_update_day_plan` with `reset_auto`/`reset`) require **both** the Settings opt-in (`myokr_mcp_allow_delete`, default OFF) enforced in Rust (`403`) and WebView, **and** explicit `confirm: true`. Each `*_delete_*` tool deletes at most one entity by exact ID.
   - `plan_delete_task` rejects deletion if `completedPomodoros > 0` or `DailyRecord.sessions` references the task (preserving historical derived KR integrity).
   - `plan_delete_objective` rejects deletion if child key results exist unless `cascadeKeyResults: true` is explicitly passed, and clears `task.keyResultId` links on deleted KRs.
   - `analytics_delete_review_draft` refuses to delete any review with `completedAt` set.

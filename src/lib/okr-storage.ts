@@ -393,14 +393,25 @@ export async function ensureCycleForMonth(
   opts: { id?: string; now?: string; deadlineEpochMs?: number } = {},
 ): Promise<{ cycle: OKRCycle; created: boolean; cycles: OKRCycle[] }> {
   const out: { value: { cycle: OKRCycle; created: boolean; cycles: OKRCycle[] } | null } = { value: null };
+  const requestedId = opts.id !== undefined ? opts.id.trim() : undefined;
+  if (opts.id !== undefined && !requestedId) {
+    throw new WriteValidationError('Cycle ID must not be empty.');
+  }
   await updateAutomergeDocWithDeadline('Ensure cycle for month', (d) => {
+    const rawCycles = Array.isArray(d.cycles) ? d.cycles : [];
     const cycles = storedCycles(d);
     const existing = pickMonthCycle(cycles, month, year, objectiveRefs(d));
+    if (requestedId) {
+      const collidingId = resolveEntityId(rawCycles, requestedId, plainId, 'Cycle');
+      if (collidingId && (!existing || existing.id !== collidingId)) {
+        throw new WriteValidationError(`Cycle ID already exists: ${requestedId}`, 'CONFLICT');
+      }
+    }
     if (existing) {
       out.value = { cycle: existing, created: false, cycles };
       return;
     }
-    const cycle = newMonthCycle(month, year, opts.now ?? new Date().toISOString(), opts.id);
+    const cycle = newMonthCycle(month, year, opts.now ?? new Date().toISOString(), requestedId);
     listOf(d, 'cycles').push(sanitizeForAutomerge(cycle));
     out.value = { cycle, created: true, cycles: [...cycles, cycle] };
   }, opts.deadlineEpochMs);
@@ -939,6 +950,7 @@ export async function mergeReviewDraftInPlace(
   draft: WeeklyReview,
   dirtyEntryIds?: ReadonlySet<string>,
   dirtyPromptIds?: ReadonlySet<string>,
+  dirtyDerivedEntryIds?: ReadonlySet<string>,
 ): Promise<WeeklyReview | null> {
   let saved: WeeklyReview | null = null;
   await updateAutomergeDoc('Save review draft in place', (d) => {
@@ -971,7 +983,15 @@ export async function mergeReviewDraftInPlace(
       if (!dirtyEntryIds || dirtyEntryIds.has(e.keyResultId) || !existingEntryMap.has(e.keyResultId)) {
         return e;
       }
-      return existingEntryMap.get(e.keyResultId)!;
+      const diskEntry = existingEntryMap.get(e.keyResultId)!;
+      if (dirtyDerivedEntryIds?.has(e.keyResultId)) {
+        return {
+          ...diskEntry,
+          currentValue: e.currentValue,
+          previousValue: e.previousValue,
+        };
+      }
+      return diskEntry;
     });
 
     const existingPromptMap = new Map((existing.prompts ?? []).map((p) => [p.id, p]));
@@ -1265,8 +1285,15 @@ export async function upsertReviewDraftInPlace(
     if (input.prompts) {
       for (const patch of input.prompts) {
         let resolvedKrId: string | undefined;
-        if (patch.keyResultId) {
-          resolvedKrId = resolveEntityId(cycleKRs, patch.keyResultId, (k) => k.id, 'Key result') ?? undefined;
+        if (patch.keyResultId !== undefined) {
+          const foundKr = resolveEntityId(cycleKRs, patch.keyResultId, (k) => k.id, 'Key result');
+          if (!foundKr) {
+            throw new WriteValidationError(
+              `Key result "${patch.keyResultId}" not found in cycle "${cycle.id}".`,
+              'NOT_FOUND',
+            );
+          }
+          resolvedKrId = foundKr;
         }
         let found = patch.id
           ? prompts.find((p) => p.id === patch.id)

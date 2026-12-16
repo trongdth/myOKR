@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import * as Automerge from '@automerge/automerge';
+import { canonicalizeId } from '../src/lib/normalizers';
 
 const FROZEN_MS = Date.UTC(2026, 0, 15, 9, 0, 0); // Thursday 2026-01-15 (UTC)
 
@@ -264,32 +265,53 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
 
   test('deadlineEpochMs aborts queued late write before Automerge.change behind slow mergeExternalBinary', async ({ page }) => {
     const mobileBytes = Array.from(createMobileImmutableFixture());
+    const t0 = Date.UTC(2026, 0, 15, 9, 0, 0);
+    await page.clock.install({ time: t0 });
     await page.goto('/');
     await page.waitForLoadState('networkidle');
     await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10_000 });
 
-    const out = await page.evaluate(async (bytesArr) => {
-      const bytes = new Uint8Array(bytesArr);
-      const mergePromise = window.__mergeExternalBinary!(bytes);
-      // Enqueue bridge request immediately with an expired deadline relative to frozen clock / queued execution
-      const expiredRes = await window.__dispatchMockMcpBridgeRequest!({
-        requestId: 'req-expired',
-        deadlineEpochMs: Date.now() - 1,
+    // 1. Block updateQueue with a preceding operation, then dispatch a write with a FUTURE deadline
+    // so it passes dispatchBridgeEnvelope's initial check and genuinely enters Automerge's queue.
+    const queuedState = await page.evaluate((bytesArr) => {
+      const q = window.__getQueueInfoForTesting!();
+      q.setIsUpdating(true);
+      const mergePromise = window.__mergeExternalBinary!(new Uint8Array(bytesArr));
+      const writePromise = window.__dispatchMockMcpBridgeRequest!({
+        requestId: 'req-queued-expired',
+        deadlineEpochMs: Date.now() + 300,
         kind: 'write',
         op: 'plan_create_task',
         params: { title: 'Ghost Late Task' },
       });
+      (window as any).__queuedTestHandles = { mergePromise, writePromise };
+      return { queueLength: q.getQueueLength() };
+    }, mobileBytes);
+
+    // Must still be queued behind the blocked queue (not rejected at entry point).
+    expect(queuedState.queueLength).toBeGreaterThanOrEqual(2);
+
+    // 2. Advance clock past deadlineEpochMs (+400ms > +300ms) while still < mock outer timer (+500ms),
+    // then release the queue so updateAutomergeDocWithDeadline runs and catches the expired deadline in queue.
+    await page.clock.fastForward(400);
+
+    const out = await page.evaluate(async () => {
+      const q = window.__getQueueInfoForTesting!();
+      q.setIsUpdating(false);
+      const { mergePromise, writePromise } = (window as any).__queuedTestHandles;
+      const expiredRes = await writePromise;
       await mergePromise;
       const doc = await window.__getAutomergeDoc!();
       return {
         expiredRes,
         hasGhost: doc.tasks.some((t) => String(t.title) === 'Ghost Late Task'),
       };
-    }, mobileBytes);
+    });
 
     expect(out.expiredRes.ok).toBe(false);
     expect(out.expiredRes.status).toBe(504);
     expect(out.expiredRes.code).toBe('TIMEOUT');
+    expect(out.expiredRes.error).toMatch(/before Automerge mutation/i);
     expect(out.hasGhost).toBe(false);
   });
 
@@ -539,5 +561,467 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
     expect((res.liveFocus.data as any).source).toBe('live_bridge');
     expect((res.liveFocus.data as any).nowTask.id).toBe('mob-task-clean');
     expect((res.liveFocus.data as any).activeTimer.isRunning).toBe(true);
+  });
+
+  test('app-quit-requested flushes queued Automerge writes before invoking quit_app', async ({ page }) => {
+    const mobileBytes = Array.from(createMobileImmutableFixture());
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10_000 });
+
+    const writeResolvedBeforeQuit = await page.evaluate(async (bytesArr) => {
+      (window as any).__tauriInvokes = [];
+      const mergeP = window.__mergeExternalBinary!(new Uint8Array(bytesArr));
+      const writeP = window.__updateAutomergeDoc!('Queued before tray quit', (d: any) => {
+        if (!Array.isArray(d.tasks)) d.tasks = [];
+        d.tasks.push({
+          id: 'quit-flush-task',
+          title: 'Survived Tray Quit',
+          estimatedPomodoros: 1,
+          completedPomodoros: 0,
+          isCompleted: false,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        });
+      });
+      window.__triggerTauriEvent!('app-quit-requested');
+      await Promise.all([mergeP, writeP]);
+      return !((window as any).__tauriInvokes ?? []).includes('quit_app');
+    }, mobileBytes);
+    expect(writeResolvedBeforeQuit).toBe(true);
+
+    await expect.poll(
+      () => page.evaluate(() => (window as any).__tauriInvokes ?? []),
+      { timeout: 3000 },
+    ).toContain('quit_app');
+
+    const persisted = await page.evaluate(async () => {
+      const doc = await window.__getAutomergeDoc!();
+      const q = window.__getQueueInfoForTesting!();
+      return {
+        hasTask: doc.tasks.some((t) => String(t.id) === 'quit-flush-task'),
+        queueLength: q.getQueueLength(),
+        isUpdating: q.getIsUpdating(),
+      };
+    });
+    expect(persisted.hasTask).toBe(true);
+    expect(persisted.queueLength).toBe(0);
+    expect(persisted.isUpdating).toBe(false);
+  });
+
+  test('concurrent identical idempotencyKey coalesces into one mutation and 200-entry capacity does not evict retry key before lookup', async ({ page }) => {
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10_000 });
+
+    const out = await page.evaluate(async () => {
+      const dispatch = window.__dispatchMockMcpBridgeRequest!;
+      const deadline = Date.now() + 15_000;
+
+      // 1. Dispatch two concurrent creates + one conflicting op with the exact same idempotencyKey
+      const [c1, c2, conflict] = await Promise.all([
+        dispatch({
+          requestId: 'conc-1',
+          deadlineEpochMs: deadline,
+          kind: 'write',
+          op: 'plan_create_task',
+          params: { title: 'Concurrent Safe Task' },
+          idempotencyKey: 'conc-key-1',
+        }),
+        dispatch({
+          requestId: 'conc-2',
+          deadlineEpochMs: deadline,
+          kind: 'write',
+          op: 'plan_create_task',
+          params: { title: 'Concurrent Safe Task Duplicate' },
+          idempotencyKey: 'conc-key-1',
+        }),
+        dispatch({
+          requestId: 'conc-conflict',
+          deadlineEpochMs: deadline,
+          kind: 'write',
+          op: 'focus_create_habit',
+          params: { name: 'Conflict Op' },
+          idempotencyKey: 'conc-key-1',
+        }),
+      ]);
+
+      // 2. Fill remaining 199 idempotency cache slots (total = 200 = IDEMPOTENCY_MAX_ENTRIES),
+      // then retry 'conc-key-1' (which sits at entry index 0) -> must hit cache, NOT evict before lookup!
+      const taskId = (c1.data as any)?.task?.id;
+      for (let i = 0; i < 199; i++) {
+        await dispatch({
+          requestId: `fill-${i}`,
+          deadlineEpochMs: Date.now() + 10_000,
+          kind: 'write',
+          op: 'focus_update_day_plan',
+          params: { action: 'set_plan', taskIds: [taskId] },
+          idempotencyKey: `fill-key-${i}`,
+        });
+      }
+
+      const retry200 = await dispatch({
+        requestId: 'retry-200',
+        deadlineEpochMs: Date.now() + 10_000,
+        kind: 'write',
+        op: 'plan_create_task',
+        params: { title: 'Concurrent Safe Task After 200' },
+        idempotencyKey: 'conc-key-1',
+      });
+
+      const doc = await window.__getAutomergeDoc!();
+      return {
+        c1,
+        c2,
+        conflict,
+        retry200,
+        matchingCount: doc.tasks.filter((t) => String(t.title).startsWith('Concurrent Safe Task')).length,
+      };
+    });
+
+    expect(out.c1.ok).toBe(true);
+    expect(out.c2.ok).toBe(true);
+    expect((out.c2.data as any).task.id).toBe((out.c1.data as any).task.id);
+    expect(out.conflict.ok).toBe(false);
+    expect(out.conflict.status).toBe(409);
+    expect(out.conflict.code).toBe('IDEMPOTENCY_CONFLICT');
+    expect(out.retry200.ok).toBe(true);
+    expect((out.retry200.data as any).task.id).toBe((out.c1.data as any).task.id);
+    expect(out.matchingCount).toBe(1);
+  });
+
+  test('gates destructive sub-ops (todoOps/commentOps removeIds, reset_auto) and blocks set_plan skipping running focus task', async ({ page }) => {
+    await page.addInitScript(() => {
+      window.localStorage.setItem('myokr_mcp_allow_delete', 'false');
+    });
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10_000 });
+
+    const out = await page.evaluate(async () => {
+      const dispatch = window.__dispatchMockMcpBridgeRequest!;
+      const dl = () => Date.now() + 10_000;
+
+      // Seed task with todo & comment + another task + running focus timer on t-running
+      await window.__updateAutomergeDoc!('Seed destructive gate and set_plan focus guard', (d: any) => {
+        d.tasks = [
+          {
+            id: 't-running',
+            title: 'Running Task',
+            estimatedPomodoros: 2,
+            completedPomodoros: 0,
+            isCompleted: false,
+            bucket: 'today',
+            category: 'do',
+            todos: [{ id: 'td-1', text: 'Subtask 1', completed: false, createdAt: '2026-01-01T00:00:00.000Z' }],
+            comments: [{ id: 'cm-1', text: 'Comment 1', createdAt: '2026-01-01T00:00:00.000Z' }],
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+          {
+            id: 't-other',
+            title: 'Other Task',
+            estimatedPomodoros: 1,
+            completedPomodoros: 0,
+            isCompleted: false,
+            bucket: 'today',
+            category: 'decide',
+            todos: [],
+            comments: [],
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        ];
+      });
+      window.localStorage.setItem(
+        'myokr_timer_state',
+        JSON.stringify({
+          sessionType: 'focus',
+          timeLeft: 900,
+          isRunning: true,
+          lastUpdated: new Date().toISOString(),
+          activeTaskId: 't-running',
+          completedPomos: 0,
+          sessionStartedAt: new Date().toISOString(),
+        }),
+      );
+      const now = new Date();
+      const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      window.localStorage.setItem('myokr_today_plan', JSON.stringify({
+        date: localToday,
+        taskIds: ['t-running', 't-other'],
+        skippedIds: [],
+      }));
+
+      // Issue 10: set_plan attempting to put running focus task in skippedIds must conflict (409)
+      const setPlanSkipRunning = await dispatch({
+        requestId: 'sp-skip-running',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'focus_update_day_plan',
+        params: {
+          action: 'set_plan',
+          taskIds: ['t-other'],
+          skippedIds: ['t-running'],
+          respectRunningFocus: true,
+        },
+      });
+
+      // Issue 8 with delete disabled -> 403 DELETE_DISABLED even with confirm: true
+      const deniedTodoRem = await dispatch({
+        requestId: 'del-td-off',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'plan_update_task',
+        params: { taskId: 't-running', todoOps: { removeIds: ['td-1'] }, confirm: true },
+      });
+      const deniedCommentRem = await dispatch({
+        requestId: 'del-cm-off',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'plan_update_task',
+        params: { taskId: 't-running', commentOps: { removeIds: ['cm-1'] }, confirm: true },
+      });
+      const deniedResetAuto = await dispatch({
+        requestId: 'del-reset-off',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'focus_update_day_plan',
+        params: { action: 'reset_auto', confirm: true },
+      });
+
+      // Enable delete opt-in -> missing confirm: true rejects (400), confirm: true succeeds (200)
+      window.localStorage.setItem('myokr_mcp_allow_delete', 'true');
+      const unconfirmedTodoRem = await dispatch({
+        requestId: 'del-td-unconf',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'plan_update_task',
+        params: { taskId: 't-running', todoOps: { removeIds: ['td-1'] } },
+      });
+      const unconfirmedResetAuto = await dispatch({
+        requestId: 'del-reset-unconf',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'focus_update_day_plan',
+        params: { action: 'reset_auto' },
+      });
+      const confirmedTodoAndCommentRem = await dispatch({
+        requestId: 'del-td-ok',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'plan_update_task',
+        params: {
+          taskId: 't-running',
+          todoOps: { removeIds: ['td-1'] },
+          commentOps: { removeIds: ['cm-1'] },
+          confirm: true,
+        },
+      });
+      const confirmedResetAuto = await dispatch({
+        requestId: 'del-reset-ok',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'focus_update_day_plan',
+        params: { action: 'reset_auto', confirm: true },
+      });
+
+      return {
+        setPlanSkipRunning,
+        deniedTodoRem,
+        deniedCommentRem,
+        deniedResetAuto,
+        unconfirmedTodoRem,
+        unconfirmedResetAuto,
+        confirmedTodoAndCommentRem,
+        confirmedResetAuto,
+      };
+    });
+
+    expect(out.setPlanSkipRunning.ok).toBe(false);
+    expect(out.setPlanSkipRunning.status).toBe(409);
+    expect(out.setPlanSkipRunning.code).toBe('CONFLICT');
+
+    expect(out.deniedTodoRem.status).toBe(403);
+    expect(out.deniedTodoRem.code).toBe('DELETE_DISABLED');
+    expect(out.deniedCommentRem.status).toBe(403);
+    expect(out.deniedCommentRem.code).toBe('DELETE_DISABLED');
+    expect(out.deniedResetAuto.status).toBe(403);
+    expect(out.deniedResetAuto.code).toBe('DELETE_DISABLED');
+
+    expect(out.unconfirmedTodoRem.ok).toBe(false);
+    expect(out.unconfirmedTodoRem.status).toBe(400);
+    expect(out.unconfirmedResetAuto.ok).toBe(false);
+    expect(out.unconfirmedResetAuto.status).toBe(400);
+
+    expect(out.confirmedTodoAndCommentRem.ok).toBe(true);
+    expect((out.confirmedTodoAndCommentRem.data as any).task.todos).toHaveLength(0);
+    expect((out.confirmedTodoAndCommentRem.data as any).task.comments).toHaveLength(0);
+    expect(out.confirmedResetAuto.ok).toBe(true);
+  });
+
+  test('rejects duplicate cycle id collision, unknown prompt keyResultId, and resolves canonical cycleId in analytics_link_unlinked_tasks', async ({ page }) => {
+    const longCycleId = 'mob-cycle-very-long-' + 'x'.repeat(200);
+    const canonicalCycleId = canonicalizeId(longCycleId, { maxIdChars: 160 });
+    expect(canonicalCycleId).not.toBe(longCycleId);
+    expect(canonicalCycleId.length).toBeLessThanOrEqual(160);
+
+    await page.addInitScript((ms) => {
+      const RealDate = Date;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      Date = class extends RealDate {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        constructor(...args: any[]) { super(...(args.length ? args : [ms])); }
+        static now() { return ms; }
+      } as unknown as DateConstructor;
+    }, FROZEN_MS);
+
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10_000 });
+
+    const out = await page.evaluate(async ({ rawLongCycleId, canonCycleId }) => {
+      await window.__updateAutomergeDoc!('Seed S7 invariants', (d: any) => {
+        d.cycles = [
+          { id: 'c-jan', name: 'January 2026', month: 0, year: 2026, isActive: true, createdAt: '2026-01-01T00:00:00.000Z' },
+          { id: rawLongCycleId, name: 'February 2026', month: 1, year: 2026, isActive: false, createdAt: '2026-01-02T00:00:00.000Z' },
+        ];
+        d.objectives = [
+          { id: 'o-jan', cycleId: 'c-jan', title: 'Jan Obj', order: 0, createdAt: '2026-01-01T00:00:00.000Z' },
+          { id: 'o-feb', cycleId: rawLongCycleId, title: 'Feb Obj', order: 0, createdAt: '2026-01-02T00:00:00.000Z' },
+        ];
+        d.keyResults = [
+          {
+            id: 'kr-at-risk',
+            objectiveId: 'o-jan',
+            title: 'At Risk KR',
+            targetValue: 10,
+            currentValue: 1,
+            unit: '%',
+            confidence: 'at_risk',
+            completionMode: 'manual',
+            order: 0,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+          {
+            id: 'kr-feb',
+            objectiveId: 'o-feb',
+            title: 'Feb KR',
+            targetValue: 5,
+            currentValue: 0,
+            unit: 'tasks',
+            confidence: 'on_track',
+            completionMode: 'completed_tasks',
+            order: 0,
+            createdAt: '2026-01-02T00:00:00.000Z',
+            updatedAt: '2026-01-02T00:00:00.000Z',
+          },
+        ];
+        d.tasks = [
+          {
+            id: 't-feb-unlinked',
+            title: 'Unlinked Feb Task',
+            estimatedPomodoros: 1,
+            completedPomodoros: 0,
+            isCompleted: false,
+            bucket: 'today',
+            todos: [],
+            comments: [],
+            createdAt: '2026-01-05T00:00:00.000Z',
+          },
+        ];
+        d.history = [
+          {
+            date: '2026-01-06',
+            completedPomodoros: 1,
+            totalFocusMinutes: 25,
+            tasksCompleted: 0,
+            sessions: [{ taskId: 't-feb-unlinked', startedAt: '2026-01-06T09:00:00.000Z', durationMinutes: 25 }],
+          },
+        ];
+        d.reviews = [
+          {
+            id: 'draft-2026-01-05',
+            weekStartDate: '2026-01-05',
+            weekEndDate: '2026-01-11',
+            cycleId: 'c-jan',
+            entries: [{ keyResultId: 'kr-at-risk', previousValue: 0, currentValue: 1, confidence: 'at_risk' }],
+            prompts: [
+              { id: 'at_risk-kr-at-risk', type: 'at_risk', keyResultId: 'kr-at-risk', text: 'What happened?', answer: 'Existing reflection must stay untouched' },
+            ],
+            pomodoroStats: { totalPomodoros: 1, totalFocusMinutes: 25, tasksCompleted: 0, pomodorosByKeyResult: {} },
+          },
+        ];
+      });
+
+      const dispatch = window.__dispatchMockMcpBridgeRequest!;
+      const dl = () => Date.now() + 10_000;
+
+      // Issue 9: Client-supplied cycle id colliding with existing c-jan for a different month must 409 CONFLICT
+      const cycleCollisionNewMonth = await dispatch({
+        requestId: 's7-cyc-1',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'plan_create_cycle',
+        params: { month: 5, year: 2026, id: 'c-jan' },
+      });
+      // And passing canonical ID belonging to Feb while targeting Jan must also 409 CONFLICT
+      const cycleCollisionExistingMonth = await dispatch({
+        requestId: 's7-cyc-2',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'plan_create_cycle',
+        params: { month: 0, year: 2026, id: canonCycleId },
+      });
+
+      // Issue 11: Unknown prompts[].keyResultId must NOT fall back and overwrite existing at_risk prompt
+      const badPromptKr = await dispatch({
+        requestId: 's7-rev-bad-kr',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'analytics_save_review_draft',
+        params: {
+          weekStart: '2026-01-05',
+          cycleId: 'c-jan',
+          prompts: [{ type: 'at_risk', keyResultId: 'nonexistent-kr-id', answer: 'Should NOT overwrite!' }],
+        },
+      });
+
+      // Issue 12: Canonicalized >160-char cycleId works in analytics_link_unlinked_tasks
+      const linkCanonCycle = await dispatch({
+        requestId: 's7-link-canon',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'analytics_link_unlinked_tasks',
+        params: {
+          cycleId: canonCycleId,
+          assignments: { 't-feb-unlinked': 'kr-feb' },
+        },
+      });
+
+      const doc = await window.__getAutomergeDoc!();
+      return {
+        cycleCollisionNewMonth,
+        cycleCollisionExistingMonth,
+        cJanCount: doc.cycles.filter((c: any) => String(c.id) === 'c-jan').length,
+        badPromptKr,
+        atRiskPromptAnswer: String((doc.reviews[0] as any).prompts[0].answer),
+        linkCanonCycle,
+      };
+    }, { rawLongCycleId: longCycleId, canonCycleId: canonicalCycleId });
+
+    expect(out.cycleCollisionNewMonth.ok).toBe(false);
+    expect(out.cycleCollisionNewMonth.status).toBe(409);
+    expect(out.cycleCollisionNewMonth.code).toBe('CONFLICT');
+    expect(out.cycleCollisionExistingMonth.ok).toBe(false);
+    expect(out.cycleCollisionExistingMonth.status).toBe(409);
+    expect(out.cycleCollisionExistingMonth.code).toBe('CONFLICT');
+    expect(out.cJanCount).toBe(1);
+
+    expect(out.badPromptKr.ok).toBe(false);
+    expect(out.badPromptKr.status).toBe(404);
+    expect(out.badPromptKr.code).toBe('NOT_FOUND');
+    expect(out.atRiskPromptAnswer).toBe('Existing reflection must stay untouched');
+
+    expect(out.linkCanonCycle.ok).toBe(true);
+    expect((out.linkCanonCycle.data as any).updatedTaskIds).toEqual(['t-feb-unlinked']);
   });
 });

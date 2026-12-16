@@ -253,7 +253,16 @@ async function probeCandidateFile(filePath: string): Promise<VerifiedBridgeConne
 
 export async function probeAndVerifyBridge(forceReload = false): Promise<VerifiedBridgeConnection> {
   if (!forceReload && cachedConnection) {
-    return cachedConnection;
+    try {
+      await verifyHelloChallenge(
+        cachedConnection.discovery.port,
+        cachedConnection.discovery,
+        cachedConnection.tokenBytes,
+      );
+      return cachedConnection;
+    } catch {
+      cachedConnection = null;
+    }
   }
 
   const candidates = resolveBridgeDiscoveryCandidates();
@@ -355,7 +364,17 @@ async function sendAuthenticatedRequest<TResponse>(
 
     if (res.status >= 200 && res.status < 300) {
       try {
-        return JSON.parse(res.body) as TResponse;
+        const parsed = JSON.parse(res.body) as unknown;
+        if (
+          parsed !== null &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed) &&
+          (parsed as Record<string, unknown>).ok === true &&
+          'data' in (parsed as Record<string, unknown>)
+        ) {
+          return (parsed as { data: TResponse }).data;
+        }
+        return parsed as TResponse;
       } catch {
         throw new BridgeHttpError(500, 'INVALID_RESPONSE', 'myOKR bridge returned malformed JSON.');
       }

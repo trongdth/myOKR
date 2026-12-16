@@ -214,13 +214,18 @@ export async function assignTaskKeyResults(
 
   await updateAutomergeDocWithDeadline('Assign tasks to key results', (d) => {
     const tasks = Array.isArray(d.tasks) ? d.tasks : [];
+    const cycles = Array.isArray(d.cycles) ? d.cycles : [];
     const keyResults = Array.isArray(d.keyResults) ? d.keyResults : [];
     const objectives = Array.isArray(d.objectives) ? d.objectives : [];
 
     const cycleKrIds = new Set<string>();
     if (opts.onlyUnlinkedForCycleId) {
+      const resolvedCycleId = resolveEntityId(cycles, opts.onlyUnlinkedForCycleId, plainId, 'Cycle');
+      if (!resolvedCycleId) {
+        throw new WriteValidationError(`Cycle not found: ${opts.onlyUnlinkedForCycleId}`, 'NOT_FOUND');
+      }
       const objIds = new Set(
-        objectives.filter((o) => plainStr((o as { cycleId?: unknown })?.cycleId) === opts.onlyUnlinkedForCycleId).map((o) => plainId(o)),
+        objectives.filter((o) => plainStr((o as { cycleId?: unknown })?.cycleId) === resolvedCycleId).map((o) => plainId(o)),
       );
       for (const kr of keyResults) {
         if (objIds.has(plainStr((kr as { objectiveId?: unknown })?.objectiveId))) {

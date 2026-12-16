@@ -50,8 +50,9 @@ export default function KeyResultRow({ kr, tasks, focusDurationMinutes, onUpdate
   };
 
   const setMode = (m: CompletionMode) => {
+    const { habitId: _dropped, ...rest } = kr;
     onUpdate({
-      ...kr,
+      ...(m === 'habit' ? kr : rest),
       completionMode: m,
       unit: COMPLETION_MODE_META[m].unit,
       updatedAt: new Date().toISOString(),

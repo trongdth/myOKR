@@ -284,11 +284,18 @@ export function registerFocusTools(server: McpServer): void {
         lockSelection: z.boolean().default(false),
         respectRunningFocus: z.boolean().default(true),
         today: isoDateSchema.optional().describe('Optional local date (YYYY-MM-DD)'),
+        confirm: z
+          .boolean()
+          .optional()
+          .describe('Must be true when action is "reset_auto" (requires AI delete permission).'),
         idempotencyKey: idempotencyKeySchema,
       },
       annotations: WRITE_ANNOTATIONS,
     },
     withWriteBridge('focus_update_day_plan', (args) => {
+      if (args.action === 'reset_auto' && args.confirm !== true) {
+        throw new ToolInputError('action="reset_auto" requires confirm: true.');
+      }
       if ((args.action === 'pin_first' || args.action === 'add_tasks') && (!args.taskIds || args.taskIds.length === 0)) {
         throw new ToolInputError(`action="${args.action}" requires non-empty taskIds.`);
       }

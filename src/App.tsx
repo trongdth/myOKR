@@ -151,35 +151,43 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    let unlisten: (() => void) | null = null;
-    let isClosing = false;
-
-    const promise = listen('window-close-requested', async () => {
-      if (isClosing) return;
-      isClosing = true;
-      try {
-        await flushAutomergeQueue(5000);
-      } catch (err) {
-        console.error('Failed to flush Automerge queue on close:', err);
-      } finally {
-        if (!cancelled) {
-          invoke('hide_window').catch(console.error);
+    const unlisteners: Array<() => void> = [];
+    const registerFlushListener = (eventName: string, command: string, resetAfter: boolean) => {
+      let inFlight = false;
+      const promise = listen(eventName, async () => {
+        if (inFlight) return;
+        inFlight = true;
+        try {
+          await flushAutomergeQueue(5000);
+        } catch (err) {
+          console.error(`Failed to flush Automerge queue on ${eventName}:`, err);
+        } finally {
+          if (!cancelled) {
+            invoke(command).catch(console.error);
+          }
+          if (resetAfter) {
+            inFlight = false;
+          }
         }
-        isClosing = false;
-      }
-    });
+      });
+      promise.then((fn) => {
+        if (cancelled) fn();
+        else unlisteners.push(fn);
+      }).catch(console.error);
+      return promise;
+    };
 
-    promise.then((fn) => {
-      if (cancelled) fn();
-      else unlisten = fn;
-    }).catch(console.error);
+    const promises = [
+      registerFlushListener('window-close-requested', 'hide_window', true),
+      registerFlushListener('app-quit-requested', 'quit_app', false),
+    ];
 
     const cleanup = () => {
       cancelled = true;
-      if (unlisten) {
-        unlisten();
-      } else {
-        promise.then((fn) => fn()).catch(console.error);
+      for (const fn of unlisteners) fn();
+      unlisteners.length = 0;
+      for (const p of promises) {
+        p.then((fn) => fn()).catch(console.error);
       }
     };
 

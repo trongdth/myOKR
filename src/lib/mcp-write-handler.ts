@@ -141,11 +141,18 @@ const REVIEW_OPS = new Set([
   'analytics_delete_review_draft',
 ]);
 
-interface CachedIdempotencyEntry {
-  op: string;
-  data: unknown;
-  expiresAt: number;
-}
+type CachedIdempotencyEntry =
+  | {
+      state: 'in_flight';
+      op: string;
+      promise: Promise<unknown>;
+    }
+  | {
+      state: 'settled';
+      op: string;
+      data: unknown;
+      expiresAt: number;
+    };
 
 const idempotencyCache = new Map<string, CachedIdempotencyEntry>();
 let activeChannel: Channel<BridgeEnvelope> | null = null;
@@ -209,14 +216,49 @@ function capStr(value: string, maxLen: number): string {
   return value.length <= maxLen ? value : `${value.slice(0, maxLen - 1)}…`;
 }
 
-function pruneIdempotencyCache(now: number): void {
+function purgeExpiredIdempotency(now: number): void {
   for (const [key, entry] of idempotencyCache.entries()) {
-    if (entry.expiresAt <= now) idempotencyCache.delete(key);
+    if (entry.state === 'settled' && entry.expiresAt <= now) {
+      idempotencyCache.delete(key);
+    }
   }
+}
+
+function storeSettledIdempotency(key: string, op: string, data: unknown, now: number): void {
+  idempotencyCache.delete(key);
   while (idempotencyCache.size >= IDEMPOTENCY_MAX_ENTRIES) {
-    const oldestKey = idempotencyCache.keys().next().value;
-    if (oldestKey === undefined) break;
-    idempotencyCache.delete(oldestKey);
+    let evicted = false;
+    for (const [candidateKey, entry] of idempotencyCache.entries()) {
+      if (entry.state === 'settled') {
+        idempotencyCache.delete(candidateKey);
+        evicted = true;
+        break;
+      }
+    }
+    if (!evicted) {
+      const oldestKey = idempotencyCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      idempotencyCache.delete(oldestKey);
+    }
+  }
+  idempotencyCache.set(key, { state: 'settled', op, data, expiresAt: now + IDEMPOTENCY_TTL_MS });
+}
+
+async function awaitPromiseBeforeDeadline<T>(promise: Promise<T>, deadlineEpochMs: number): Promise<T> {
+  const remainingMs = deadlineEpochMs - Date.now();
+  if (remainingMs <= 0) {
+    throw new BridgeDeadlineError();
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new BridgeDeadlineError()), remainingMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -270,8 +312,28 @@ function errorToWebResult(requestId: string, err: unknown): BridgeWebResult {
   return { requestId, ok: false, status: 500, error: msg, code: 'INTERNAL_ERROR' };
 }
 
+function hasNonEmptyArrayField(obj: unknown, key: string): boolean {
+  if (!isRecord(obj)) return false;
+  const val = obj[key];
+  return Array.isArray(val) && val.length > 0;
+}
+
+function requiresDeletePermission(op: string, rawParams: Record<string, unknown>): boolean {
+  if (DELETE_OPS.has(op)) return true;
+  if (op === 'plan_update_task') {
+    return (
+      hasNonEmptyArrayField(rawParams.todoOps, 'removeIds') ||
+      hasNonEmptyArrayField(rawParams.commentOps, 'removeIds')
+    );
+  }
+  if (op === 'focus_update_day_plan') {
+    return rawParams.reset === true || rawParams.action === 'reset_auto';
+  }
+  return false;
+}
+
 function checkDeleteAllowed(op: string, rawParams: Record<string, unknown>): void {
-  if (!DELETE_OPS.has(op)) return;
+  if (!requiresDeletePermission(op, rawParams)) return;
   const allowDelete = typeof localStorage !== 'undefined' && localStorage.getItem(MCP_ALLOW_DELETE_KEY) === 'true';
   if (!allowDelete) {
     throw new WriteValidationError(
@@ -535,6 +597,15 @@ async function executeWriteOp(
       let candidateTaskIds = basePlan ? [...basePlan.taskIds] : currentView.picked.map((t) => t.id);
       let candidateSkippedIds = [...(basePlan?.skippedIds ?? [])];
 
+      const explicitlySkipped =
+        action === 'skip_tasks' ? (skippedIds ?? taskIds ?? []) : action === 'set_plan' ? (skippedIds ?? []) : [];
+      if (respectRunningFocus && runningFocusId && explicitlySkipped.includes(runningFocusId)) {
+        throw new WriteValidationError(
+          `Cannot skip active running focus task "${runningFocusId}" while respectRunningFocus is enabled.`,
+          'CONFLICT',
+        );
+      }
+
       if (action === 'set_plan') {
         if (taskIds === undefined && skippedIds === undefined) {
           throw new WriteValidationError('set_plan requires taskIds and/or skippedIds.');
@@ -567,12 +638,6 @@ async function executeWriteOp(
         const toSkip = skippedIds ?? taskIds ?? [];
         if (toSkip.length === 0) {
           throw new WriteValidationError('skip_tasks requires non-empty taskIds or skippedIds.');
-        }
-        if (respectRunningFocus && runningFocusId && toSkip.includes(runningFocusId)) {
-          throw new WriteValidationError(
-            `Cannot skip active running focus task "${runningFocusId}" while respectRunningFocus is enabled.`,
-            'CONFLICT',
-          );
         }
         const skipSet = new Set(toSkip);
         candidateSkippedIds = uniqueOrdered([...candidateSkippedIds, ...toSkip]);
@@ -1233,7 +1298,7 @@ export async function dispatchBridgeEnvelope(envelope: BridgeEnvelope): Promise<
 
     if (idemKey) {
       const now = Date.now();
-      pruneIdempotencyCache(now);
+      purgeExpiredIdempotency(now);
       const cached = idempotencyCache.get(idemKey);
       if (cached) {
         if (cached.op !== envelope.op) {
@@ -1242,18 +1307,37 @@ export async function dispatchBridgeEnvelope(envelope: BridgeEnvelope): Promise<
             'IDEMPOTENCY_CONFLICT',
           );
         }
-        result = { requestId: envelope.requestId, ok: true, status: 200, data: cached.data };
+        if (cached.state === 'settled') {
+          // Refresh recency order on cache hit so actively retried keys aren't evicted.
+          idempotencyCache.delete(idemKey);
+          idempotencyCache.set(idemKey, cached);
+          result = { requestId: envelope.requestId, ok: true, status: 200, data: cached.data };
+          await sendBridgeResult('write', result);
+          return result;
+        }
+        const inFlightData = await awaitPromiseBeforeDeadline(cached.promise, envelope.deadlineEpochMs);
+        result = { requestId: envelope.requestId, ok: true, status: 200, data: inFlightData };
         await sendBridgeResult('write', result);
         return result;
       }
     }
 
-    const data = await executeWriteOp(envelope.op, params, envelope.deadlineEpochMs);
-
+    let data: unknown;
     if (idemKey) {
-      const now = Date.now();
-      pruneIdempotencyCache(now);
-      idempotencyCache.set(idemKey, { op: envelope.op, data, expiresAt: now + IDEMPOTENCY_TTL_MS });
+      const execPromise = executeWriteOp(envelope.op, params, envelope.deadlineEpochMs);
+      idempotencyCache.set(idemKey, { state: 'in_flight', op: envelope.op, promise: execPromise });
+      try {
+        data = await execPromise;
+        storeSettledIdempotency(idemKey, envelope.op, data, Date.now());
+      } catch (err) {
+        const cur = idempotencyCache.get(idemKey);
+        if (cur?.state === 'in_flight' && cur.promise === execPromise) {
+          idempotencyCache.delete(idemKey);
+        }
+        throw err;
+      }
+    } else {
+      data = await executeWriteOp(envelope.op, params, envelope.deadlineEpochMs);
     }
 
     dispatchSyncEvents(envelope.op);

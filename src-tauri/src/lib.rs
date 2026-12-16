@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{
@@ -8,6 +9,41 @@ use tauri::{
 use tauri_plugin_notification::NotificationExt;
 
 mod mcp_bridge;
+
+#[derive(Default)]
+pub struct QuitState {
+    in_progress: AtomicBool,
+    completed: AtomicBool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuitAction {
+    AlreadyInProgress,
+    EmitAndWaitWithTimeout,
+    ExitImmediately,
+}
+
+fn begin_graceful_quit(state: &QuitState, has_main_window: bool) -> QuitAction {
+    if state.in_progress.swap(true, Ordering::SeqCst) {
+        return QuitAction::AlreadyInProgress;
+    }
+    if has_main_window {
+        QuitAction::EmitAndWaitWithTimeout
+    } else {
+        QuitAction::ExitImmediately
+    }
+}
+
+fn mark_quit_completed(state: &QuitState) -> bool {
+    !state.completed.swap(true, Ordering::SeqCst)
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle, quit_state: State<'_, Arc<QuitState>>) {
+    if mark_quit_completed(&quit_state) {
+        app.exit(0);
+    }
+}
 
 #[derive(Default)]
 struct TimerData {
@@ -298,6 +334,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .setup(|app| {
             app.manage(Arc::new(TimerState::default()));
+            app.manage(Arc::new(QuitState::default()));
             app.manage(Arc::new(mcp_bridge::McpBridgeState::default()));
 
             let show_item = MenuItemBuilder::with_id("tray-show", "Show myOKR").build(app)?;
@@ -319,7 +356,34 @@ pub fn run() {
                             let _ = window.set_focus();
                         }
                     } else if event.id() == "tray-quit" {
-                        app.exit(0);
+                        let quit_state = app.state::<Arc<QuitState>>().inner().clone();
+                        let main_window = app.get_webview_window("main");
+                        match begin_graceful_quit(&quit_state, main_window.is_some()) {
+                            QuitAction::AlreadyInProgress => {}
+                            QuitAction::ExitImmediately => {
+                                if mark_quit_completed(&quit_state) {
+                                    app.exit(0);
+                                }
+                            }
+                            QuitAction::EmitAndWaitWithTimeout => {
+                                let emitted = main_window
+                                    .as_ref()
+                                    .is_some_and(|w| w.emit("app-quit-requested", ()).is_ok());
+                                if !emitted {
+                                    if mark_quit_completed(&quit_state) {
+                                        app.exit(0);
+                                    }
+                                    return;
+                                }
+                                let app_handle = app.clone();
+                                std::thread::spawn(move || {
+                                    std::thread::sleep(Duration::from_millis(5500));
+                                    if mark_quit_completed(&quit_state) {
+                                        app_handle.exit(0);
+                                    }
+                                });
+                            }
+                        }
                     }
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -355,6 +419,7 @@ pub fn run() {
             reset_timer_state,
             get_timer_state,
             hide_window,
+            quit_app,
             secure_get,
             secure_set,
             secure_delete,
@@ -430,5 +495,19 @@ mod tests {
         assert_eq!(state.snapshot().1, true);
         assert!(state.complete(fresh));
         assert_eq!(state.snapshot(), (0, false, "focus".to_string()));
+    }
+
+    #[test]
+    fn tray_quit_waits_for_webview_flush_when_main_window_present_and_dedupes() {
+        let state = QuitState::default();
+        assert_eq!(begin_graceful_quit(&state, true), QuitAction::EmitAndWaitWithTimeout);
+        // Repeated tray quit click while flush is in progress does not double-trigger.
+        assert_eq!(begin_graceful_quit(&state, true), QuitAction::AlreadyInProgress);
+        assert!(mark_quit_completed(&state));
+        // Watchdog firing after quit_app already completed must not call exit a second time.
+        assert!(!mark_quit_completed(&state));
+
+        let headless = QuitState::default();
+        assert_eq!(begin_graceful_quit(&headless, false), QuitAction::ExitImmediately);
     }
 }

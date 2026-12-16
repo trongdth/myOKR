@@ -25,6 +25,7 @@ const MAX_BODY_BYTES: usize = 262_144; // 256 KB
 const HEADER_READ_TIMEOUT_MS: u64 = 500;
 const BODY_READ_TIMEOUT_MS: u64 = 1_000;
 const WEBVIEW_TIMEOUT_MS: u64 = 15_000;
+const WEBVIEW_DEADLINE_MS: u64 = 12_000;
 const MAX_CONCURRENT_CONNS: usize = 32;
 const RATE_WINDOW_SECS: u64 = 60;
 const MAX_WRITES_PER_MIN: usize = 30;
@@ -208,6 +209,7 @@ struct BridgeRuntimeConfig {
     channel: Arc<Mutex<Option<Channel<BridgeEnvelope>>>>,
     rate_limiter: Arc<Mutex<RateLimiter>>,
     last_request_ms: Arc<AtomicU64>,
+    webview_timeout: Duration,
 }
 
 struct MutableAuthState {
@@ -570,8 +572,23 @@ fn is_create_op(op: &str) -> bool {
     op.contains("_create_") || op == "plan_clone_cycle"
 }
 
-fn is_delete_op(op: &str) -> bool {
-    op.contains("_delete_")
+fn has_non_empty_array(val: Option<&Value>) -> bool {
+    val.and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty())
+}
+
+fn requires_delete_permission(op: &str, params: &Value) -> bool {
+    if op.contains("_delete_") {
+        return true;
+    }
+    if op == "plan_update_task" {
+        return has_non_empty_array(params.get("todoOps").and_then(|t| t.get("removeIds")))
+            || has_non_empty_array(params.get("commentOps").and_then(|c| c.get("removeIds")));
+    }
+    if op == "focus_update_day_plan" {
+        return params.get("reset").and_then(|v| v.as_bool()) == Some(true)
+            || params.get("action").and_then(|v| v.as_str()) == Some("reset_auto");
+    }
+    false
 }
 
 async fn handle_http_request<B>(
@@ -708,7 +725,7 @@ where
             return rate_limited_response(wait_secs);
         }
 
-        if is_delete_op(&parsed.op) && !delete_enabled {
+        if requires_delete_permission(&parsed.op, &parsed.params) && !delete_enabled {
             return json_response(
                 StatusCode::FORBIDDEN,
                 json!({
@@ -771,7 +788,7 @@ async fn forward_to_webview(
     let request_id = bytes_to_hex(&req_rand);
     let now_ms = now_epoch_ms();
     cfg.last_request_ms.store(now_ms, Ordering::Relaxed);
-    let deadline_epoch_ms = now_ms + WEBVIEW_TIMEOUT_MS;
+    let deadline_epoch_ms = now_ms + WEBVIEW_DEADLINE_MS;
 
     let (tx, rx) = oneshot::channel::<BridgeWebResult>();
     {
@@ -808,13 +825,13 @@ async fn forward_to_webview(
         );
     }
 
-    match tokio::time::timeout(Duration::from_millis(WEBVIEW_TIMEOUT_MS), rx).await {
+    match tokio::time::timeout(cfg.webview_timeout, rx).await {
         Err(_) => {
             cfg.pending.lock().unwrap().remove(&request_id);
             json_response(
                 StatusCode::GATEWAY_TIMEOUT,
                 json!({
-                    "error": "Timed out waiting for myOKR WebView write handler (15s). Operation was cancelled before mutation.",
+                    "error": "Timed out waiting for myOKR WebView write handler (15s). Outcome is unknown because the operation may have been queued or applied right at expiry; re-read state before retrying.",
                     "code": "BRIDGE_TIMEOUT",
                 }),
             )
@@ -1038,6 +1055,7 @@ pub async fn mcp_bridge_start(
         channel,
         rate_limiter: Arc::new(Mutex::new(RateLimiter::new())),
         last_request_ms,
+        webview_timeout: Duration::from_millis(WEBVIEW_TIMEOUT_MS),
     };
 
     tauri::async_runtime::spawn(run_accept_loop(listener, runtime_cfg, shutdown_rx));
@@ -1166,6 +1184,7 @@ mod tests {
             channel: Arc::new(Mutex::new(None)),
             rate_limiter: Arc::new(Mutex::new(RateLimiter::new())),
             last_request_ms: Arc::new(AtomicU64::new(0)),
+            webview_timeout: Duration::from_millis(WEBVIEW_TIMEOUT_MS),
         };
         (cfg, token_bytes, token_hex)
     }
@@ -1374,5 +1393,141 @@ mod tests {
         cleanup_discovery_if_owned(&path, &lock, "owned-inst");
         assert!(!path.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn channel_forward_wraps_ok_data_sets_deadline_margin_and_reports_ambiguous_timeout() {
+        let (cfg, _, token_hex) = test_cfg(54321, false);
+        let captured_envelope: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+        let cap_clone = captured_envelope.clone();
+        let pending_clone = cfg.pending.clone();
+        let reply_immediately = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let reply_flag = reply_immediately.clone();
+
+        let channel = Channel::new(move |body| {
+            let text = match body {
+                tauri::ipc::InvokeResponseBody::Json(s) => s,
+                tauri::ipc::InvokeResponseBody::Raw(b) => String::from_utf8_lossy(&b).to_string(),
+            };
+            let env: Value = serde_json::from_str(&text).unwrap();
+            *cap_clone.lock().unwrap() = Some(env.clone());
+            if reply_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                let req_id = env["requestId"].as_str().unwrap().to_string();
+                if let Some(pending) = pending_clone.lock().unwrap().remove(&req_id) {
+                    let _ = pending.tx.send(BridgeWebResult {
+                        request_id: req_id,
+                        ok: true,
+                        status: Some(200),
+                        data: Some(json!({ "task": { "id": "t-1", "title": "Wire check" } })),
+                        error: None,
+                        code: None,
+                    });
+                }
+            }
+            Ok(())
+        });
+        *cfg.channel.lock().unwrap() = Some(channel);
+
+        let before_ms = now_epoch_ms();
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/write")
+            .header("Host", "127.0.0.1:54321")
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {token_hex}"))
+            .body(Full::new(Bytes::from_static(
+                br#"{"op":"plan_create_task","params":{"title":"Wire check"}}"#,
+            )))
+            .unwrap();
+        let (status, body) = send_raw_req(cfg.clone(), req).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["data"]["task"]["id"], "t-1");
+
+        // Deadline sent to WebView must leave headroom below Rust's 15s HTTP wait timeout.
+        let env = captured_envelope.lock().unwrap().clone().unwrap();
+        let dl = env["deadlineEpochMs"].as_u64().unwrap();
+        let budget = dl.saturating_sub(before_ms);
+        assert!(
+            budget <= 13_000 && budget >= 10_000,
+            "expected ~12s deadline budget below 15s HTTP wait, got {budget}ms"
+        );
+
+        // Second request without replying on the Channel: force timeout and inspect HTTP 504 response body.
+        reply_immediately.store(false, std::sync::atomic::Ordering::SeqCst);
+        let timeout_cfg = {
+            let mut c = cfg.clone();
+            c.webview_timeout = Duration::from_millis(30);
+            c
+        };
+        let timeout_req = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/write")
+            .header("Host", "127.0.0.1:54321")
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {token_hex}"))
+            .body(Full::new(Bytes::from_static(
+                br#"{"op":"plan_create_task","params":{"title":"Slow timed out"}}"#,
+            )))
+            .unwrap();
+        let (timeout_status, timeout_body) = send_raw_req(timeout_cfg, timeout_req).await;
+        assert_eq!(timeout_status, StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(timeout_body["code"], "BRIDGE_TIMEOUT");
+        let err_msg = timeout_body["error"].as_str().unwrap();
+        assert!(
+            !err_msg.contains("cancelled before mutation"),
+            "timeout message must not falsely claim cancellation before mutation: {err_msg}"
+        );
+        assert!(err_msg.contains("re-read") || err_msg.contains("unknown"));
+    }
+
+    #[tokio::test]
+    async fn destructive_sub_ops_enforce_delete_toggle() {
+        let (cfg, _, token_hex) = test_cfg(54321, false);
+
+        for (label, payload) in [
+            (
+                "todoOps.removeIds",
+                r#"{"op":"plan_update_task","params":{"taskId":"t-1","todoOps":{"removeIds":["td-1"]},"confirm":true}}"#,
+            ),
+            (
+                "commentOps.removeIds",
+                r#"{"op":"plan_update_task","params":{"taskId":"t-1","commentOps":{"removeIds":["cm-1"]},"confirm":true}}"#,
+            ),
+            (
+                "focus_update_day_plan reset_auto",
+                r#"{"op":"focus_update_day_plan","params":{"action":"reset_auto","confirm":true}}"#,
+            ),
+            (
+                "focus_update_day_plan reset=true",
+                r#"{"op":"focus_update_day_plan","params":{"reset":true,"confirm":true}}"#,
+            ),
+        ] {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/v1/write")
+                .header("Host", "127.0.0.1:54321")
+                .header("Content-Type", "application/json")
+                .header("Authorization", format!("Bearer {token_hex}"))
+                .body(Full::new(Bytes::from(payload)))
+                .unwrap();
+            let (st, body) = send_raw_req(cfg.clone(), req).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "{label} must return 403 DELETE_DISABLED when delete toggle is off");
+            assert_eq!(body["code"], "DELETE_DISABLED", "{label} must report DELETE_DISABLED");
+        }
+
+        // Non-destructive todo add is NOT blocked by delete gate (reaches 503 WEBVIEW_NOT_READY).
+        let safe_req = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/write")
+            .header("Host", "127.0.0.1:54321")
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {token_hex}"))
+            .body(Full::new(Bytes::from_static(
+                br#"{"op":"plan_update_task","params":{"taskId":"t-1","todoOps":{"add":[{"text":"Keep"}]}}}"#,
+            )))
+            .unwrap();
+        let (safe_st, _) = send_raw_req(cfg, safe_req).await;
+        assert_eq!(safe_st, StatusCode::SERVICE_UNAVAILABLE);
     }
 }
