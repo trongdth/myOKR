@@ -25,11 +25,29 @@ tauri-plugin-store = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
+tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["net", "io-util", "sync", "time", "rt", "macros"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "http1"] }
+http = "1"
+http-body-util = "0.1"
+bytes = "1"
+sha2 = "0.10"
+getrandom = "0.3"
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSObject", "NSProcessInfo", "NSString"] }
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test", "tray-icon", "image-png"] }
 
 [profile.release]
 opt-level = 'z'        # Optimize for size

@@ -116,9 +116,7 @@ background paths (sync merge), so in-flight clicks are processed first.
 
 ### 10. Shutdown flushes the queue
 
-The Tauri `window-close-requested` handler calls `flushAutomergeQueue(5000)`
-before hiding the window. Anything that changes shutdown behavior must keep a
-bounded-time flush — no unbounded awaits, no skipping the flush.
+The Tauri `window-close-requested` handler calls `flushAutomergeQueue(5000)` before hiding the window, and app termination paths — Tray `Quit` (`"tray-quit"`), macOS custom App Menu `Quit` / `Cmd+Q` (`"app-quit"` via `.enable_macos_default_menu(false)` + custom menu item rather than Cocoa `PredefinedMenuItem::quit`), macOS Dock `Quit` (`applicationShouldTerminate:`), and `RunEvent::ExitRequested` — all emit `app-quit-requested` (`flushAutomergeQueue(5000)` -> `quit_app`, guarded by a `5.5s` watchdog) before `app.exit(0)` / `RunEvent::Exit`. Anything that changes shutdown behavior must keep a bounded-time flush — no unbounded awaits, no skipping the flush.
 
 ### 11. In-place element updates over root-array overwrites
 

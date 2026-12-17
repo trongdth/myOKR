@@ -28,6 +28,14 @@ export default function PomodoroApp({
   const [selectedDetailTask, setSelectedDetailTask] = useState<PomodoroTask | null>(null);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
 
+  // Close TaskDetailModal if the open task was deleted externally (e.g. MCP write bridge).
+  useEffect(() => {
+    if (!selectedDetailTask) return;
+    if (!tasks.some(t => t.id === selectedDetailTask.id)) {
+      setSelectedDetailTask(null);
+    }
+  }, [tasks, selectedDetailTask]);
+
   // Global ⌘K Search shortcut
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

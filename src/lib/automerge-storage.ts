@@ -29,14 +29,9 @@ async function getAutomerge() {
 }
 
 /**
- * The id of a doc element as a plain string, or '' when it has none. The phone's Rust bridge writes scalar
- * strings, which JS reads back as ImmutableString objects (typeof 'object'), so `typeof el.id === 'string'`
- * and `el.id === someId` are both false for an element it wrote. Anything that finds an element by id inside
- * a change must go through this.
+ * Convert an Automerge scalar string or ImmutableString proxy into a plain JS string.
  */
-export function plainId(el: unknown): string {
-  if (!el || typeof el !== 'object') return '';
-  const raw = (el as { id?: unknown }).id;
+export function plainStr(raw: unknown): string {
   if (typeof raw === 'string') return raw;
   if (raw === undefined || raw === null) return '';
   try {
@@ -45,6 +40,17 @@ export function plainId(el: unknown): string {
   } catch {
     return '';
   }
+}
+
+/**
+ * The id of a doc element as a plain string, or '' when it has none. The phone's Rust bridge writes scalar
+ * strings, which JS reads back as ImmutableString objects (typeof 'object'), so `typeof el.id === 'string'`
+ * and `el.id === someId` are both false for an element it wrote. Anything that finds an element by id inside
+ * a change must go through this.
+ */
+export function plainId(el: unknown): string {
+  if (!el || typeof el !== 'object') return '';
+  return plainStr((el as { id?: unknown }).id);
 }
 
 /**
@@ -504,6 +510,28 @@ export function getQueueInfoForTesting() {
   };
 }
 
+export class BridgeDeadlineError extends Error {
+  constructor(message = 'Bridge request deadline expired before Automerge mutation') {
+    super(message);
+    this.name = 'BridgeDeadlineError';
+  }
+}
+
+export class BridgeDiskPersistError extends Error {
+  readonly causeErr: unknown;
+
+  constructor(causeErr: unknown) {
+    const reason = causeErr instanceof Error ? causeErr.message : String(causeErr);
+    super(`Mutation applied in memory, but failed to persist to disk: ${reason}`);
+    this.name = 'BridgeDiskPersistError';
+    this.causeErr = causeErr;
+  }
+}
+
+export function getAutomergeQueueStatus(): { isUpdating: boolean; queueLength: number } {
+  return { isUpdating, queueLength: updateQueue.length };
+}
+
 export function updateAutomergeDoc(
   message: string,
   callback: (state: AppState) => void
@@ -520,6 +548,47 @@ export function updateAutomergeDoc(
         const next = Automerge.change(doc, message, callback);
         currentDoc = next;
         await appendIncremental(Automerge, next);
+        resolve();
+      } catch (err) {
+        reject(err);
+      }
+    });
+    processQueue();
+  });
+}
+
+/**
+ * Deadline-aware variant of `updateAutomergeDoc` for the local MCP write bridge:
+ * aborts cleanly BEFORE `Automerge.change` if `deadlineEpochMs` has elapsed while
+ * queued behind sync/compaction, eliminating split-brain late writes.
+ */
+export function updateAutomergeDocWithDeadline(
+  message: string,
+  callback: (state: AppState) => void,
+  deadlineEpochMs?: number,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    updateQueue.push(async () => {
+      try {
+        if (deadlineEpochMs !== undefined && Date.now() > deadlineEpochMs) {
+          throw new BridgeDeadlineError();
+        }
+        if (import.meta.env.DEV && refuseNextUpdatesForTesting > 0) {
+          refuseNextUpdatesForTesting -= 1;
+          throw new Error('Update refused for testing');
+        }
+        const Automerge = await getAutomerge();
+        const doc = await getAutomergeDoc();
+        if (deadlineEpochMs !== undefined && Date.now() > deadlineEpochMs) {
+          throw new BridgeDeadlineError();
+        }
+        const next = Automerge.change(doc, message, callback);
+        currentDoc = next;
+        try {
+          await appendIncremental(Automerge, next);
+        } catch (persistErr) {
+          throw new BridgeDiskPersistError(persistErr);
+        }
         resolve();
       } catch (err) {
         reject(err);

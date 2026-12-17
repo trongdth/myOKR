@@ -77,6 +77,7 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
   const [overflow, setOverflow] = useState<ScoredTask[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [menuTaskId, setMenuTaskId] = useState<string | null>(null);
+  const [externalSyncPending, setExternalSyncPending] = useState(false);
   // "No changes" flash: the ranking is deterministic, so Re-rank on untied,
   // unedited data recomputes the identical list — say so instead of looking dead.
   const [noChangeFlash, setNoChangeFlash] = useState(false);
@@ -139,6 +140,40 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
       cancelled = true;
     };
   }, [applyFreshRanking]);
+
+  // Notice when underlying tasks/KRs change externally while the modal is open
+  // without wiping in-modal reordering unless the user clicks Refresh/Re-rank.
+  useEffect(() => {
+    let cancelled = false;
+    const onSync = async () => {
+      try {
+        const { tasks, keyResults: krs, settings: sett, history, paceSnapshot } = await loadPaceInputs();
+        if (cancelled) return;
+        const fresh: PlanDayData = {
+          tasks,
+          krs,
+          settings: sett,
+          completedToday: getCompletedPomodorosToday(history),
+          krPaceMap: paceSnapshot.krPaceMap,
+        };
+        setData(prev => {
+          if (!prev) return fresh;
+          const changed =
+            JSON.stringify(prev.tasks) !== JSON.stringify(fresh.tasks) ||
+            JSON.stringify(prev.krs) !== JSON.stringify(fresh.krs);
+          if (changed) setExternalSyncPending(true);
+          return prev;
+        });
+      } catch {
+        // non-fatal
+      }
+    };
+    window.addEventListener('myokr-data-synced', onSync);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('myokr-data-synced', onSync);
+    };
+  }, []);
 
   // Esc is layered: it cancels a pick / closes the row menu before it closes
   // the modal. Routed through useModalEffects' handler so there's one listener.
@@ -224,9 +259,26 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
     setInCapacity(prev => [...prev, task]);
   };
 
-  const handleRerank = () => {
+  const handleRerank = async () => {
     if (!data) return;
-    const split = applyFreshRanking(data, { shuffleTies: true });
+    let sourceData = data;
+    if (externalSyncPending) {
+      try {
+        const { tasks, keyResults: krs, settings: sett, history, paceSnapshot } = await loadPaceInputs();
+        sourceData = {
+          tasks,
+          krs,
+          settings: sett,
+          completedToday: getCompletedPomodorosToday(history),
+          krPaceMap: paceSnapshot.krPaceMap,
+        };
+        setData(sourceData);
+        setExternalSyncPending(false);
+      } catch {
+        // fall back to current snapshot
+      }
+    }
+    const split = applyFreshRanking(sourceData, { shuffleTies: true });
     const idsOf = (ts: ScoredTask[]) => ts.map(t => t.id).join('\n');
     const unchanged =
       idsOf(split.inCapacity) === idsOf(inCapacity) &&
@@ -366,6 +418,20 @@ export default function PlanDayModal({ onClose, onAccept, onGoToTasks }: PlanDay
             <strong>{committed}</strong>/{budget}
           </span>
         </div>
+
+        {/* External sync notice */}
+        {externalSyncPending && (
+          <div className="planday-sync-notice" role="status">
+            <span>Tasks changed. Re-rank to refresh.</span>
+            <button
+              type="button"
+              className="planday-sync-refresh-btn"
+              onClick={handleRerank}
+            >
+              Re-rank now
+            </button>
+          </div>
+        )}
 
         {/* Task list */}
         <div className="planday-scroll">

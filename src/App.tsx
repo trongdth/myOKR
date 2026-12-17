@@ -12,6 +12,11 @@ import SessionWidget from './components/session/SessionWidget';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { loadWalkthroughState, saveWalkthroughState, shouldShowWalkthrough, type WalkthroughState } from './lib/okr-storage';
 import { flushAutomergeQueue } from './lib/automerge-storage';
+import {
+  MCP_ALLOW_DELETE_KEY,
+  MCP_BRIDGE_ENABLED_KEY,
+  ensureMcpBridgeHandler,
+} from './lib/mcp-write-handler';
 import { resolveSettingsTabTarget, requestSettingsTab, clearPendingObjectiveFocus } from './lib/navigation';
 import { Target, BarChart2, Settings as SettingsIcon, ChevronRight, ChevronDown, HelpCircle, Clock } from 'lucide-react';
 import { LogoMark } from './components/shared/LogoMark';
@@ -146,36 +151,53 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    let unlisten: (() => void) | null = null;
-    let isClosing = false;
-
-    const promise = listen('window-close-requested', async () => {
-      if (isClosing) return;
-      isClosing = true;
-      try {
-        await flushAutomergeQueue(5000);
-      } catch (err) {
-        console.error('Failed to flush Automerge queue on close:', err);
-      } finally {
-        if (!cancelled) {
-          invoke('hide_window').catch(console.error);
+    const disposers: Array<() => void> = [];
+    const registerFlushListener = (eventName: string, command: string, resetAfter: boolean) => {
+      let inFlight = false;
+      let disposed = false;
+      let unlistenFn: (() => void) | null = null;
+      disposers.push(() => {
+        if (disposed) return;
+        disposed = true;
+        if (unlistenFn) {
+          const fn = unlistenFn;
+          unlistenFn = null;
+          fn();
         }
-        isClosing = false;
-      }
-    });
+      });
 
-    promise.then((fn) => {
-      if (cancelled) fn();
-      else unlisten = fn;
-    }).catch(console.error);
+      const promise = listen(eventName, async () => {
+        if (inFlight) return;
+        inFlight = true;
+        try {
+          await flushAutomergeQueue(5000);
+        } catch (err) {
+          console.error(`Failed to flush Automerge queue on ${eventName}:`, err);
+        } finally {
+          if (!cancelled) {
+            invoke(command).catch(console.error);
+          }
+          if (resetAfter) {
+            inFlight = false;
+          }
+        }
+      });
+      promise.then((fn) => {
+        if (cancelled || disposed) {
+          fn();
+        } else {
+          unlistenFn = fn;
+        }
+      }).catch(console.error);
+    };
+
+    registerFlushListener('window-close-requested', 'hide_window', true);
+    registerFlushListener('app-quit-requested', 'quit_app', false);
 
     const cleanup = () => {
       cancelled = true;
-      if (unlisten) {
-        unlisten();
-      } else {
-        promise.then((fn) => fn()).catch(console.error);
-      }
+      for (const dispose of disposers) dispose();
+      disposers.length = 0;
     };
 
     if (import.meta.env.DEV) {
@@ -183,6 +205,20 @@ export default function App() {
     }
 
     return cleanup;
+  }, []);
+
+  useEffect(() => {
+    void ensureMcpBridgeHandler();
+    try {
+      if (localStorage.getItem(MCP_BRIDGE_ENABLED_KEY) === 'true') {
+        const deleteEnabled = localStorage.getItem(MCP_ALLOW_DELETE_KEY) === 'true';
+        void invoke('mcp_bridge_start', { deleteEnabled }).catch((err) => {
+          console.warn('[mcp-bridge] Failed to auto-start bridge:', err);
+        });
+      }
+    } catch {
+      // localStorage may be restricted in non-persistent preview contexts
+    }
   }, []);
 
   useEffect(() => {

@@ -18,7 +18,22 @@ export default defineConfig({
       "@tauri-apps/plugin-dialog": path.resolve(__dirname, "src/mocks/dialog.ts"),
       "@tauri-apps/plugin-fs": path.resolve(__dirname, "src/mocks/fs.ts"),
       "@tauri-apps/plugin-notification": path.resolve(__dirname, "src/mocks/notification.ts"),
+      "@tauri-apps/plugin-opener": path.resolve(__dirname, "src/mocks/opener.ts"),
     },
+  },
+  optimizeDeps: {
+    include: [
+      "react-markdown",
+      "remark-gfm",
+      "remark-breaks",
+      "rehype-sanitize",
+    ],
+    exclude: [
+      "@tauri-apps/api",
+      "@tauri-apps/api/core",
+      "@tauri-apps/api/event",
+      "@tauri-apps/plugin-opener",
+    ],
   },
   server: {
     port: 5188,

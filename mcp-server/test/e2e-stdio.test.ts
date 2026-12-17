@@ -23,7 +23,7 @@ function resolveBundlePath(): string {
   return candidates[0];
 }
 
-const EXPECTED_TOOLS = [
+const EXPECTED_READ_TOOLS = [
   'analytics_get_cycle_pace',
   'analytics_get_focus_summary',
   'analytics_get_week_review_context',
@@ -34,6 +34,48 @@ const EXPECTED_TOOLS = [
   'plan_list_cycles',
   'plan_list_objectives',
   'plan_list_tasks',
+];
+
+const EXPECTED_DELETE_TOOLS = new Set([
+  'analytics_delete_review_draft',
+  'focus_delete_habit',
+  'plan_delete_cycle',
+  'plan_delete_key_result',
+  'plan_delete_objective',
+  'plan_delete_task',
+]);
+
+const EXPECTED_TOOLS = [
+  'analytics_delete_review_draft',
+  'analytics_get_cycle_pace',
+  'analytics_get_focus_summary',
+  'analytics_get_week_review_context',
+  'analytics_link_unlinked_tasks',
+  'analytics_list_weekly_reviews',
+  'analytics_save_review_draft',
+  'focus_create_habit',
+  'focus_delete_habit',
+  'focus_get_day_plan',
+  'focus_list_habits',
+  'focus_set_habit_tick',
+  'focus_update_day_plan',
+  'focus_update_habit',
+  'plan_clone_cycle',
+  'plan_create_cycle',
+  'plan_create_key_result',
+  'plan_create_objective',
+  'plan_create_task',
+  'plan_delete_cycle',
+  'plan_delete_key_result',
+  'plan_delete_objective',
+  'plan_delete_task',
+  'plan_get_task',
+  'plan_list_cycles',
+  'plan_list_objectives',
+  'plan_list_tasks',
+  'plan_update_key_result',
+  'plan_update_objective',
+  'plan_update_task',
 ];
 
 function createMultiChunkAutomergeBytes(): Uint8Array {
@@ -146,9 +188,10 @@ test('E2E stdio bundle serves all 10 read-only tools and 3 prompts over multi-ch
     );
 
     for (const tool of listedTools.tools) {
-      assert.equal(tool.annotations?.readOnlyHint, true, `${tool.name} missing readOnlyHint`);
-      assert.equal(tool.annotations?.destructiveHint, false, `${tool.name} destructiveHint must be false`);
-      assert.equal(tool.annotations?.idempotentHint, true, `${tool.name} idempotentHint must be true`);
+      const isRead = EXPECTED_READ_TOOLS.includes(tool.name);
+      const isDelete = EXPECTED_DELETE_TOOLS.has(tool.name);
+      assert.equal(tool.annotations?.readOnlyHint, isRead, `${tool.name} unexpected readOnlyHint`);
+      assert.equal(tool.annotations?.destructiveHint, isDelete, `${tool.name} unexpected destructiveHint`);
       assert.equal(tool.annotations?.openWorldHint, false, `${tool.name} openWorldHint must be false`);
       assert.ok(
         tool.inputSchema?.properties && Object.keys(tool.inputSchema.properties).length > 0,

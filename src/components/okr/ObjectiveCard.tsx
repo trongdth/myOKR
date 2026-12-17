@@ -49,8 +49,10 @@ export default function ObjectiveCard({
   const addKRInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    setRewardDraft(objective.reward || '');
-  }, [objective.reward]);
+    if (!editingReward) {
+      setRewardDraft(objective.reward || '');
+    }
+  }, [objective.reward, editingReward]);
 
   const saveReward = () => {
     const r = rewardDraft.trim();

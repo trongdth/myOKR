@@ -6,7 +6,7 @@ import {
   loadTimerState, saveTimerState, clearTimerState,
   playCompletionSound, sendNotification,
   requestNotificationPermission, DEFAULT_SETTINGS, completePomodoroForTask, recordSessionInHistory,
-  stampUpdatedAt, resolveSessionEndedAt, appendTask,
+  stampUpdatedAt, resolveSessionEndedAt, appendTask, applyTasksDiffInPlace,
   type PomodoroSettings, type SessionType, type PomodoroTask, type DailyRecord,
 } from '../../lib/pomodoro-storage';
 import { startAmbient, stopAmbient } from '../../lib/focus-music';
@@ -240,10 +240,24 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     tasksRef.current = tasks;
   }, [tasks]);
 
+  const activeTaskIdRef = useRef(activeTaskId);
+  useEffect(() => {
+    activeTaskIdRef.current = activeTaskId;
+  }, [activeTaskId]);
+
+  const refreshSeqRef = useRef(0);
+
   // Listen to background sync and reload the session data dynamically.
   useEffect(() => {
     async function refreshData() {
-      const s = await loadSettings();
+      const seq = ++refreshSeqRef.current;
+      const [s, loadedTasks, loadedHistory] = await Promise.all([
+        loadSettings(),
+        loadTasks(),
+        loadHistory(),
+      ]);
+      if (seq !== refreshSeqRef.current) return;
+
       setSettings(prev => (jsonEqual(prev, s) ? prev : s));
 
       if (!isRunning) {
@@ -255,13 +269,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      const loadedTasks = await loadTasks();
       setTasks(prev => (jsonEqual(prev, loadedTasks) ? prev : loadedTasks));
-      const loadedHistory = await loadHistory();
+      const curActiveId = activeTaskIdRef.current;
+      if (curActiveId && !loadedTasks.some(t => t.id === curActiveId && !t.isCompleted)) {
+        setActiveTaskId(null);
+        if (isRunningRef.current && sessionTypeRef.current === 'focus') {
+          setIsRunning(false);
+          sessionStartRef.current = null;
+          completionAtRef.current = null;
+          if (IS_TAURI) invoke('pause_timer').catch(console.error);
+        }
+      }
       setHistory(prev => (jsonEqual(prev, loadedHistory) ? prev : loadedHistory));
     }
 
-    const handleSync = () => { refreshData(); };
+    const handleSync = () => { void refreshData(); };
     window.addEventListener('myokr-data-synced', handleSync);
     return () => window.removeEventListener('myokr-data-synced', handleSync);
   }, [isRunning, settings.focusDuration, settings.shortBreakDuration, settings.longBreakDuration]);
@@ -738,8 +760,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const p = prev.find(x => x.id === t.id);
       return (!p || p !== t) ? stampUpdatedAt(t, now) : t;
     });
+    tasksRef.current = stamped;
     setTasks(stamped);
-    saveTasks(stamped).catch(console.error); // rule 3: act (setState) first, persist non-blocking
+    applyTasksDiffInPlace(prev, stamped).catch(console.error); // rule 3 + rule 11: act first, mutate in-place
   }, []);
 
   // Add one task IN PLACE (rule 11), not through handleTasksChange, which saves

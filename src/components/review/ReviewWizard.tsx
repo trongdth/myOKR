@@ -1,7 +1,12 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { Check } from 'lucide-react';
 import type { ReviewEntry, ReviewPrompt, WeeklyReview, KeyResult, Objective, OKRCycle } from '../../lib/okr-storage';
-import { getEffectiveCurrentValueAsOf, isDraftReview, findReviewForWeek, saveReviewDraft } from '../../lib/okr-storage';
+import {
+  getEffectiveCurrentValueAsOf,
+  isDraftReview,
+  findReviewForWeek,
+  mergeReviewDraftInPlace,
+} from '../../lib/okr-storage';
 import type { PomodoroTask, DailyRecord } from '../../lib/pomodoro-storage';
 import { computeWeekTaskPomos } from '../../lib/pomodoro-storage';
 import type { Habit } from '../../lib/habit-storage';
@@ -82,15 +87,10 @@ export default function ReviewWizard({
     return map;
   }, [cycleKRs, tasks, history, weekStart, weekEnd, focusDurationMinutes, habits, objectives, cycles]);
 
-  // Entries: an in-progress draft wins; otherwise values carry over from
-  // tasks (derived) and the KR itself (manual). Confidence starts unset so
-  // "N of M key results scored" is honest.
-  const initialEntries = useMemo<ReviewEntry[]>(() => {
-    if (draft && draft.entries.length > 0) return draft.entries;
+  const buildFreshEntries = (): ReviewEntry[] => {
     const completedReviews = reviews
       .filter(r => r.completedAt)
       .sort((a, b) => b.weekStartDate.localeCompare(a.weekStartDate));
-
     return cycleKRs.map(kr => {
       const lastEntry = completedReviews.flatMap(r => r.entries).find(e => e.keyResultId === kr.id);
       const isManual = kr.completionMode === 'manual' || !kr.completionMode;
@@ -106,6 +106,14 @@ export default function ReviewWizard({
         confidence: kr.confidence,
       };
     });
+  };
+
+  // Entries: an in-progress draft wins; otherwise values carry over from
+  // tasks (derived) and the KR itself (manual). Confidence starts unset so
+  // "N of M key results scored" is honest.
+  const initialEntries = useMemo<ReviewEntry[]>(() => {
+    if (draft && draft.entries.length > 0) return draft.entries;
+    return buildFreshEntries();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -140,23 +148,39 @@ export default function ReviewWizard({
   // would dirty a draft that must not be written.
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
+  const promptsRef = useRef(prompts);
+  promptsRef.current = prompts;
+  const editSeqRef = useRef(0);
+  const dirtyEntryRevRef = useRef<Map<string, number>>(new Map());
+  const dirtyPromptRevRef = useRef<Map<string, number>>(new Map());
+  const dirtyDerivedRevRef = useRef<Map<string, number>>(new Map());
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const [autosaveTick, setAutosaveTick] = useState(0);
+  const lastSavedDraftSigRef = useRef<string | null>(
+    draft ? JSON.stringify({ entries: draft.entries, prompts: draft.prompts ?? [] }) : null,
+  );
   useEffect(() => {
     if (readOnly) return;
     const prev = entriesRef.current;
     let changed = false;
+    const changedDerivedIds: string[] = [];
     const next = prev.map(entry => {
       const derived = derivedValues.get(entry.keyResultId);
       if (!derived) return entry;
       if (entry.currentValue === derived.currentValue && entry.previousValue === derived.previousValue) return entry;
       changed = true;
+      changedDerivedIds.push(entry.keyResultId);
       return { ...entry, currentValue: derived.currentValue, previousValue: derived.previousValue };
     });
     if (!changed) return;
-    // The draft must carry the recomputed numbers too, or a reload would
-    // restore the stale ones.
-    dirtyRef.current = true;
+    // Only refresh an already-persisted draft; avoid creating or resurrecting
+    // a deleted draft solely from an external task/habit sync.
+    if (draftRef.current !== null) {
+      for (const id of changedDerivedIds) dirtyDerivedRevRef.current.set(id, ++editSeqRef.current);
+      dirtyRef.current = true;
+    }
     setEntries(next);
-  }, [derivedValues]);
+  }, [derivedValues, readOnly]);
 
   const glance = useMemo(() => computeWeekGlance(insightsInput), [insightsInput]);
   const moves = useMemo(() => computeKrMoves(insightsInput), [insightsInput]);
@@ -211,63 +235,194 @@ export default function ReviewWizard({
 
   // ===== autosave (debounced; fire-and-forget per persistence rule 3) =====
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [externalDeleteNotice, setExternalDeleteNotice] = useState(false);
   const dirtyRef = useRef(false);
   const draftRef = useRef<WeeklyReview | null>(draft);
+  const persistedDraftExistsRef = useRef<boolean>(draft !== null);
   const timerRef = useRef<number | undefined>(undefined);
+  const externalResetGenRef = useRef(0);
 
   // Latest state for the unmount flush (refs stay fresh across renders).
   const latestRef = useRef({ entries, prompts, pomodoroStats, weekStart, weekEnd, cycleId });
   latestRef.current = { entries, prompts, pomodoroStats, weekStart, weekEnd, cycleId };
 
+  // Reconcile external draft changes / deletions arriving via `myokr-data-synced`
+  // without clobbering locally edited entries or prompts (and without resurrecting deleted drafts).
+  useEffect(() => {
+    if (readOnly) return;
+    const incomingSig = draft ? JSON.stringify({ entries: draft.entries, prompts: draft.prompts ?? [] }) : null;
+    if (incomingSig === lastSavedDraftSigRef.current) return;
+    lastSavedDraftSigRef.current = incomingSig;
+
+    if (!draft) {
+      const hadUserDirty = dirtyEntryRevRef.current.size > 0 || dirtyPromptRevRef.current.size > 0;
+      const hadPersistedDraft = persistedDraftExistsRef.current;
+      externalResetGenRef.current += 1;
+      persistedDraftExistsRef.current = false;
+      draftRef.current = null;
+      dirtyRef.current = false;
+      dirtyEntryRevRef.current.clear();
+      dirtyPromptRevRef.current.clear();
+      dirtyDerivedRevRef.current.clear();
+      window.clearTimeout(timerRef.current);
+      setSaveState('idle');
+      if (hadUserDirty && hadPersistedDraft) {
+        setExternalDeleteNotice(true);
+      } else {
+        setExternalDeleteNotice(false);
+        setEntries(buildFreshEntries());
+        setPrompts(buildReflectPrompts(insightsInput));
+      }
+      return;
+    }
+
+    setExternalDeleteNotice(false);
+    persistedDraftExistsRef.current = true;
+    draftRef.current = draft;
+    const curEntryMap = new Map(entriesRef.current.map(e => [e.keyResultId, e]));
+    const rebasedEntries = draft.entries.map(e => {
+      if (dirtyEntryRevRef.current.has(e.keyResultId) && curEntryMap.has(e.keyResultId)) {
+        return curEntryMap.get(e.keyResultId)!;
+      }
+      const derived = derivedValues.get(e.keyResultId);
+      if (derived && (e.currentValue !== derived.currentValue || e.previousValue !== derived.previousValue)) {
+        dirtyDerivedRevRef.current.set(e.keyResultId, ++editSeqRef.current);
+        dirtyRef.current = true;
+        return { ...e, currentValue: derived.currentValue, previousValue: derived.previousValue };
+      }
+      return e;
+    });
+    const curPromptMap = new Map(promptsRef.current.map(p => [p.id, p]));
+    const incomingPrompts = draft.prompts && draft.prompts.length > 0 ? draft.prompts : promptsRef.current;
+    const rebasedPrompts = incomingPrompts.map(p =>
+      dirtyPromptRevRef.current.has(p.id) && curPromptMap.has(p.id)
+        ? curPromptMap.get(p.id)!
+        : p,
+    );
+    if (
+      dirtyEntryRevRef.current.size === 0 &&
+      dirtyPromptRevRef.current.size === 0 &&
+      dirtyDerivedRevRef.current.size === 0
+    ) {
+      dirtyRef.current = false;
+    }
+    setEntries(rebasedEntries);
+    setPrompts(rebasedPrompts);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, readOnly]);
+
   useEffect(() => {
     if (readOnly || !dirtyRef.current) return;
     setSaveState('saving');
     window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(async () => {
-      // Read through latestRef: pomodoroStats can change without entries
-      // changing (linking sessions to a manual KR), and a closure-captured
-      // value would persist stale stats into the draft.
-      const l = latestRef.current;
-      const next: WeeklyReview = {
-        id: draftRef.current?.id ?? `draft-${l.weekStart}`,
-        weekStartDate: l.weekStart,
-        weekEndDate: l.weekEnd,
-        cycleId: l.cycleId,
-        entries: l.entries,
-        prompts: l.prompts,
-        pomodoroStats: l.pomodoroStats,
-      };
-      draftRef.current = next;
-      try {
-        await saveReviewDraft(next);
-        dirtyRef.current = false;
-        setSaveState('saved');
-        onDraftSaved?.();
-      } catch (err) {
-        // Persistence rule 3: non-fatal, but never silent.
-        console.error('review draft autosave failed', err);
-        setSaveState('idle');
-      }
+    timerRef.current = window.setTimeout(() => {
+      const scheduledResetGen = externalResetGenRef.current;
+      saveChainRef.current = saveChainRef.current.then(async () => {
+        if (readOnly || !dirtyRef.current || scheduledResetGen !== externalResetGenRef.current) return;
+        // Read through latestRef at execution time so queued saves persist the freshest values.
+        const l = latestRef.current;
+        const requireExisting = persistedDraftExistsRef.current;
+        const next: WeeklyReview = {
+          id: draftRef.current?.id ?? `draft-${l.weekStart}`,
+          weekStartDate: l.weekStart,
+          weekEndDate: l.weekEnd,
+          cycleId: l.cycleId,
+          entries: l.entries,
+          prompts: l.prompts,
+          pomodoroStats: l.pomodoroStats,
+        };
+        const snapEntries = new Map(dirtyEntryRevRef.current);
+        const snapPrompts = new Map(dirtyPromptRevRef.current);
+        const snapDerived = new Map(dirtyDerivedRevRef.current);
+        try {
+          const { review: saved, deletedExternally } = await mergeReviewDraftInPlace(
+            next,
+            new Set(snapEntries.keys()),
+            new Set(snapPrompts.keys()),
+            new Set(snapDerived.keys()),
+            { requireExisting },
+          );
+          if (deletedExternally) {
+            externalResetGenRef.current += 1;
+            persistedDraftExistsRef.current = false;
+            draftRef.current = null;
+            lastSavedDraftSigRef.current = null;
+            dirtyRef.current = false;
+            dirtyEntryRevRef.current.clear();
+            dirtyPromptRevRef.current.clear();
+            dirtyDerivedRevRef.current.clear();
+            window.clearTimeout(timerRef.current);
+            setSaveState('idle');
+            setExternalDeleteNotice(true);
+            return;
+          }
+          if (saved) {
+            persistedDraftExistsRef.current = true;
+            draftRef.current = saved;
+            lastSavedDraftSigRef.current = JSON.stringify({ entries: saved.entries, prompts: saved.prompts ?? [] });
+          }
+          const clearUnmodified = (target: Map<string, number>, snap: ReadonlyMap<string, number>) => {
+            for (const [id, rev] of snap) {
+              if (target.get(id) === rev) target.delete(id);
+            }
+          };
+          clearUnmodified(dirtyEntryRevRef.current, snapEntries);
+          clearUnmodified(dirtyPromptRevRef.current, snapPrompts);
+          clearUnmodified(dirtyDerivedRevRef.current, snapDerived);
+          const stillDirty =
+            dirtyEntryRevRef.current.size > 0 ||
+            dirtyPromptRevRef.current.size > 0 ||
+            dirtyDerivedRevRef.current.size > 0;
+          dirtyRef.current = stillDirty;
+          if (stillDirty) {
+            setSaveState('saving');
+            setAutosaveTick(t => t + 1);
+          } else {
+            setSaveState('saved');
+          }
+          onDraftSaved?.();
+        } catch (err) {
+          // Persistence rule 3: non-fatal, but never silent.
+          console.error('review draft autosave failed', err);
+          setSaveState('idle');
+        }
+      });
     }, 1000);
     return () => window.clearTimeout(timerRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entries, prompts]);
+  }, [entries, prompts, autosaveTick]);
 
   // Week switch / unmount with pending edits: flush instead of dropping the
   // last keystroke (the debounce effect's cleanup only cancels the timer).
   useEffect(() => () => {
     if (!dirtyRef.current) return;
     dirtyRef.current = false;
+    const scheduledResetGen = externalResetGenRef.current;
+    const requireExisting = persistedDraftExistsRef.current;
+    const snapEntries = new Set(dirtyEntryRevRef.current.keys());
+    const snapPrompts = new Set(dirtyPromptRevRef.current.keys());
+    const snapDerived = new Set(dirtyDerivedRevRef.current.keys());
     const l = latestRef.current;
-    saveReviewDraft({
-      id: draftRef.current?.id ?? `draft-${l.weekStart}`,
-      weekStartDate: l.weekStart,
-      weekEndDate: l.weekEnd,
-      cycleId: l.cycleId,
-      entries: l.entries,
-      prompts: l.prompts,
-      pomodoroStats: l.pomodoroStats,
-    }).then(() => onDraftSaved?.()).catch(err => {
+    saveChainRef.current.then(async () => {
+      if (scheduledResetGen !== externalResetGenRef.current) return null;
+      return await mergeReviewDraftInPlace(
+        {
+          id: draftRef.current?.id ?? `draft-${l.weekStart}`,
+          weekStartDate: l.weekStart,
+          weekEndDate: l.weekEnd,
+          cycleId: l.cycleId,
+          entries: l.entries,
+          prompts: l.prompts,
+          pomodoroStats: l.pomodoroStats,
+        },
+        snapEntries,
+        snapPrompts,
+        snapDerived,
+        { requireExisting },
+      );
+    }).then((res) => {
+      if (res?.review) onDraftSaved?.();
+    }).catch(err => {
       // Persistence rule 3: non-fatal, but never silent.
       console.error('review draft flush failed', err);
     });
@@ -275,11 +430,15 @@ export default function ReviewWizard({
   }, []);
 
   const updateEntry = (keyResultId: string, updated: ReviewEntry) => {
+    dirtyEntryRevRef.current.set(keyResultId, ++editSeqRef.current);
     dirtyRef.current = true;
+    setExternalDeleteNotice(false);
     setEntries(prev => prev.map(e => e.keyResultId === keyResultId ? updated : e));
   };
   const updatePrompt = (promptId: string, answer: string) => {
+    dirtyPromptRevRef.current.set(promptId, ++editSeqRef.current);
     dirtyRef.current = true;
+    setExternalDeleteNotice(false);
     setPrompts(prev => prev.map(p => p.id === promptId ? { ...p, answer } : p));
   };
 
@@ -411,6 +570,12 @@ export default function ReviewWizard({
               {saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? 'Saved just now' : 'Nothing to save yet'}
             </span>
           </div>
+
+          {externalDeleteNotice && (
+            <div className="rw-external-delete-notice" role="status">
+              This draft was deleted externally. Edit any field to start a new draft.
+            </div>
+          )}
 
           {currentStep === 0 && (
             <WeekAtAGlance

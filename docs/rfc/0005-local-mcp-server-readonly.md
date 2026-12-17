@@ -66,7 +66,7 @@ Expose three read-only prompt templates so AI clients can launch common workflow
 
 ## 6. Settled decisions (from `/grilling` & adversarial reviews)
 
-1. **Live `TodayPlan` read parity:** RFC 0005 remains strictly disk-only (`source: "disk_ranked"`). Live `localStorage` `TodayPlan` / `Active Task` parity is deferred to the [RFC 0006](./0006-local-mcp-write-bridge.md) local bridge.
+1. **Live `TodayPlan` read parity:** RFC 0005 disk mode remains strictly read-only (`source: "disk_ranked"`). Live `localStorage` `TodayPlan` / `Active Task` parity (`source: "live_bridge"` via `GET /v1/state/focus`) is provided by [RFC 0006](./0006-local-mcp-write-bridge.md) when the local bridge is active, falling back cleanly to `disk_ranked` when closed.
 2. **Task `Notes` truncation:** `plan_list_tasks` returns `hasNotes`, `notesLength`, and a 180-character `notesPreview`, while `plan_get_task` returns full `notes` capped by `notesMaxChars` (default `16,000`, max `32,000`).
 3. **Default `plan_list_tasks` scope:** When `cycleId` and `cycleScope` are omitted, `plan_list_tasks` defaults to `cycleScope: "all"` (matching Plan UI's unfiltered open/Done views); passing `cycleId` defaults to `"exact_cycle"`, and `"active_and_rolled_over"` remains available explicitly.
 3. **Pure-module extraction boundary:** Shared pure modules, normalizers, and types live inside `src/lib/` (re-exported by storage wrappers) and are guarded at compile time by a DOM-free `tsconfig.pure.json` (`"lib": ["ES2020"]`).
