@@ -46,3 +46,6 @@ TODO/
 # Playwright artifacts (CI uploads them on failure; never commit)
 test-results/
 playwright-report/
+
+# Generated Tauri sidecar binaries (rebuilt by the Tauri dev/build hooks)
+src-tauri/binaries/

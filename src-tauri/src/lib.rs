@@ -772,6 +772,7 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_fs::init());
 
     #[cfg(target_os = "macos")]
@@ -835,7 +836,8 @@ pub fn run() {
             mcp_bridge::mcp_bridge_stop,
             mcp_bridge::mcp_bridge_status,
             mcp_bridge::mcp_rotate_token,
-            mcp_bridge::mcp_set_delete_enabled
+            mcp_bridge::mcp_set_delete_enabled,
+            mcp_bridge::mcp_get_runtime_info
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

@@ -12,7 +12,12 @@ interface SettingsHeaderProps {
  * "Connected" chip on Cloud sync when Dropbox credentials are active.
  */
 export function SettingsHeader({ active, isConnected }: SettingsHeaderProps) {
-  const title = active === 'session-defaults' ? 'Session defaults' : 'Cloud sync';
+  const title =
+    active === 'session-defaults'
+      ? 'Session defaults'
+      : active === 'sync'
+        ? 'Cloud sync'
+        : 'AI & MCP';
 
   return (
     <div className="tasks-view-header settings-header">
@@ -64,6 +69,13 @@ export default function SettingsTabStrip({
           {isConnected && active !== 'sync' && (
             <span className="settings-tab-dot" aria-label="Connected" title="Connected" />
           )}
+        </button>
+        <button
+          type="button"
+          className={`plan-tab${active === 'mcp' ? ' active' : ''}`}
+          onClick={() => onSelectTab('mcp')}
+        >
+          <span>AI &amp; MCP</span>
         </button>
       </div>
       <span className="plan-cycle-week settings-strip-meta">

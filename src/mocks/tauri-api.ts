@@ -23,6 +23,19 @@ interface MockBridgeState {
   pending: Map<string, MockPendingRequest>;
 }
 
+interface MockMcpRuntimeInfo {
+  platform: string;
+  available: boolean;
+  unavailableReason: string | null;
+  serverPath: string;
+  dataPath: string;
+  launch: {
+    command: string;
+    args: string[];
+    env: Record<string, string>;
+  } | null;
+}
+
 interface MockTauriRuntimeState {
   listeners: Record<string, Array<(event: TauriEvent) => void>>;
   // Test-configured `get_timer_state` return: `[remaining_secs, is_running,
@@ -35,6 +48,9 @@ interface MockTauriRuntimeState {
   // the suspended-webview race where a response resolves after the JS thread
   // was blocked (e.g. by an Automerge write) past a session transition.
   mockTimerStateDelayMs: number | null;
+  mockMcpStatusDelayMs: number | null;
+  mockMcpRuntimeInfo: MockMcpRuntimeInfo;
+  mockCommandFailures: Record<string, string | null>;
   bridge: MockBridgeState;
 }
 
@@ -46,6 +62,22 @@ function getSharedMockState(): MockTauriRuntimeState {
       listeners: {},
       mockTimerState: null,
       mockTimerStateDelayMs: null,
+      mockMcpStatusDelayMs: null,
+      mockMcpRuntimeInfo: {
+        platform: 'macos',
+        available: true,
+        unavailableReason: null,
+        serverPath: '/Applications/myOKR.app/Contents/MacOS/myokr-mcp',
+        dataPath: '/Users/test/Library/Application Support/com.trongdth.myokr/myokr-data.automerge',
+        launch: {
+          command: '/Applications/myOKR.app/Contents/MacOS/myokr-mcp',
+          args: [],
+          env: {
+            MYOKR_DATA_PATH: '/Users/test/Library/Application Support/com.trongdth.myokr/myokr-data.automerge',
+          },
+        },
+      },
+      mockCommandFailures: {},
       bridge: {
         channel: null,
         running: false,
@@ -63,6 +95,16 @@ function getSharedMockState(): MockTauriRuntimeState {
 const sharedState = getSharedMockState();
 const listeners = sharedState.listeners;
 const mockBridgeState = sharedState.bridge;
+
+function currentBridgeStatus() {
+  return {
+    running: mockBridgeState.running,
+    port: mockBridgeState.port,
+    deleteEnabled: mockBridgeState.deleteEnabled,
+    lastRequestEpochMs: mockBridgeState.lastRequestEpochMs,
+    bridgePath: mockBridgeState.running ? '/mock/com.trongdth.myokr.bridge/mcp-bridge.json' : null,
+  };
+}
 
 export class Channel<T = unknown> {
   onmessage?: (response: T) => void;
@@ -98,7 +140,10 @@ function installMockMcpHelpers(): void {
         });
       }, timeoutMs);
       mockBridgeState.pending.set(envelope.requestId, { resolve, timer });
-      mockBridgeState.channel!.onmessage!(envelope);
+      mockBridgeState.channel!.onmessage!({
+        ...envelope,
+        deleteEnabled: envelope.deleteEnabled ?? mockBridgeState.deleteEnabled,
+      });
     });
   };
   window.__resetMockMcpBridge = () => {
@@ -109,6 +154,31 @@ function installMockMcpHelpers(): void {
     mockBridgeState.port = null;
     mockBridgeState.deleteEnabled = false;
     mockBridgeState.lastRequestEpochMs = 0;
+    sharedState.mockCommandFailures = {};
+    sharedState.mockMcpStatusDelayMs = null;
+  };
+  window.__setMockMcpRuntimeInfo = (patch) => {
+    Object.assign(sharedState.mockMcpRuntimeInfo, patch);
+    if (patch.available === false) {
+      sharedState.mockMcpRuntimeInfo.unavailableReason = patch.unavailableReason ?? 'server_missing';
+      sharedState.mockMcpRuntimeInfo.launch = null;
+    } else if (patch.available === true) {
+      sharedState.mockMcpRuntimeInfo.unavailableReason = null;
+      sharedState.mockMcpRuntimeInfo.launch = {
+        command: sharedState.mockMcpRuntimeInfo.serverPath,
+        args: [],
+        env: { MYOKR_DATA_PATH: sharedState.mockMcpRuntimeInfo.dataPath },
+      };
+    }
+  };
+  window.__setMockMcpCommandFailure = (cmd, message) => {
+    sharedState.mockCommandFailures[cmd] = message;
+  };
+  window.__setMockMcpDeleteEnabled = (enabled) => {
+    mockBridgeState.deleteEnabled = enabled;
+  };
+  window.__delayNextMcpStatusResponse = (ms) => {
+    sharedState.mockMcpStatusDelayMs = ms;
   };
 }
 
@@ -125,6 +195,9 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     }
     window.__tauriInvokeCalls.push({ cmd, args });
   }
+
+  const commandFailure = sharedState.mockCommandFailures[cmd];
+  if (commandFailure) throw new Error(commandFailure);
 
   if (cmd === 'mcp_webview_ready') {
     mockBridgeState.channel = (args?.channel as Channel<any>) ?? null;
@@ -143,59 +216,43 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     return undefined;
   }
   if (cmd === 'mcp_bridge_start') {
+    if (mockBridgeState.running) return currentBridgeStatus();
     mockBridgeState.running = true;
     mockBridgeState.port = mockBridgeState.port ?? 45900;
-    if (typeof args?.deleteEnabled === 'boolean') {
-      mockBridgeState.deleteEnabled = args.deleteEnabled;
-    }
-    return {
-      running: true,
-      port: mockBridgeState.port,
-      deleteEnabled: mockBridgeState.deleteEnabled,
-      lastRequestEpochMs: mockBridgeState.lastRequestEpochMs,
-      bridgePath: '/mock/com.trongdth.myokr.bridge/mcp-bridge.json',
-    };
+    mockBridgeState.deleteEnabled = false;
+    mockBridgeState.lastRequestEpochMs = 0;
+    return currentBridgeStatus();
   }
   if (cmd === 'mcp_bridge_stop') {
     mockBridgeState.running = false;
     mockBridgeState.port = null;
-    return {
-      running: false,
-      port: null,
-      deleteEnabled: mockBridgeState.deleteEnabled,
-      lastRequestEpochMs: mockBridgeState.lastRequestEpochMs,
-      bridgePath: null,
-    };
+    mockBridgeState.deleteEnabled = false;
+    return currentBridgeStatus();
   }
   if (cmd === 'mcp_bridge_status') {
-    return {
-      running: mockBridgeState.running,
-      port: mockBridgeState.port,
-      deleteEnabled: mockBridgeState.deleteEnabled,
-      lastRequestEpochMs: mockBridgeState.lastRequestEpochMs,
-      bridgePath: mockBridgeState.running ? '/mock/com.trongdth.myokr.bridge/mcp-bridge.json' : null,
-    };
+    if (sharedState.mockMcpStatusDelayMs !== null) {
+      const delay = sharedState.mockMcpStatusDelayMs;
+      sharedState.mockMcpStatusDelayMs = null;
+      return new Promise((resolve) => {
+        setTimeout(() => resolve(currentBridgeStatus()), delay);
+      });
+    }
+    return currentBridgeStatus();
   }
   if (cmd === 'mcp_rotate_token') {
-    return {
-      running: mockBridgeState.running,
-      port: mockBridgeState.port,
-      deleteEnabled: mockBridgeState.deleteEnabled,
-      lastRequestEpochMs: mockBridgeState.lastRequestEpochMs,
-      bridgePath: mockBridgeState.running ? '/mock/com.trongdth.myokr.bridge/mcp-bridge.json' : null,
-    };
+    if (!mockBridgeState.running) throw new Error('Local MCP bridge is not running.');
+    return currentBridgeStatus();
   }
   if (cmd === 'mcp_set_delete_enabled') {
-    if (typeof args?.enabled === 'boolean') {
-      mockBridgeState.deleteEnabled = args.enabled;
+    const enabled = args?.enabled === true;
+    if (enabled && !mockBridgeState.running) {
+      throw new Error('Local MCP bridge is not running.');
     }
-    return {
-      running: mockBridgeState.running,
-      port: mockBridgeState.port,
-      deleteEnabled: mockBridgeState.deleteEnabled,
-      lastRequestEpochMs: mockBridgeState.lastRequestEpochMs,
-      bridgePath: mockBridgeState.running ? '/mock/com.trongdth.myokr.bridge/mcp-bridge.json' : null,
-    };
+    mockBridgeState.deleteEnabled = enabled;
+    return currentBridgeStatus();
+  }
+  if (cmd === 'mcp_get_runtime_info') {
+    return JSON.parse(JSON.stringify(sharedState.mockMcpRuntimeInfo)) as MockMcpRuntimeInfo;
   }
   if (cmd === 'get_timer_state') {
     if (sharedState.mockTimerStateDelayMs === null) return sharedState.mockTimerState ?? undefined;

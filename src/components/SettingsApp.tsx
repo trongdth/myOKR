@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import SyncApp from './SyncApp';
 import SessionDefaultsApp from './SessionDefaultsApp';
+import McpSettingsApp from './McpSettingsApp';
 import SettingsTabStrip, { SettingsHeader } from './settings/SettingsTabStrip';
 import { DROPBOX_KEYS, loadCredentials } from '../lib/credential-store';
 import { tauriCredentialStore } from '../lib/tauri-credential-adapter';
@@ -37,7 +38,7 @@ export default function SettingsApp() {
   useEffect(() => {
     const handleRequestedTab = (e: Event) => {
       const requested = (e as CustomEvent<SettingsTab>).detail;
-      if (requested === 'session-defaults' || requested === 'sync') {
+      if (requested === 'session-defaults' || requested === 'sync' || requested === 'mcp') {
         setSessionSettingsTab(requested);
         setActiveTab(requested);
       }
@@ -62,6 +63,7 @@ export default function SettingsApp() {
         />
         {activeTab === 'session-defaults' && <SessionDefaultsApp />}
         {activeTab === 'sync' && <SyncApp />}
+        {activeTab === 'mcp' && <McpSettingsApp />}
       </div>
     </div>
   );

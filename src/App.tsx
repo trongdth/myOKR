@@ -12,11 +12,7 @@ import SessionWidget from './components/session/SessionWidget';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { loadWalkthroughState, saveWalkthroughState, shouldShowWalkthrough, type WalkthroughState } from './lib/okr-storage';
 import { flushAutomergeQueue } from './lib/automerge-storage';
-import {
-  MCP_ALLOW_DELETE_KEY,
-  MCP_BRIDGE_ENABLED_KEY,
-  ensureMcpBridgeHandler,
-} from './lib/mcp-write-handler';
+import { initMcpBridgeController } from './lib/mcp-bridge-controller';
 import { resolveSettingsTabTarget, requestSettingsTab, clearPendingObjectiveFocus } from './lib/navigation';
 import { Target, BarChart2, Settings as SettingsIcon, ChevronRight, ChevronDown, HelpCircle, Clock } from 'lucide-react';
 import { LogoMark } from './components/shared/LogoMark';
@@ -52,6 +48,7 @@ export function migrateSection(legacy: string | null): Section {
     case 'sync': return 'settings';
     case 'cloud sync': return 'settings';
     case 'session-defaults': return 'settings';
+    case 'mcp': return 'settings';
     case 'settings': return 'settings';
     case 'help': return 'help';
     default:
@@ -208,17 +205,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void ensureMcpBridgeHandler();
-    try {
-      if (localStorage.getItem(MCP_BRIDGE_ENABLED_KEY) === 'true') {
-        const deleteEnabled = localStorage.getItem(MCP_ALLOW_DELETE_KEY) === 'true';
-        void invoke('mcp_bridge_start', { deleteEnabled }).catch((err) => {
-          console.warn('[mcp-bridge] Failed to auto-start bridge:', err);
-        });
-      }
-    } catch {
-      // localStorage may be restricted in non-persistent preview contexts
-    }
+    void initMcpBridgeController();
   }, []);
 
   useEffect(() => {

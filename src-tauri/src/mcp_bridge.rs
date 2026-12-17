@@ -30,6 +30,7 @@ const MAX_CONCURRENT_CONNS: usize = 32;
 const RATE_WINDOW_SECS: u64 = 60;
 const MAX_WRITES_PER_MIN: usize = 30;
 const MAX_CREATES_PER_MIN: usize = 10;
+const AUTOMERGE_FILENAME: &str = "myokr-data.automerge";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -42,6 +43,7 @@ pub struct BridgeEnvelope {
     pub op: String,
     pub params: Value,
     pub idempotency_key: Option<String>,
+    pub delete_enabled: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -63,6 +65,25 @@ pub struct BridgeStatusDto {
     pub delete_enabled: bool,
     pub last_request_epoch_ms: u64,
     pub bridge_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpLaunchSpec {
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpRuntimeInfoDto {
+    pub platform: String,
+    pub available: bool,
+    pub unavailable_reason: Option<String>,
+    pub server_path: String,
+    pub data_path: String,
+    pub launch: Option<McpLaunchSpec>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -234,7 +255,6 @@ struct BridgeInner {
     running: Option<RunningBridge>,
     last_request_ms: Arc<AtomicU64>,
     last_bridge_path: Option<PathBuf>,
-    delete_enabled_pref: bool,
     app_nap: app_nap::Controller,
 }
 
@@ -251,7 +271,6 @@ impl Default for McpBridgeState {
                 running: None,
                 last_request_ms: Arc::new(AtomicU64::new(0)),
                 last_bridge_path: None,
-                delete_enabled_pref: false,
                 app_nap: app_nap::Controller::new(),
             }),
         }
@@ -417,6 +436,81 @@ fn lock_path_for(bridge_path: &Path) -> PathBuf {
         .unwrap_or_else(|| "mcp-bridge".into());
     name.push(".lock");
     bridge_path.with_file_name(name)
+}
+
+fn sidecar_path_for(current_exe: &Path) -> PathBuf {
+    let exe_dir = current_exe.parent().unwrap_or_else(|| Path::new(""));
+    let base_dir = if exe_dir.ends_with("deps") {
+        exe_dir.parent().unwrap_or(exe_dir)
+    } else {
+        exe_dir
+    };
+    let filename = if cfg!(windows) {
+        "myokr-mcp.exe"
+    } else {
+        "myokr-mcp"
+    };
+    base_dir.join(filename)
+}
+
+fn is_runnable_file(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn runtime_info_for(current_exe: &Path, data_dir: &Path) -> McpRuntimeInfoDto {
+    let server_path = sidecar_path_for(current_exe);
+    let server_path_string = server_path.to_string_lossy().into_owned();
+    let data_path_string = data_dir.join(AUTOMERGE_FILENAME).to_string_lossy().into_owned();
+
+    if !is_runnable_file(&server_path) {
+        return McpRuntimeInfoDto {
+            platform: std::env::consts::OS.into(),
+            available: false,
+            unavailable_reason: Some("server_missing".into()),
+            server_path: server_path_string,
+            data_path: data_path_string,
+            launch: None,
+        };
+    }
+
+    let mut env = HashMap::new();
+    env.insert("MYOKR_DATA_PATH".into(), data_path_string.clone());
+    McpRuntimeInfoDto {
+        platform: std::env::consts::OS.into(),
+        available: true,
+        unavailable_reason: None,
+        server_path: server_path_string.clone(),
+        data_path: data_path_string,
+        launch: Some(McpLaunchSpec {
+            command: server_path_string,
+            args: Vec::new(),
+            env,
+        }),
+    }
+}
+
+#[tauri::command]
+pub fn mcp_get_runtime_info(app: AppHandle) -> Result<McpRuntimeInfoDto, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve myOKR app data directory: {e}"))?;
+    let current_exe = std::env::current_exe()
+        .map_err(|e| format!("Failed to resolve the myOKR executable path: {e}"))?;
+    Ok(runtime_info_for(&current_exe, &data_dir))
 }
 
 fn ensure_private_dir(dir: &Path) -> Result<(), String> {
@@ -776,6 +870,7 @@ async fn forward_to_webview(
     params: Value,
     idempotency_key: Option<String>,
 ) -> Response<Full<Bytes>> {
+    let delete_enabled = cfg.shared.lock().unwrap().delete_enabled;
     let channel = {
         let guard = cfg.channel.lock().unwrap();
         guard.clone()
@@ -823,6 +918,7 @@ async fn forward_to_webview(
         op,
         params,
         idempotency_key,
+        delete_enabled,
     };
 
     if let Err(e) = channel.send(envelope) {
@@ -936,7 +1032,7 @@ fn status_from_inner(inner: &BridgeInner) -> BridgeStatusDto {
         None => BridgeStatusDto {
             running: false,
             port: None,
-            delete_enabled: inner.delete_enabled_pref,
+            delete_enabled: false,
             last_request_epoch_ms: inner.last_request_ms.load(Ordering::Relaxed),
             bridge_path: inner
                 .last_bridge_path
@@ -977,31 +1073,13 @@ pub fn mcp_read_response(state: State<'_, Arc<McpBridgeState>>, response: Bridge
 pub async fn mcp_bridge_start(
     app: AppHandle,
     state: State<'_, Arc<McpBridgeState>>,
-    delete_enabled: Option<bool>,
 ) -> Result<BridgeStatusDto, String> {
     let bridge_path = resolve_bridge_path(&app)?;
     let lock_path = lock_path_for(&bridge_path);
 
     {
-        let mut inner = state.inner.lock().unwrap();
-        if let Some(del) = delete_enabled {
-            inner.delete_enabled_pref = del;
-        }
-        if let Some(running) = &inner.running {
-            let mut auth = running.auth.lock().unwrap();
-            if auth.delete_enabled != inner.delete_enabled_pref {
-                auth.delete_enabled = inner.delete_enabled_pref;
-                let file_payload = DiscoveryFile {
-                    version: 1,
-                    port: running.port,
-                    pid: std::process::id(),
-                    instance_id: running.instance_id.clone(),
-                    token: auth.token_hex.clone(),
-                    delete_enabled: auth.delete_enabled,
-                };
-                write_discovery_atomic(&running.bridge_path, &file_payload)?;
-            }
-            drop(auth);
+        let inner = state.inner.lock().unwrap();
+        if inner.running.is_some() {
             return Ok(status_from_inner(&inner));
         }
     }
@@ -1024,17 +1102,17 @@ pub async fn mcp_bridge_start(
     let token_hex = bytes_to_hex(&token_bytes);
     let instance_id = bytes_to_hex(&random_bytes::<16>()?);
 
-    let (channel, pending, last_request_ms, del_pref) = {
+    let (channel, pending, last_request_ms) = {
         let mut inner = state.inner.lock().unwrap();
         if inner.running.is_some() {
             return Ok(status_from_inner(&inner));
         }
         inner.last_bridge_path = Some(bridge_path.clone());
+        inner.last_request_ms.store(0, Ordering::Relaxed);
         (
             inner.channel.clone(),
             inner.pending.clone(),
             inner.last_request_ms.clone(),
-            inner.delete_enabled_pref,
         )
     };
 
@@ -1044,7 +1122,7 @@ pub async fn mcp_bridge_start(
         pid: std::process::id(),
         instance_id: instance_id.clone(),
         token: token_hex.clone(),
-        delete_enabled: del_pref,
+        delete_enabled: false,
     };
     if let Err(e) = write_discovery_atomic(&bridge_path, &discovery) {
         let _ = fs::remove_file(&lock_path);
@@ -1054,7 +1132,7 @@ pub async fn mcp_bridge_start(
     let auth = Arc::new(Mutex::new(MutableAuthState {
         token_hex,
         token_bytes,
-        delete_enabled: del_pref,
+        delete_enabled: false,
     }));
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
@@ -1087,6 +1165,10 @@ pub async fn mcp_bridge_start(
 
 #[tauri::command]
 pub fn mcp_bridge_stop(state: State<'_, Arc<McpBridgeState>>) -> Result<BridgeStatusDto, String> {
+    Ok(stop_bridge(&state))
+}
+
+fn stop_bridge(state: &McpBridgeState) -> BridgeStatusDto {
     let mut inner = state.inner.lock().unwrap();
     if let Some(mut running) = inner.running.take() {
         if let Some(tx) = running.shutdown_tx.take() {
@@ -1098,7 +1180,7 @@ pub fn mcp_bridge_stop(state: State<'_, Arc<McpBridgeState>>) -> Result<BridgeSt
     inner.app_nap.set_active(false);
     // Cancel any pending requests immediately instead of waiting 15s.
     inner.pending.lock().unwrap().clear();
-    Ok(status_from_inner(&inner))
+    status_from_inner(&inner)
 }
 
 #[tauri::command]
@@ -1138,24 +1220,41 @@ pub fn mcp_set_delete_enabled(
     state: State<'_, Arc<McpBridgeState>>,
     enabled: bool,
 ) -> Result<BridgeStatusDto, String> {
-    let mut inner = state.inner.lock().unwrap();
-    inner.delete_enabled_pref = enabled;
-    if let Some(running) = &inner.running {
-        let token_hex = {
-            let mut auth = running.auth.lock().unwrap();
-            auth.delete_enabled = enabled;
-            auth.token_hex.clone()
-        };
+    apply_delete_enabled(&state, enabled)
+}
+
+#[cfg(test)]
+fn status_for_state(state: &McpBridgeState) -> BridgeStatusDto {
+    let inner = state.inner.lock().unwrap();
+    status_from_inner(&inner)
+}
+
+fn apply_delete_enabled(
+    state: &McpBridgeState,
+    enabled: bool,
+) -> Result<BridgeStatusDto, String> {
+    let inner = state.inner.lock().unwrap();
+    let Some(running) = &inner.running else {
+        if enabled {
+            return Err("Local MCP bridge is not running.".into());
+        }
+        return Ok(status_from_inner(&inner));
+    };
+
+    let mut auth = running.auth.lock().unwrap();
+    if auth.delete_enabled != enabled {
         let discovery = DiscoveryFile {
             version: 1,
             port: running.port,
             pid: std::process::id(),
             instance_id: running.instance_id.clone(),
-            token: token_hex,
+            token: auth.token_hex.clone(),
             delete_enabled: enabled,
         };
         write_discovery_atomic(&running.bridge_path, &discovery)?;
+        auth.delete_enabled = enabled;
     }
+    drop(auth);
     Ok(status_from_inner(&inner))
 }
 
@@ -1457,6 +1556,7 @@ mod tests {
 
         // Deadline sent to WebView must leave headroom below Rust's 15s HTTP wait timeout.
         let env = captured_envelope.lock().unwrap().clone().unwrap();
+        assert_eq!(env["deleteEnabled"], false, "WebView must receive the bridge's delete authority");
         let dl = env["deadlineEpochMs"].as_u64().unwrap();
         let budget = dl.saturating_sub(before_ms);
         assert!(
@@ -1548,5 +1648,129 @@ mod tests {
             .unwrap();
         let (safe_st, _) = send_raw_req(cfg, safe_req).await;
         assert_eq!(safe_st, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    fn runtime_test_root(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "myokr-runtime-info-{label}-{}-{}",
+            std::process::id(),
+            now_epoch_ms(),
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn runtime_info_describes_the_bundled_sidecar_and_exact_data_file() {
+        let root = runtime_test_root("available");
+        let exe_dir = root.join("target").join("debug");
+        let exe = exe_dir.join("deps").join("myokr-test");
+        let data_dir = root.join("appdata");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        let sidecar = sidecar_path_for(&exe);
+        fs::write(&sidecar, b"fake-sidecar").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let info = runtime_info_for(&exe, &data_dir);
+        assert!(info.available, "a runnable sibling sidecar must be available");
+        assert!(!info.platform.is_empty());
+        assert_eq!(info.unavailable_reason, None);
+        assert_eq!(info.server_path, sidecar.to_string_lossy());
+        assert_eq!(info.data_path, data_dir.join("myokr-data.automerge").to_string_lossy());
+        let launch = info
+            .launch
+            .as_ref()
+            .expect("available runtime must have a launch spec");
+        assert_eq!(launch.command, sidecar.to_string_lossy());
+        assert!(launch.args.is_empty());
+        assert_eq!(
+            launch.env.get("MYOKR_DATA_PATH").map(String::as_str),
+            Some(info.data_path.as_str()),
+        );
+        assert_eq!(launch.env.len(), 1, "launch env must not carry tokens or unrelated secrets");
+
+        let json = serde_json::to_value(&info).unwrap();
+        assert!(json.get("token").is_none());
+        assert!(json.to_string().find("token").is_none(), "DTO must not serialize a token field");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn runtime_info_reports_a_missing_sidecar_without_a_broken_launch_spec() {
+        let root = runtime_test_root("missing");
+        let exe = root.join("target").join("debug").join("myokr");
+        let data_dir = root.join("appdata");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+
+        let info = runtime_info_for(&exe, &data_dir);
+        assert!(!info.available);
+        assert_eq!(info.unavailable_reason.as_deref(), Some("server_missing"));
+        assert!(info.launch.is_none());
+        assert_eq!(info.server_path, sidecar_path_for(&exe).to_string_lossy());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_cannot_be_armed_until_the_bridge_is_running() {
+        let state = McpBridgeState::default();
+        let err = apply_delete_enabled(&state, true).unwrap_err();
+        assert!(err.contains("not running"), "unexpected error: {err}");
+        let status = status_for_state(&state);
+        assert!(!status.running);
+        assert!(!status.delete_enabled);
+
+        let status = apply_delete_enabled(&state, false).unwrap();
+        assert!(!status.delete_enabled);
+    }
+
+    fn state_with_fake_running_bridge(delete_enabled: bool) -> (McpBridgeState, PathBuf) {
+        let root = runtime_test_root("stop-delete");
+        let bridge_path = root.join("mcp-bridge.json");
+        let lock_path = lock_path_for(&bridge_path);
+        let _lock_file = File::create(&lock_path).unwrap();
+        let auth = Arc::new(Mutex::new(MutableAuthState {
+            token_hex: "11".repeat(32),
+            token_bytes: [0x11; 32],
+            delete_enabled,
+        }));
+        let state = McpBridgeState::default();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.running = Some(RunningBridge {
+                port: 45900,
+                instance_id: "test-instance".into(),
+                bridge_path: bridge_path.clone(),
+                lock_path,
+                _lock_file,
+                shutdown_tx: None,
+                auth,
+            });
+            inner.last_bridge_path = Some(bridge_path);
+        }
+        (state, root)
+    }
+
+    #[test]
+    fn stopping_the_bridge_drops_delete_access() {
+        let (state, root) = state_with_fake_running_bridge(true);
+        let status = status_for_state(&state);
+        assert!(status.running);
+        assert!(status.delete_enabled);
+
+        let stopped = stop_bridge(&state);
+        assert!(!stopped.running);
+        assert!(!stopped.delete_enabled);
+        assert_eq!(status_for_state(&state).delete_enabled, false);
+
+        drop(state);
+        let _ = fs::remove_dir_all(&root);
     }
 }

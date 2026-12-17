@@ -4,22 +4,25 @@ import { fileURLToPath } from 'node:url';
 import esbuild from 'esbuild';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const outFile = path.join(here, 'dist', 'index.mjs');
+const outDir = path.join(here, 'dist');
 
-mkdirSync(path.dirname(outFile), { recursive: true });
+mkdirSync(outDir, { recursive: true });
 
-await esbuild.build({
-  entryPoints: [path.join(here, 'src', 'index.ts')],
-  outfile: outFile,
-  bundle: true,
-  minify: true,
-  platform: 'node',
-  format: 'esm',
-  target: 'node20',
-  banner: {
-    js: "#!/usr/bin/env node\nimport { createRequire as __createRequire } from 'node:module';\nconst require = __createRequire(import.meta.url);",
-  },
-  logLevel: 'info',
-});
+for (const entry of ['index', 'sidecar']) {
+  const outFile = path.join(outDir, `${entry}.mjs`);
+  await esbuild.build({
+    entryPoints: [path.join(here, 'src', `${entry}.ts`)],
+    outfile: outFile,
+    bundle: true,
+    minify: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node20',
+    banner: {
+      js: "#!/usr/bin/env node\nimport { createRequire as __createRequire } from 'node:module';\nconst require = __createRequire(import.meta.url);",
+    },
+    logLevel: 'info',
+  });
 
-chmodSync(outFile, 0o755);
+  chmodSync(outFile, 0o755);
+}

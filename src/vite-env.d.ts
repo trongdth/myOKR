@@ -26,6 +26,18 @@ interface Window {
   __mockListen?: typeof import('./mocks/tauri-api').listen;
   __setMockTimerState?: (state: [number, boolean, string] | null) => void;
   __delayNextTimerState?: (ms: number) => void;
+  __delayNextMcpStatusResponse?: (ms: number) => void;
+  __mockClipboardText?: string;
+  __mockClipboardShouldFail?: boolean;
+  __setMockMcpRuntimeInfo?: (patch: {
+    platform?: string;
+    available?: boolean;
+    unavailableReason?: string | null;
+    serverPath?: string;
+    dataPath?: string;
+  }) => void;
+  __setMockMcpCommandFailure?: (cmd: string, message: string | null) => void;
+  __setMockMcpDeleteEnabled?: (enabled: boolean) => void;
   __dispatchMockMcpBridgeRequest?: (envelope: {
     requestId: string;
     deadlineEpochMs: number;
@@ -33,6 +45,7 @@ interface Window {
     op: string;
     params: unknown;
     idempotencyKey?: string | null;
+    deleteEnabled?: boolean;
   }) => Promise<{
     requestId: string;
     ok: boolean;
