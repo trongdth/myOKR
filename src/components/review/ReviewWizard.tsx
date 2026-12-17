@@ -238,6 +238,7 @@ export default function ReviewWizard({
   const [externalDeleteNotice, setExternalDeleteNotice] = useState(false);
   const dirtyRef = useRef(false);
   const draftRef = useRef<WeeklyReview | null>(draft);
+  const persistedDraftExistsRef = useRef<boolean>(draft !== null);
   const timerRef = useRef<number | undefined>(undefined);
   const externalResetGenRef = useRef(0);
 
@@ -255,8 +256,9 @@ export default function ReviewWizard({
 
     if (!draft) {
       const hadUserDirty = dirtyEntryRevRef.current.size > 0 || dirtyPromptRevRef.current.size > 0;
-      const hadPersistedDraft = draftRef.current !== null;
+      const hadPersistedDraft = persistedDraftExistsRef.current;
       externalResetGenRef.current += 1;
+      persistedDraftExistsRef.current = false;
       draftRef.current = null;
       dirtyRef.current = false;
       dirtyEntryRevRef.current.clear();
@@ -275,6 +277,7 @@ export default function ReviewWizard({
     }
 
     setExternalDeleteNotice(false);
+    persistedDraftExistsRef.current = true;
     draftRef.current = draft;
     const curEntryMap = new Map(entriesRef.current.map(e => [e.keyResultId, e]));
     const rebasedEntries = draft.entries.map(e => {
@@ -318,6 +321,7 @@ export default function ReviewWizard({
         if (readOnly || !dirtyRef.current || scheduledResetGen !== externalResetGenRef.current) return;
         // Read through latestRef at execution time so queued saves persist the freshest values.
         const l = latestRef.current;
+        const requireExisting = persistedDraftExistsRef.current;
         const next: WeeklyReview = {
           id: draftRef.current?.id ?? `draft-${l.weekStart}`,
           weekStartDate: l.weekStart,
@@ -327,18 +331,33 @@ export default function ReviewWizard({
           prompts: l.prompts,
           pomodoroStats: l.pomodoroStats,
         };
-        draftRef.current = next;
         const snapEntries = new Map(dirtyEntryRevRef.current);
         const snapPrompts = new Map(dirtyPromptRevRef.current);
         const snapDerived = new Map(dirtyDerivedRevRef.current);
         try {
-          const saved = await mergeReviewDraftInPlace(
+          const { review: saved, deletedExternally } = await mergeReviewDraftInPlace(
             next,
             new Set(snapEntries.keys()),
             new Set(snapPrompts.keys()),
             new Set(snapDerived.keys()),
+            { requireExisting },
           );
+          if (deletedExternally) {
+            externalResetGenRef.current += 1;
+            persistedDraftExistsRef.current = false;
+            draftRef.current = null;
+            lastSavedDraftSigRef.current = null;
+            dirtyRef.current = false;
+            dirtyEntryRevRef.current.clear();
+            dirtyPromptRevRef.current.clear();
+            dirtyDerivedRevRef.current.clear();
+            window.clearTimeout(timerRef.current);
+            setSaveState('idle');
+            setExternalDeleteNotice(true);
+            return;
+          }
           if (saved) {
+            persistedDraftExistsRef.current = true;
             draftRef.current = saved;
             lastSavedDraftSigRef.current = JSON.stringify({ entries: saved.entries, prompts: saved.prompts ?? [] });
           }
@@ -378,24 +397,32 @@ export default function ReviewWizard({
   useEffect(() => () => {
     if (!dirtyRef.current) return;
     dirtyRef.current = false;
+    const scheduledResetGen = externalResetGenRef.current;
+    const requireExisting = persistedDraftExistsRef.current;
     const snapEntries = new Set(dirtyEntryRevRef.current.keys());
     const snapPrompts = new Set(dirtyPromptRevRef.current.keys());
     const snapDerived = new Set(dirtyDerivedRevRef.current.keys());
     const l = latestRef.current;
-    saveChainRef.current.then(() => mergeReviewDraftInPlace(
-      {
-        id: draftRef.current?.id ?? `draft-${l.weekStart}`,
-        weekStartDate: l.weekStart,
-        weekEndDate: l.weekEnd,
-        cycleId: l.cycleId,
-        entries: l.entries,
-        prompts: l.prompts,
-        pomodoroStats: l.pomodoroStats,
-      },
-      snapEntries,
-      snapPrompts,
-      snapDerived,
-    )).then(() => onDraftSaved?.()).catch(err => {
+    saveChainRef.current.then(async () => {
+      if (scheduledResetGen !== externalResetGenRef.current) return null;
+      return await mergeReviewDraftInPlace(
+        {
+          id: draftRef.current?.id ?? `draft-${l.weekStart}`,
+          weekStartDate: l.weekStart,
+          weekEndDate: l.weekEnd,
+          cycleId: l.cycleId,
+          entries: l.entries,
+          prompts: l.prompts,
+          pomodoroStats: l.pomodoroStats,
+        },
+        snapEntries,
+        snapPrompts,
+        snapDerived,
+        { requireExisting },
+      );
+    }).then((res) => {
+      if (res?.review) onDraftSaved?.();
+    }).catch(err => {
       // Persistence rule 3: non-fatal, but never silent.
       console.error('review draft flush failed', err);
     });

@@ -215,6 +215,12 @@ export async function listen(event: string, handler: (event: TauriEvent) => void
     listeners[event].push(handler);
   }
   return () => {
+    if (typeof window !== 'undefined') {
+      if (!window.__mockUnlistenCalls) {
+        window.__mockUnlistenCalls = [];
+      }
+      window.__mockUnlistenCalls.push(event);
+    }
     listeners[event] = listeners[event].filter(h => h !== handler);
   };
 }

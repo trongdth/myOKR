@@ -400,8 +400,8 @@ fn resolve_bridge_path(app: &AppHandle) -> Result<PathBuf, String> {
         }
     }
 
-    let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let parent = app_data.parent().unwrap_or(&app_data);
+    let app_local_data = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    let parent = app_local_data.parent().unwrap_or(&app_local_data);
     let dir_name = if cfg!(debug_assertions) {
         "com.trongdth.myokr.dev.bridge"
     } else {
@@ -585,8 +585,19 @@ fn requires_delete_permission(op: &str, params: &Value) -> bool {
             || has_non_empty_array(params.get("commentOps").and_then(|c| c.get("removeIds")));
     }
     if op == "focus_update_day_plan" {
-        return params.get("reset").and_then(|v| v.as_bool()) == Some(true)
+        let is_reset = params.get("reset").and_then(|v| v.as_bool()) == Some(true)
             || params.get("action").and_then(|v| v.as_str()) == Some("reset_auto");
+        let is_set_plan = params
+            .get("action")
+            .and_then(|v| v.as_str())
+            .map(|a| a == "set_plan")
+            .unwrap_or(true);
+        let is_empty_task_ids = params
+            .get("taskIds")
+            .and_then(|v| v.as_array())
+            .map(|a| a.is_empty())
+            .unwrap_or(false);
+        return is_reset || (is_set_plan && is_empty_task_ids);
     }
     false
 }
@@ -1501,6 +1512,14 @@ mod tests {
             (
                 "focus_update_day_plan reset=true",
                 r#"{"op":"focus_update_day_plan","params":{"reset":true,"confirm":true}}"#,
+            ),
+            (
+                "focus_update_day_plan set_plan empty taskIds",
+                r#"{"op":"focus_update_day_plan","params":{"action":"set_plan","taskIds":[]}}"#,
+            ),
+            (
+                "focus_update_day_plan implicit set_plan empty taskIds",
+                r#"{"op":"focus_update_day_plan","params":{"taskIds":[]}}"#,
             ),
         ] {
             let req = Request::builder()

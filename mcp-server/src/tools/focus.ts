@@ -293,6 +293,14 @@ export function registerFocusTools(server: McpServer): void {
       annotations: WRITE_ANNOTATIONS,
     },
     withWriteBridge('focus_update_day_plan', (args) => {
+      if (args.today !== undefined) {
+        const localToday = getLocalDateString();
+        if (args.today !== localToday) {
+          throw new ToolInputError(
+            `focus_update_day_plan only supports today's local date (${localToday}); received "${args.today}".`,
+          );
+        }
+      }
       if (args.action === 'reset_auto' && args.confirm !== true) {
         throw new ToolInputError('action="reset_auto" requires confirm: true.');
       }
@@ -304,6 +312,11 @@ export function registerFocusTools(server: McpServer): void {
       }
       if (args.action === 'set_plan' && args.taskIds === undefined && args.skippedIds === undefined) {
         throw new ToolInputError('action="set_plan" requires taskIds and/or skippedIds.');
+      }
+      if (args.action === 'set_plan' && args.taskIds !== undefined && args.taskIds.length === 0) {
+        throw new ToolInputError(
+          'action="set_plan" does not accept an empty taskIds array. Use action="reset_auto" with confirm: true to clear the manual Day plan.',
+        );
       }
       const { idempotencyKey: _k, ...rest } = args;
       return rest;

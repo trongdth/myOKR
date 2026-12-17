@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import * as Automerge from '@automerge/automerge';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { resolveBridgeDiscoveryCandidates } from '../src/bridge-client';
 
 const testFilePath = fileURLToPath(import.meta.url);
 function resolveBundlePath(): string {
@@ -399,6 +400,28 @@ test('Write bridge handles 401 token rotation, live focus parity, read-after-wri
     });
     assert.equal(unconfirmedResetAuto.isError, true);
     assert.match(readToolText(unconfirmedResetAuto), /confirm/i);
+
+    const emptySetPlanExplicit = await client.callTool({
+      name: 'focus_update_day_plan',
+      arguments: { action: 'set_plan', taskIds: [] },
+    });
+    assert.equal(emptySetPlanExplicit.isError, true);
+    assert.match(readToolText(emptySetPlanExplicit), /reset_auto/i);
+
+    const emptySetPlanImplicit = await client.callTool({
+      name: 'focus_update_day_plan',
+      arguments: { taskIds: [] },
+    });
+    assert.equal(emptySetPlanImplicit.isError, true);
+    assert.match(readToolText(emptySetPlanImplicit), /reset_auto/i);
+
+    const nonLocalTodayPlan = await client.callTool({
+      name: 'focus_update_day_plan',
+      arguments: { action: 'set_plan', taskIds: ['t-disk-after-write'], today: '2099-01-01' },
+    });
+    assert.equal(nonLocalTodayPlan.isError, true);
+    assert.match(readToolText(nonLocalTodayPlan), /today/i);
+
     assert.equal(
       bridge.recordedRequests.filter((r) => r.url === '/v1/write').length,
       writeCountBeforeConfirmCheck,
@@ -513,5 +536,31 @@ test('Cached bridge connection re-verifies /v1/hello HMAC on reuse to defeat por
       await new Promise<void>((resolve) => squatterServer!.close(() => resolve()));
     }
     await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('resolveBridgeDiscoveryCandidates uses LOCALAPPDATA (non-roaming) on Windows', () => {
+  const prevPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const prevLocalAppData = process.env.LOCALAPPDATA;
+  const prevAppData = process.env.APPDATA;
+  const prevExplicit = process.env.MYOKR_BRIDGE_PATH;
+  try {
+    delete process.env.MYOKR_BRIDGE_PATH;
+    process.env.LOCALAPPDATA = 'C:\\Users\\Test\\AppData\\Local';
+    process.env.APPDATA = 'C:\\Users\\Test\\AppData\\Roaming';
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+
+    const candidates = resolveBridgeDiscoveryCandidates();
+    assert.ok(candidates.length >= 2);
+    assert.ok(candidates[0].includes('AppData\\Local'), `Expected LOCALAPPDATA path, got ${candidates[0]}`);
+    assert.ok(!candidates[0].includes('Roaming'), `Must not use APPDATA Roaming, got ${candidates[0]}`);
+  } finally {
+    if (prevPlatform) Object.defineProperty(process, 'platform', prevPlatform);
+    if (prevLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = prevLocalAppData;
+    if (prevAppData === undefined) delete process.env.APPDATA;
+    else process.env.APPDATA = prevAppData;
+    if (prevExplicit === undefined) delete process.env.MYOKR_BRIDGE_PATH;
+    else process.env.MYOKR_BRIDGE_PATH = prevExplicit;
   }
 });

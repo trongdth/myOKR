@@ -223,6 +223,14 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
         deadlineEpochMs: deadline,
         kind: 'write',
         op: 'plan_create_task',
+        params: { estimatedPomodoros: 2, title: 'Idempotent Task' },
+        idempotencyKey: 'idem-create-1',
+      });
+      const paramConflict = await dispatch({
+        requestId: 'req-2b',
+        deadlineEpochMs: deadline,
+        kind: 'write',
+        op: 'plan_create_task',
         params: { title: 'Idempotent Task Renamed', estimatedPomodoros: 4 },
         idempotencyKey: 'idem-create-1',
       });
@@ -245,6 +253,7 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
       return {
         first,
         second,
+        paramConflict,
         conflict,
         delDenied,
         matchingTasks: doc.tasks.filter((t) => t.title.startsWith('Idempotent Task')).length,
@@ -254,6 +263,9 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
     expect(idemRes.first.ok).toBe(true);
     expect(idemRes.second.ok).toBe(true);
     expect((idemRes.second.data as any).task.id).toBe((idemRes.first.data as any).task.id);
+    expect(idemRes.paramConflict.ok).toBe(false);
+    expect(idemRes.paramConflict.status).toBe(409);
+    expect(idemRes.paramConflict.code).toBe('IDEMPOTENCY_CONFLICT');
     expect(idemRes.matchingTasks).toBe(1);
     expect(idemRes.conflict.ok).toBe(false);
     expect(idemRes.conflict.status).toBe(409);
@@ -617,8 +629,8 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
       const dispatch = window.__dispatchMockMcpBridgeRequest!;
       const deadline = Date.now() + 15_000;
 
-      // 1. Dispatch two concurrent creates + one conflicting op with the exact same idempotencyKey
-      const [c1, c2, conflict] = await Promise.all([
+      // 1. Dispatch two concurrent creates + param conflict + op conflict with the same idempotencyKey
+      const [c1, c2, concParamConflict, conflict] = await Promise.all([
         dispatch({
           requestId: 'conc-1',
           deadlineEpochMs: deadline,
@@ -629,6 +641,14 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
         }),
         dispatch({
           requestId: 'conc-2',
+          deadlineEpochMs: deadline,
+          kind: 'write',
+          op: 'plan_create_task',
+          params: { title: 'Concurrent Safe Task' },
+          idempotencyKey: 'conc-key-1',
+        }),
+        dispatch({
+          requestId: 'conc-param-conflict',
           deadlineEpochMs: deadline,
           kind: 'write',
           op: 'plan_create_task',
@@ -664,6 +684,14 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
         deadlineEpochMs: Date.now() + 10_000,
         kind: 'write',
         op: 'plan_create_task',
+        params: { title: 'Concurrent Safe Task' },
+        idempotencyKey: 'conc-key-1',
+      });
+      const retryParamConflict = await dispatch({
+        requestId: 'retry-param-conflict',
+        deadlineEpochMs: Date.now() + 10_000,
+        kind: 'write',
+        op: 'plan_create_task',
         params: { title: 'Concurrent Safe Task After 200' },
         idempotencyKey: 'conc-key-1',
       });
@@ -672,8 +700,10 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
       return {
         c1,
         c2,
+        concParamConflict,
         conflict,
         retry200,
+        retryParamConflict,
         matchingCount: doc.tasks.filter((t) => String(t.title).startsWith('Concurrent Safe Task')).length,
       };
     });
@@ -681,12 +711,76 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
     expect(out.c1.ok).toBe(true);
     expect(out.c2.ok).toBe(true);
     expect((out.c2.data as any).task.id).toBe((out.c1.data as any).task.id);
+    expect(out.concParamConflict.ok).toBe(false);
+    expect(out.concParamConflict.status).toBe(409);
+    expect(out.concParamConflict.code).toBe('IDEMPOTENCY_CONFLICT');
     expect(out.conflict.ok).toBe(false);
     expect(out.conflict.status).toBe(409);
     expect(out.conflict.code).toBe('IDEMPOTENCY_CONFLICT');
     expect(out.retry200.ok).toBe(true);
     expect((out.retry200.data as any).task.id).toBe((out.c1.data as any).task.id);
+    expect(out.retryParamConflict.ok).toBe(false);
+    expect(out.retryParamConflict.status).toBe(409);
+    expect(out.retryParamConflict.code).toBe('IDEMPOTENCY_CONFLICT');
     expect(out.matchingCount).toBe(1);
+  });
+
+  test('BridgeDiskPersistError retry returns cached DISK_PERSIST_FAILED without duplicating in-memory mutation', async ({ page }) => {
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10_000 });
+
+    const res = await page.evaluate(async () => {
+      const dispatch = window.__dispatchMockMcpBridgeRequest!;
+      const dl = () => Date.now() + 10_000;
+      (window as any).__SIMULATE_WRITE_FAILURE = true;
+
+      const firstFail = await dispatch({
+        requestId: 'disk-fail-req-1',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'plan_create_task',
+        params: { title: 'Disk Persist Retry Task' },
+        idempotencyKey: 'disk-fail-1',
+      });
+      // __SIMULATE_WRITE_FAILURE auto-cleared inside mock writeFile; retrying same key must NOT re-execute & duplicate
+      const retryFail = await dispatch({
+        requestId: 'disk-fail-req-2',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'plan_create_task',
+        params: { title: 'Disk Persist Retry Task' },
+        idempotencyKey: 'disk-fail-1',
+      });
+      const paramConflict = await dispatch({
+        requestId: 'disk-fail-req-3',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'plan_create_task',
+        params: { title: 'Disk Persist Other Params' },
+        idempotencyKey: 'disk-fail-1',
+      });
+      const doc = await window.__getAutomergeDoc!();
+      return {
+        firstFail,
+        retryFail,
+        paramConflict,
+        matchingCount: doc.tasks.filter((t) => String(t.title).startsWith('Disk Persist')).length,
+      };
+    });
+
+    expect(res.firstFail.ok).toBe(false);
+    expect(res.firstFail.status).toBe(500);
+    expect(res.firstFail.code).toBe('DISK_PERSIST_FAILED');
+
+    expect(res.retryFail.ok).toBe(false);
+    expect(res.retryFail.status).toBe(500);
+    expect(res.retryFail.code).toBe('DISK_PERSIST_FAILED');
+
+    expect(res.paramConflict.ok).toBe(false);
+    expect(res.paramConflict.status).toBe(409);
+    expect(res.paramConflict.code).toBe('IDEMPOTENCY_CONFLICT');
+    expect(res.matchingCount).toBe(1);
   });
 
   test('gates destructive sub-ops (todoOps/commentOps removeIds, reset_auto) and blocks set_plan skipping running focus task', async ({ page }) => {
@@ -764,6 +858,56 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
         },
       });
 
+      // Re-run Issue 3: set_plan omitting skippedIds while running task was previously skipped must clear stale skip & keep running task
+      window.localStorage.setItem('myokr_today_plan', JSON.stringify({
+        date: localToday,
+        taskIds: ['t-other'],
+        skippedIds: ['t-running'],
+      }));
+      const setPlanPreSkippedRunning = await dispatch({
+        requestId: 'sp-preskip-running',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'focus_update_day_plan',
+        params: {
+          action: 'set_plan',
+          taskIds: ['t-other'],
+          respectRunningFocus: true,
+        },
+      });
+      const planAfterPreSkipped = JSON.parse(window.localStorage.getItem('myokr_today_plan') || '{}');
+
+      // Re-run Issue 5: set_plan empty taskIds=[] with delete OFF -> 403 DELETE_DISABLED; non-today today/date rejected without wiping plan
+      const deniedEmptySetPlan = await dispatch({
+        requestId: 'sp-empty-off',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'focus_update_day_plan',
+        params: { action: 'set_plan', taskIds: [] },
+      });
+      const deniedImplicitEmptySetPlan = await dispatch({
+        requestId: 'sp-empty-implicit-off',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'focus_update_day_plan',
+        params: { taskIds: [] },
+      });
+      const nonLocalTodayWrite = await dispatch({
+        requestId: 'sp-nonlocal-today',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'focus_update_day_plan',
+        params: { action: 'set_plan', taskIds: ['t-other'], today: '2026-01-20' },
+      });
+      const nonLocalLegacyDateWrite = await dispatch({
+        requestId: 'sp-nonlocal-date',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'focus_update_day_plan',
+        params: { action: 'set_plan', taskIds: ['t-other'], date: '2026-01-20' },
+      });
+      const planAfterNonLocalAttempt = JSON.parse(window.localStorage.getItem('myokr_today_plan') || '{}');
+
       // Issue 8 with delete disabled -> 403 DELETE_DISABLED even with confirm: true
       const deniedTodoRem = await dispatch({
         requestId: 'del-td-off',
@@ -815,6 +959,13 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
           confirm: true,
         },
       });
+      const emptySetPlanDeleteOn = await dispatch({
+        requestId: 'sp-empty-on',
+        deadlineEpochMs: dl(),
+        kind: 'write',
+        op: 'focus_update_day_plan',
+        params: { action: 'set_plan', taskIds: [], confirm: true },
+      });
       const confirmedResetAuto = await dispatch({
         requestId: 'del-reset-ok',
         deadlineEpochMs: dl(),
@@ -825,6 +976,15 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
 
       return {
         setPlanSkipRunning,
+        setPlanPreSkippedRunning,
+        planAfterPreSkipped,
+        deniedEmptySetPlan,
+        deniedImplicitEmptySetPlan,
+        nonLocalTodayWrite,
+        nonLocalLegacyDateWrite,
+        planAfterNonLocalAttempt,
+        emptySetPlanDeleteOn,
+        localToday,
         deniedTodoRem,
         deniedCommentRem,
         deniedResetAuto,
@@ -838,6 +998,28 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
     expect(out.setPlanSkipRunning.ok).toBe(false);
     expect(out.setPlanSkipRunning.status).toBe(409);
     expect(out.setPlanSkipRunning.code).toBe('CONFLICT');
+
+    expect(out.setPlanPreSkippedRunning.ok).toBe(true);
+    expect(out.planAfterPreSkipped.taskIds).toContain('t-running');
+    expect(out.planAfterPreSkipped.taskIds).toContain('t-other');
+    expect(out.planAfterPreSkipped.skippedIds).not.toContain('t-running');
+
+    expect(out.deniedEmptySetPlan.ok).toBe(false);
+    expect(out.deniedEmptySetPlan.status).toBe(403);
+    expect(out.deniedEmptySetPlan.code).toBe('DELETE_DISABLED');
+    expect(out.deniedImplicitEmptySetPlan.ok).toBe(false);
+    expect(out.deniedImplicitEmptySetPlan.status).toBe(403);
+    expect(out.deniedImplicitEmptySetPlan.code).toBe('DELETE_DISABLED');
+
+    expect(out.nonLocalTodayWrite.ok).toBe(false);
+    expect(out.nonLocalTodayWrite.status).toBe(400);
+    expect(out.nonLocalLegacyDateWrite.ok).toBe(false);
+    expect(out.nonLocalLegacyDateWrite.status).toBe(400);
+    expect(out.planAfterNonLocalAttempt.date).toBe(out.localToday);
+
+    expect(out.emptySetPlanDeleteOn.ok).toBe(false);
+    expect(out.emptySetPlanDeleteOn.status).toBe(400);
+    expect(String(out.emptySetPlanDeleteOn.error)).toMatch(/reset_auto/i);
 
     expect(out.deniedTodoRem.status).toBe(403);
     expect(out.deniedTodoRem.code).toBe('DELETE_DISABLED');
@@ -1023,5 +1205,23 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
 
     expect(out.linkCanonCycle.ok).toBe(true);
     expect((out.linkCanonCycle.data as any).updatedTaskIds).toEqual(['t-feb-unlinked']);
+  });
+
+  test('cleanupCloseHandler unregisters window-close-requested and app-quit-requested exactly once each', async ({ page }) => {
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10_000 });
+
+    const unlistenCalls = await page.evaluate(async () => {
+      (window as any).__mockUnlistenCalls = [];
+      window.__cleanupCloseHandler!();
+      window.__cleanupCloseHandler!();
+      await Promise.resolve();
+      await Promise.resolve();
+      return [...(window.__mockUnlistenCalls ?? [])];
+    });
+
+    expect(unlistenCalls.filter((e) => e === 'window-close-requested')).toHaveLength(1);
+    expect(unlistenCalls.filter((e) => e === 'app-quit-requested')).toHaveLength(1);
   });
 });

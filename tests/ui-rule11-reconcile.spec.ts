@@ -521,4 +521,96 @@ test.describe('Rule 11 UI Live Sync & Modal Reconciliation', () => {
       });
     }, { timeout: 3500 }).toBe('Final keystrokes while save in flight');
   });
+
+  test('ReviewWizard queued autosave or unmount flush behind external delete does not resurrect deleted draft', async ({ page }) => {
+    const seedExistingDraft = async () => {
+      await page.evaluate(async () => {
+        await window.__updateAutomergeDoc!('Seed existing draft for delete race', (d: any) => {
+          d.reviews = [
+            {
+              id: 'draft-2026-01-05',
+              weekStartDate: '2026-01-05',
+              weekEndDate: '2026-01-11',
+              cycleId: 'c-jan',
+              entries: [
+                { keyResultId: 'kr-1', previousValue: 0, currentValue: 25, confidence: 'on_track' },
+              ],
+              prompts: [
+                { id: 'one_change-2026-01-05', type: 'one_change', text: 'One change for next week?', answer: 'Initial draft text' },
+              ],
+              pomodoroStats: { totalPomodoros: 0, totalFocusMinutes: 0, tasksCompleted: 0, pomodorosByKeyResult: {} },
+            },
+          ];
+        });
+        window.dispatchEvent(new CustomEvent('myokr-data-synced'));
+      });
+    };
+
+    // Case A: Queued debounced autosave behind external delete while React prop `draft` is still non-null
+    await seedExistingDraft();
+    await page.locator('[title="Progress"]').first().click();
+    await page.locator('[title="Weekly review"]').first().click();
+    await expect(page.locator('.review-wizard')).toBeVisible();
+    await page.getByRole('button', { name: /Score key results/i }).click();
+    await page.getByRole('button', { name: /Reflect/i }).click();
+
+    const oneChangeInput = page.getByRole('textbox', { name: 'One change for next week?' });
+    await expect(oneChangeInput).toBeVisible();
+
+    await page.evaluate(() => {
+      window.__getQueueInfoForTesting!().setIsUpdating(true);
+      (window as any).__pendingDelete = window.__dispatchMockMcpBridgeRequest!({
+        requestId: 'race-del-1',
+        deadlineEpochMs: Date.now() + 10_000,
+        kind: 'write',
+        op: 'analytics_delete_review_draft',
+        params: { weekStart: '2026-01-05', confirm: true },
+      });
+    });
+
+    await oneChangeInput.fill('Typed during queued delete race');
+    await page.waitForTimeout(1150); // autosave schedules behind pending delete in updateQueue
+
+    const resA = await page.evaluate(async () => {
+      window.__getQueueInfoForTesting!().setIsUpdating(false);
+      await (window as any).__pendingDelete;
+      await window.__flushAutomergeQueue!(3000);
+      return (await window.__getAutomergeDoc!()).reviews.length;
+    });
+    expect(resA).toBe(0);
+    await expect(page.locator('.rw-external-delete-notice')).toBeVisible();
+    await maybeCapture(page, 'review-wizard-queued-delete-race.png');
+
+    // Case B: Unmount flush queued behind external delete while React still holds persisted draft
+    await seedExistingDraft();
+    await page.locator('[title="Focus analytics"]').first().click();
+    await page.locator('[title="Weekly review"]').first().click();
+    await expect(page.locator('.review-wizard')).toBeVisible();
+    await page.getByRole('button', { name: /Score key results/i }).click();
+    await page.getByRole('button', { name: /Reflect/i }).click();
+    await expect(oneChangeInput).toBeVisible();
+
+    await page.evaluate(() => {
+      window.__getQueueInfoForTesting!().setIsUpdating(true);
+      (window as any).__pendingDelete2 = window.__dispatchMockMcpBridgeRequest!({
+        requestId: 'race-del-2',
+        deadlineEpochMs: Date.now() + 10_000,
+        kind: 'write',
+        op: 'analytics_delete_review_draft',
+        params: { weekStart: '2026-01-05', confirm: true },
+      });
+    });
+
+    await oneChangeInput.fill('Typed before unmount behind delete');
+    await page.locator('[title="Focus analytics"]').first().click(); // unmount immediately!
+
+    await page.waitForTimeout(100);
+    const resB = await page.evaluate(async () => {
+      window.__getQueueInfoForTesting!().setIsUpdating(false);
+      await (window as any).__pendingDelete2;
+      await window.__flushAutomergeQueue!(3000);
+      return (await window.__getAutomergeDoc!()).reviews.length;
+    });
+    expect(resB).toBe(0);
+  });
 });

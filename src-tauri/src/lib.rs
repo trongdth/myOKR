@@ -38,6 +38,125 @@ fn mark_quit_completed(state: &QuitState) -> bool {
     !state.completed.swap(true, Ordering::SeqCst)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayMenuCommand {
+    ShowMainWindow,
+    RequestQuit,
+    Ignored,
+}
+
+fn classify_tray_menu_id(id: &str) -> TrayMenuCommand {
+    match id {
+        "tray-show" => TrayMenuCommand::ShowMainWindow,
+        "tray-quit" => TrayMenuCommand::RequestQuit,
+        _ => TrayMenuCommand::Ignored,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GracefulQuitOutcome {
+    DeferredWithWatchdog,
+    ExitImmediately,
+    AlreadyInProgress,
+}
+
+fn coordinate_graceful_quit<E>(
+    state: &QuitState,
+    has_main_window: bool,
+    emit_quit: E,
+) -> GracefulQuitOutcome
+where
+    E: FnOnce() -> bool,
+{
+    match begin_graceful_quit(state, has_main_window) {
+        QuitAction::AlreadyInProgress => GracefulQuitOutcome::AlreadyInProgress,
+        QuitAction::ExitImmediately => {
+            if mark_quit_completed(state) {
+                GracefulQuitOutcome::ExitImmediately
+            } else {
+                GracefulQuitOutcome::AlreadyInProgress
+            }
+        }
+        QuitAction::EmitAndWaitWithTimeout => {
+            if emit_quit() {
+                GracefulQuitOutcome::DeferredWithWatchdog
+            } else if mark_quit_completed(state) {
+                GracefulQuitOutcome::ExitImmediately
+            } else {
+                GracefulQuitOutcome::AlreadyInProgress
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExitRequestedDecision {
+    AllowExit,
+    PreventAndDefer { spawn_watchdog: bool },
+}
+
+fn decide_exit_requested<E>(
+    state: &QuitState,
+    exit_code: Option<i32>,
+    has_main_window: bool,
+    emit_quit: E,
+) -> ExitRequestedDecision
+where
+    E: FnOnce() -> bool,
+{
+    if exit_code.is_some() || state.completed.load(Ordering::SeqCst) {
+        return ExitRequestedDecision::AllowExit;
+    }
+    match coordinate_graceful_quit(state, has_main_window, emit_quit) {
+        GracefulQuitOutcome::DeferredWithWatchdog => {
+            ExitRequestedDecision::PreventAndDefer { spawn_watchdog: true }
+        }
+        GracefulQuitOutcome::AlreadyInProgress => {
+            ExitRequestedDecision::PreventAndDefer { spawn_watchdog: false }
+        }
+        GracefulQuitOutcome::ExitImmediately => ExitRequestedDecision::AllowExit,
+    }
+}
+
+fn spawn_quit_watchdog(app: AppHandle, quit_state: Arc<QuitState>) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(5500));
+        if mark_quit_completed(&quit_state) {
+            app.exit(0);
+        }
+    });
+}
+
+fn handle_tray_menu_event(app: &AppHandle, event_id: &str) {
+    match classify_tray_menu_id(event_id) {
+        TrayMenuCommand::ShowMainWindow => {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }
+        TrayMenuCommand::RequestQuit => {
+            let quit_state = app.state::<Arc<QuitState>>().inner().clone();
+            let main_window = app.get_webview_window("main");
+            match coordinate_graceful_quit(&quit_state, main_window.is_some(), || {
+                main_window
+                    .as_ref()
+                    .is_some_and(|w| w.emit("app-quit-requested", ()).is_ok())
+            }) {
+                GracefulQuitOutcome::DeferredWithWatchdog => {
+                    spawn_quit_watchdog(app.clone(), quit_state);
+                }
+                GracefulQuitOutcome::ExitImmediately => {
+                    app.exit(0);
+                }
+                GracefulQuitOutcome::AlreadyInProgress => {}
+            }
+        }
+        TrayMenuCommand::Ignored => {}
+    }
+}
+
 #[tauri::command]
 fn quit_app(app: AppHandle, quit_state: State<'_, Arc<QuitState>>) {
     if mark_quit_completed(&quit_state) {
@@ -349,42 +468,7 @@ pub fn run() {
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| {
-                    if event.id() == "tray-show" {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
-                        }
-                    } else if event.id() == "tray-quit" {
-                        let quit_state = app.state::<Arc<QuitState>>().inner().clone();
-                        let main_window = app.get_webview_window("main");
-                        match begin_graceful_quit(&quit_state, main_window.is_some()) {
-                            QuitAction::AlreadyInProgress => {}
-                            QuitAction::ExitImmediately => {
-                                if mark_quit_completed(&quit_state) {
-                                    app.exit(0);
-                                }
-                            }
-                            QuitAction::EmitAndWaitWithTimeout => {
-                                let emitted = main_window
-                                    .as_ref()
-                                    .is_some_and(|w| w.emit("app-quit-requested", ()).is_ok());
-                                if !emitted {
-                                    if mark_quit_completed(&quit_state) {
-                                        app.exit(0);
-                                    }
-                                    return;
-                                }
-                                let app_handle = app.clone();
-                                std::thread::spawn(move || {
-                                    std::thread::sleep(Duration::from_millis(5500));
-                                    if mark_quit_completed(&quit_state) {
-                                        app_handle.exit(0);
-                                    }
-                                });
-                            }
-                        }
-                    }
+                    handle_tray_menu_event(app, event.id().as_ref());
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let tauri::tray::TrayIconEvent::Click {
@@ -436,8 +520,27 @@ pub fn run() {
         .expect("error while building tauri application");
 
     app.run(|app_handle, event| {
-        if let RunEvent::Exit = event {
-            mcp_bridge::shutdown_sync(app_handle);
+        match event {
+            RunEvent::ExitRequested { code, api, .. } => {
+                let quit_state = app_handle.state::<Arc<QuitState>>().inner().clone();
+                let main_window = app_handle.get_webview_window("main");
+                if let ExitRequestedDecision::PreventAndDefer { spawn_watchdog } =
+                    decide_exit_requested(&quit_state, code, main_window.is_some(), || {
+                        main_window
+                            .as_ref()
+                            .is_some_and(|w| w.emit("app-quit-requested", ()).is_ok())
+                    })
+                {
+                    api.prevent_exit();
+                    if spawn_watchdog {
+                        spawn_quit_watchdog(app_handle.clone(), quit_state);
+                    }
+                }
+            }
+            RunEvent::Exit => {
+                mcp_bridge::shutdown_sync(app_handle);
+            }
+            _ => {}
         }
     });
 }
@@ -509,5 +612,67 @@ mod tests {
 
         let headless = QuitState::default();
         assert_eq!(begin_graceful_quit(&headless, false), QuitAction::ExitImmediately);
+    }
+
+    #[test]
+    fn tray_menu_and_cmd_q_exit_requested_coordinate_graceful_flush() {
+        assert_eq!(classify_tray_menu_id("tray-show"), TrayMenuCommand::ShowMainWindow);
+        assert_eq!(classify_tray_menu_id("tray-quit"), TrayMenuCommand::RequestQuit);
+        assert_eq!(classify_tray_menu_id("other"), TrayMenuCommand::Ignored);
+
+        // 1. User-initiated Cmd+Q / app-menu Quit (code = None) with active window prevents exit,
+        // emits app-quit-requested once, and requests watchdog.
+        let state = QuitState::default();
+        let mut emitted_count = 0;
+        assert_eq!(
+            decide_exit_requested(&state, None, true, || {
+                emitted_count += 1;
+                true
+            }),
+            ExitRequestedDecision::PreventAndDefer { spawn_watchdog: true }
+        );
+        assert_eq!(emitted_count, 1);
+
+        // 2. Repeated Cmd+Q or tray-quit while flush is in flight keeps exit prevented without re-emitting.
+        assert_eq!(
+            decide_exit_requested(&state, None, true, || {
+                emitted_count += 1;
+                true
+            }),
+            ExitRequestedDecision::PreventAndDefer { spawn_watchdog: false }
+        );
+        assert_eq!(
+            coordinate_graceful_quit(&state, true, || {
+                emitted_count += 1;
+                true
+            }),
+            GracefulQuitOutcome::AlreadyInProgress
+        );
+        assert_eq!(emitted_count, 1);
+
+        // 3. Once quit_app marks completed and calls app.exit(0) (code = Some(0)), exit is allowed.
+        assert!(mark_quit_completed(&state));
+        assert_eq!(
+            decide_exit_requested(&state, Some(0), true, || true),
+            ExitRequestedDecision::AllowExit
+        );
+
+        // 4. Tray-quit route delegates to coordinate_graceful_quit -> DeferredWithWatchdog,
+        // and fallback when window emit fails exits immediately without hanging.
+        let tray_state = QuitState::default();
+        assert_eq!(
+            coordinate_graceful_quit(&tray_state, true, || true),
+            GracefulQuitOutcome::DeferredWithWatchdog
+        );
+        let failed_emit_state = QuitState::default();
+        assert_eq!(
+            decide_exit_requested(&failed_emit_state, None, true, || false),
+            ExitRequestedDecision::AllowExit
+        );
+        let no_window_state = QuitState::default();
+        assert_eq!(
+            decide_exit_requested(&no_window_state, None, false, || true),
+            ExitRequestedDecision::AllowExit
+        );
     }
 }

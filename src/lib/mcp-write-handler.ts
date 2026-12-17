@@ -145,12 +145,21 @@ type CachedIdempotencyEntry =
   | {
       state: 'in_flight';
       op: string;
+      paramsSig: string;
       promise: Promise<unknown>;
     }
   | {
       state: 'settled';
       op: string;
+      paramsSig: string;
       data: unknown;
+      expiresAt: number;
+    }
+  | {
+      state: 'persist_failed';
+      op: string;
+      paramsSig: string;
+      error: string;
       expiresAt: number;
     };
 
@@ -216,20 +225,43 @@ function capStr(value: string, maxLen: number): string {
   return value.length <= maxLen ? value : `${value.slice(0, maxLen - 1)}…`;
 }
 
+function canonicalizeJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeJsonValue(item));
+  }
+  if (isRecord(value)) {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+      if (value[key] !== undefined) {
+        sorted[key] = canonicalizeJsonValue(value[key]);
+      }
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function computeParamsSignature(params: Record<string, unknown>): string {
+  return JSON.stringify(canonicalizeJsonValue(params));
+}
+
 function purgeExpiredIdempotency(now: number): void {
   for (const [key, entry] of idempotencyCache.entries()) {
-    if (entry.state === 'settled' && entry.expiresAt <= now) {
+    if (entry.state !== 'in_flight' && entry.expiresAt <= now) {
       idempotencyCache.delete(key);
     }
   }
 }
 
-function storeSettledIdempotency(key: string, op: string, data: unknown, now: number): void {
+function storeTerminalIdempotency(
+  key: string,
+  entry: Extract<CachedIdempotencyEntry, { state: 'settled' | 'persist_failed' }>,
+): void {
   idempotencyCache.delete(key);
   while (idempotencyCache.size >= IDEMPOTENCY_MAX_ENTRIES) {
     let evicted = false;
-    for (const [candidateKey, entry] of idempotencyCache.entries()) {
-      if (entry.state === 'settled') {
+    for (const [candidateKey, candidate] of idempotencyCache.entries()) {
+      if (candidate.state !== 'in_flight') {
         idempotencyCache.delete(candidateKey);
         evicted = true;
         break;
@@ -241,7 +273,7 @@ function storeSettledIdempotency(key: string, op: string, data: unknown, now: nu
       idempotencyCache.delete(oldestKey);
     }
   }
-  idempotencyCache.set(key, { state: 'settled', op, data, expiresAt: now + IDEMPOTENCY_TTL_MS });
+  idempotencyCache.set(key, entry);
 }
 
 async function awaitPromiseBeforeDeadline<T>(promise: Promise<T>, deadlineEpochMs: number): Promise<T> {
@@ -318,6 +350,12 @@ function hasNonEmptyArrayField(obj: unknown, key: string): boolean {
   return Array.isArray(val) && val.length > 0;
 }
 
+function isEmptySetPlanRequest(op: string, rawParams: Record<string, unknown>): boolean {
+  if (op !== 'focus_update_day_plan') return false;
+  const isSetPlan = rawParams.action === undefined || rawParams.action === 'set_plan';
+  return isSetPlan && Array.isArray(rawParams.taskIds) && rawParams.taskIds.length === 0;
+}
+
 function requiresDeletePermission(op: string, rawParams: Record<string, unknown>): boolean {
   if (DELETE_OPS.has(op)) return true;
   if (op === 'plan_update_task') {
@@ -327,7 +365,7 @@ function requiresDeletePermission(op: string, rawParams: Record<string, unknown>
     );
   }
   if (op === 'focus_update_day_plan') {
-    return rawParams.reset === true || rawParams.action === 'reset_auto';
+    return rawParams.reset === true || rawParams.action === 'reset_auto' || isEmptySetPlanRequest(op, rawParams);
   }
   return false;
 }
@@ -339,6 +377,11 @@ function checkDeleteAllowed(op: string, rawParams: Record<string, unknown>): voi
     throw new WriteValidationError(
       'AI delete operations are disabled in myOKR Settings (Allow AI to delete items is off).',
       'DELETE_DISABLED',
+    );
+  }
+  if (isEmptySetPlanRequest(op, rawParams)) {
+    throw new WriteValidationError(
+      'set_plan does not accept an empty taskIds array. Use action="reset_auto" with confirm: true to clear the manual Day plan.',
     );
   }
   if (rawParams.confirm !== true) {
@@ -511,13 +554,19 @@ async function executeWriteOp(
   switch (op) {
     // ===== FOCUS WRITES =====
     case 'focus_update_day_plan': {
-      let todayISO = getLocalDateString();
+      const localToday = getLocalDateString();
+      let todayISO = localToday;
       if (rawParams.today !== undefined) {
         todayISO = assertBoundedString(rawParams.today, 'today', 10);
         assertValidCalendarDate(todayISO, 'today');
       } else if (rawParams.date !== undefined) {
         todayISO = assertBoundedString(rawParams.date, 'date', 10);
         assertValidCalendarDate(todayISO, 'date');
+      }
+      if (todayISO !== localToday) {
+        throw new WriteValidationError(
+          `focus_update_day_plan only supports today's local date (${localToday}); received "${todayISO}".`,
+        );
       }
 
       const rawAction = rawParams.action;
@@ -610,6 +659,11 @@ async function executeWriteOp(
         if (taskIds === undefined && skippedIds === undefined) {
           throw new WriteValidationError('set_plan requires taskIds and/or skippedIds.');
         }
+        if (taskIds !== undefined && taskIds.length === 0) {
+          throw new WriteValidationError(
+            'set_plan does not accept an empty taskIds array. Use action="reset_auto" with confirm: true to clear the manual Day plan.',
+          );
+        }
         if (taskIds && skippedIds) {
           const skippedSet = new Set(skippedIds);
           const overlap = taskIds.find((id) => skippedSet.has(id));
@@ -644,9 +698,10 @@ async function executeWriteOp(
         candidateTaskIds = candidateTaskIds.filter((id) => !skipSet.has(id));
       }
 
-      if (respectRunningFocus && runningFocusId && !candidateSkippedIds.includes(runningFocusId)) {
+      if (respectRunningFocus && runningFocusId) {
         const runningTask = tasks.find((t) => t.id === runningFocusId && !t.isCompleted && t.category !== 'delete');
         if (runningTask) {
+          candidateSkippedIds = candidateSkippedIds.filter((id) => id !== runningFocusId);
           candidateTaskIds = uniqueOrdered([runningFocusId, ...candidateTaskIds]);
         }
       }
@@ -1295,6 +1350,7 @@ export async function dispatchBridgeEnvelope(envelope: BridgeEnvelope): Promise<
     const idemKey = typeof envelope.idempotencyKey === 'string' && envelope.idempotencyKey.trim()
       ? envelope.idempotencyKey.trim()
       : null;
+    const paramsSig = idemKey ? computeParamsSignature(params) : '';
 
     if (idemKey) {
       const now = Date.now();
@@ -1307,11 +1363,30 @@ export async function dispatchBridgeEnvelope(envelope: BridgeEnvelope): Promise<
             'IDEMPOTENCY_CONFLICT',
           );
         }
+        if (cached.paramsSig !== paramsSig) {
+          throw new WriteValidationError(
+            `Idempotency key "${idemKey}" was already used with different params for "${envelope.op}".`,
+            'IDEMPOTENCY_CONFLICT',
+          );
+        }
         if (cached.state === 'settled') {
           // Refresh recency order on cache hit so actively retried keys aren't evicted.
           idempotencyCache.delete(idemKey);
           idempotencyCache.set(idemKey, cached);
           result = { requestId: envelope.requestId, ok: true, status: 200, data: cached.data };
+          await sendBridgeResult('write', result);
+          return result;
+        }
+        if (cached.state === 'persist_failed') {
+          idempotencyCache.delete(idemKey);
+          idempotencyCache.set(idemKey, cached);
+          result = {
+            requestId: envelope.requestId,
+            ok: false,
+            status: 500,
+            error: cached.error,
+            code: 'DISK_PERSIST_FAILED',
+          };
           await sendBridgeResult('write', result);
           return result;
         }
@@ -1325,14 +1400,30 @@ export async function dispatchBridgeEnvelope(envelope: BridgeEnvelope): Promise<
     let data: unknown;
     if (idemKey) {
       const execPromise = executeWriteOp(envelope.op, params, envelope.deadlineEpochMs);
-      idempotencyCache.set(idemKey, { state: 'in_flight', op: envelope.op, promise: execPromise });
+      idempotencyCache.set(idemKey, { state: 'in_flight', op: envelope.op, paramsSig, promise: execPromise });
       try {
         data = await execPromise;
-        storeSettledIdempotency(idemKey, envelope.op, data, Date.now());
+        storeTerminalIdempotency(idemKey, {
+          state: 'settled',
+          op: envelope.op,
+          paramsSig,
+          data,
+          expiresAt: Date.now() + IDEMPOTENCY_TTL_MS,
+        });
       } catch (err) {
         const cur = idempotencyCache.get(idemKey);
         if (cur?.state === 'in_flight' && cur.promise === execPromise) {
-          idempotencyCache.delete(idemKey);
+          if (err instanceof BridgeDiskPersistError) {
+            storeTerminalIdempotency(idemKey, {
+              state: 'persist_failed',
+              op: envelope.op,
+              paramsSig,
+              error: err.message,
+              expiresAt: Date.now() + IDEMPOTENCY_TTL_MS,
+            });
+          } else {
+            idempotencyCache.delete(idemKey);
+          }
         }
         throw err;
       }

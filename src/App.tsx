@@ -151,9 +151,21 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    const unlisteners: Array<() => void> = [];
+    const disposers: Array<() => void> = [];
     const registerFlushListener = (eventName: string, command: string, resetAfter: boolean) => {
       let inFlight = false;
+      let disposed = false;
+      let unlistenFn: (() => void) | null = null;
+      disposers.push(() => {
+        if (disposed) return;
+        disposed = true;
+        if (unlistenFn) {
+          const fn = unlistenFn;
+          unlistenFn = null;
+          fn();
+        }
+      });
+
       const promise = listen(eventName, async () => {
         if (inFlight) return;
         inFlight = true;
@@ -171,24 +183,21 @@ export default function App() {
         }
       });
       promise.then((fn) => {
-        if (cancelled) fn();
-        else unlisteners.push(fn);
+        if (cancelled || disposed) {
+          fn();
+        } else {
+          unlistenFn = fn;
+        }
       }).catch(console.error);
-      return promise;
     };
 
-    const promises = [
-      registerFlushListener('window-close-requested', 'hide_window', true),
-      registerFlushListener('app-quit-requested', 'quit_app', false),
-    ];
+    registerFlushListener('window-close-requested', 'hide_window', true);
+    registerFlushListener('app-quit-requested', 'quit_app', false);
 
     const cleanup = () => {
       cancelled = true;
-      for (const fn of unlisteners) fn();
-      unlisteners.length = 0;
-      for (const p of promises) {
-        p.then((fn) => fn()).catch(console.error);
-      }
+      for (const dispose of disposers) dispose();
+      disposers.length = 0;
     };
 
     if (import.meta.env.DEV) {

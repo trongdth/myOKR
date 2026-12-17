@@ -946,13 +946,20 @@ export async function saveReviewDraft(draft: WeeklyReview): Promise<void> {
  * (plus fresh derived values / pomodoroStats) into any existing draft on disk,
  * preserving concurrent edits made by MCP or another device.
  */
+export interface MergeReviewDraftResult {
+  review: WeeklyReview | null;
+  deletedExternally?: boolean;
+}
+
 export async function mergeReviewDraftInPlace(
   draft: WeeklyReview,
   dirtyEntryIds?: ReadonlySet<string>,
   dirtyPromptIds?: ReadonlySet<string>,
   dirtyDerivedEntryIds?: ReadonlySet<string>,
-): Promise<WeeklyReview | null> {
+  opts: { requireExisting?: boolean } = {},
+): Promise<MergeReviewDraftResult> {
   let saved: WeeklyReview | null = null;
+  let deletedExternally = false;
   await updateAutomergeDoc('Save review draft in place', (d) => {
     if (!Array.isArray(d.reviews)) d.reviews = [];
     const reviews = d.reviews;
@@ -965,6 +972,10 @@ export async function mergeReviewDraftInPlace(
       (r) => r && plainStr((r as unknown as { weekStartDate?: unknown }).weekStartDate) === draft.weekStartDate,
     );
     if (idx === -1) {
+      if (opts.requireExisting) {
+        deletedExternally = true;
+        return;
+      }
       const clean = sanitizeForAutomerge(draft);
       reviews.push(clean);
       saved = JSON.parse(JSON.stringify(draft));
@@ -1011,7 +1022,10 @@ export async function mergeReviewDraftInPlace(
     reviews[idx] = sanitizeForAutomerge(merged);
     saved = JSON.parse(JSON.stringify(merged));
   });
-  return saved;
+  return {
+    review: saved,
+    ...(deletedExternally ? { deletedExternally: true } : {}),
+  };
 }
 
 export async function saveCompletedReview(review: WeeklyReview): Promise<void> {

@@ -66,8 +66,10 @@ function resolveDefaultAppSupportParent(): string {
     case 'darwin':
       return path.join(home, 'Library', 'Application Support');
     case 'win32': {
-      const appData = process.env.APPDATA;
-      return appData && appData.trim() ? appData.trim() : path.join(home, 'AppData', 'Roaming');
+      const localAppData = process.env.LOCALAPPDATA;
+      return localAppData && localAppData.trim()
+        ? localAppData.trim()
+        : path.join(home, 'AppData', 'Local');
     }
     default: {
       const xdg = process.env.XDG_DATA_HOME;

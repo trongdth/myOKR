@@ -22,6 +22,7 @@ interface Window {
   __tauriInvokes?: string[];
   __tauriInvokeCalls?: Array<{ cmd: string; args?: Record<string, unknown> }>;
   __getActiveListenerCount?: (event: string) => number;
+  __mockUnlistenCalls?: string[];
   __mockListen?: typeof import('./mocks/tauri-api').listen;
   __setMockTimerState?: (state: [number, boolean, string] | null) => void;
   __delayNextTimerState?: (ms: number) => void;
