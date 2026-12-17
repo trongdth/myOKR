@@ -46,6 +46,9 @@ libc = "0.2"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSObject", "NSProcessInfo", "NSString"] }
 
+[dev-dependencies]
+tauri = { version = "2", features = ["test", "tray-icon", "image-png"] }
+
 [profile.release]
 opt-level = 'z'        # Optimize for size
 lto = true             # Link Time Optimization
