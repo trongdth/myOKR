@@ -25,11 +25,44 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.2.16
+
       - name: Typecheck pure helpers and MCP server
         run: npm run mcp:typecheck
 
       - name: Build and run MCP server tests
         run: npm run mcp:test
+
+  mcp-sidecar:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-latest]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.2.16
+
+      - name: Build and verify the standalone MCP sidecar
+        run: npm run mcp:sidecar:test
 
   e2e:
     runs-on: ubuntu-22.04

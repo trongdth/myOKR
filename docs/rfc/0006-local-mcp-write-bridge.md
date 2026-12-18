@@ -75,7 +75,7 @@ sequenceDiagram
   ```
   Removed cleanly on `RunEvent::Exit` (after Tray `Quit`, macOS `Cmd+Q` / App Menu `Quit`, or Dock `Quit` flush completes); the MCP client detects stale/dead discovery files via socket errors (`ECONNREFUSED`) or `/v1/hello` HMAC failure (re-verified even on cached connections) without ever transmitting the bearer token.
 - **Ephemeral bearer token (secret, never in Automerge, never in client env):** 256-bit random CSPRNG token generated per bridge session (`getrandom`), kept in Rust memory + the `0600` runtime file (not stored in `AppState`, `localStorage`, AI client JSON, or `keyring`).
-- **`localStorage` preferences (Rule 8):** `myokr_mcp_bridge_enabled` (`'true' | 'false'`, default `'false'`) and `myokr_mcp_allow_delete` (`'true' | 'false'`, default `'false'`).
+- **`localStorage` preference (Rule 8):** `myokr_mcp_bridge_enabled` (`'true' | 'false'`, default `'false'`) controls auto-start. Delete access is not persisted; see the RFC 0007 amendment below.
 - **Mobile (`mobile/`):** Out of scope. Existing CRDT shapes stay unchanged.
 
 ## 5. Safety
@@ -87,7 +87,7 @@ sequenceDiagram
   - Constant-time SHA-256 `Authorization: Bearer <token>` validation on every protected request.
   - Reject any request containing `Origin`, `Referer`, or `Sec-Fetch-*` headers (`403 Forbidden`), require `Content-Type: application/json` on `POST`, reject `Transfer-Encoding: chunked` / duplicate `Content-Length` (`400`), and enforce a single `Host: 127.0.0.1:<port>` header (`403`).
 - **Guarded deletes & blast-radius limits:**
-  - Every `*_delete_*` tool **and** destructive sub-operations (`plan_update_task` with `todoOps.removeIds`/`commentOps.removeIds`, `focus_update_day_plan` with `reset_auto`/`reset` or empty `set_plan { taskIds: [] }`) require the Settings opt-in (`myokr_mcp_allow_delete`, default OFF) enforced in Rust (`403 DELETE_DISABLED`) and WebView, **and** explicit `confirm: true` (`set_plan { taskIds: [] }` is also rejected when enabled with guidance to use `reset_auto`). Single-entity delete tools remove one entity by exact ID, while `plan_delete_objective { cascadeKeyResults: true }` cascades across all child key results of that objective.
+  - Every `*_delete_*` tool **and** destructive sub-operations (`plan_update_task` with `todoOps.removeIds`/`commentOps.removeIds`, `focus_update_day_plan` with `reset_auto`/`reset` or empty `set_plan { taskIds: [] }`) require the live Settings opt-in enforced in Rust (`403 DELETE_DISABLED`) and WebView, **and** explicit `confirm: true` (`set_plan { taskIds: [] }` is also rejected when enabled with guidance to use `reset_auto`). RFC 0007 amended this gate: a bridge starts with delete OFF, the permission can be enabled only while running, stopping drops it (including for new requests on already-accepted connections; only requests authorised before stop may finish), and it is never written to `localStorage`. Rust includes the current authority in each WebView envelope. Single-entity delete tools remove one entity by exact ID, while `plan_delete_objective { cascadeKeyResults: true }` cascades across all child key results of that objective.
   - `plan_delete_task` rejects deletion if `completedPomodoros > 0` or `DailyRecord.sessions` references the task (preserving historical derived KR integrity).
   - `plan_delete_objective` rejects deletion if child key results exist unless `cascadeKeyResults: true` is explicitly passed (in which case it deletes both the objective and all child key results), and clears `task.keyResultId` links on deleted KRs.
   - `analytics_delete_review_draft` refuses to delete any review with `completedAt` set.
@@ -95,11 +95,11 @@ sequenceDiagram
 - **Abuse & loop budgets:**
   - **Post-auth** rate limit inside `mcp_bridge.rs`: max `30` write calls/min + `10` creates/min burst (`429 Too Many Requests`).
   - Payload cap: max `256 KB` request body (accommodating `32,000`-char task `Notes`), bounded pure-TS string/numeric limits aligned with RFC 0005 and `PomoEstimatePopover` (`0..20` pomos).
-- **Opt-in by default:** Both the write bridge (`myokr_mcp_bridge_enabled`) and delete tools (`myokr_mcp_allow_delete`) are **disabled by default**.
+- **Opt-in by default:** The write bridge (`myokr_mcp_bridge_enabled`) is **disabled by default** and remembered for auto-start. Delete tools are **disabled on every bridge start** and must be enabled again while it is running (RFC 0007).
 
 ## 6. Settled decisions (from adversarial reviews & `/grilling`)
 
-1. **Delete toggle granularity:** Separate `"Allow AI to delete items"` gate (`myokr_mcp_allow_delete`, default `false` even when write bridge is enabled), enforced in Rust (`403`) and WebView alongside `confirm: true`.
+1. **Delete toggle granularity:** Separate `"Allow AI to delete items"` gate, default `false` even when the write bridge is enabled. RFC 0007 made it session-only: it resets on every bridge stop/start and is never persisted. It is enforced in Rust (`403`) and WebView alongside `confirm: true`.
 2. **Finishing / reopening a `Weekly review`:** Keep `analytics_save_review_draft` strictly draft-only (`isFinishedWeek` required; error if `completedAt` set) and **do not** expose `analytics_reopen_review`.
 3. **Window-hidden / tray WebView responsiveness & split-brain:** Suppress macOS App Nap while the bridge is running, set Rust's HTTP wait timeout to `15s` with a `12s` WebView execution deadline passed into `updateAutomergeDocWithDeadline` so expired queued writes never mutate late, and deduplicate retries across `(idempotencyKey, op, params)` (including caching post-commit `DISK_PERSIST_FAILED` outcomes).
 4. **Live `TodayPlan` parity & `Habit` schema:** Expose `GET /v1/state/focus` on the bridge for live `focus_get_day_plan` parity (falling back to `disk_ranked` when closed); drop nonexistent `Habit.target` and use idempotent `focus_set_habit_tick` (blocking future dates).

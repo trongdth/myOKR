@@ -1729,21 +1729,22 @@ Decided in the Settings-revamp grilling session (2026-11-17); desktop only
   1280px`, `padding: 1.25rem`, `gap: 1.25rem` — exact cross-group padding parity
   with `.focus-shell`, `.progress-shell`, and `.plan-group-shell`).
 - **Header**: uppercase mono eyebrow `SETTINGS` above a dynamic `h1` matching
-  the active tab (`Session defaults` · `Cloud sync`), plus an inline emerald
-  `Connected` chip beside `Cloud sync` when Dropbox credentials are active
-  (mirroring Weekly review's `✓ Reviewed` chip).
+  the active tab (`Session defaults` · `Cloud sync` · `AI & MCP`), plus an
+  inline emerald `Connected` chip beside `Cloud sync` when Dropbox credentials
+  are active (mirroring Weekly review's `✓ Reviewed` chip). The MCP tab never
+  uses that chip; only `Cloud sync` reports a client connection.
 - **Tab strip** (`.plan-tab-strip.settings-tabs`): frequency-ordered
   `Session defaults` (default Tab 1) · `Cloud sync` (Tab 2, showing a quiet
-  `connected` badge when linked, nothing when offline). Right end shows static
-  `v{__APP_VERSION__} · Local-first` (hidden at `≤900px`, matching Focus's
-  cycle-label rule). Active tab persists in module scope for the current app
-  session (fresh launch starts on `Session defaults`), and
-  `navigateToSection('sync' | 'session-defaults')` jumps directly to the
-  requested tab.
+  `connected` badge when linked, nothing when offline) · `AI & MCP` (Tab 3).
+  Right end shows static `v{__APP_VERSION__} · Local-first` (hidden at
+  `≤900px`, matching Focus's cycle-label rule). Active tab persists in module
+  scope for the current app session (fresh launch starts on `Session
+  defaults`), and `navigateToSection('sync' | 'session-defaults' | 'mcp')`
+  jumps directly to the requested tab.
 
 ### 2-column layout & controls
 
-- Both tabs use `.settings-grid-body` (`minmax(0, 1.35fr) minmax(0, 1fr)`,
+- All three tabs use `.settings-grid-body` (`minmax(0, 1.35fr) minmax(0, 1fr)`,
   re-stacking to `minmax(0, 1fr)` at `≤900px`), pairing interactive controls on
   the left with a factual context rail on the right.
 - **Session defaults**: wired directly to `useSession()` (`SessionProvider`) so
@@ -1764,7 +1765,20 @@ Decided in the Settings-revamp grilling session (2026-11-17); desktop only
   cloud data` are gated by danger `ConfirmModal`s. Right rail (`LOCAL-FIRST
   ARCHITECTURE`) summarizes Automerge CRDT local storage, OS Keychain token
   isolation, and the 15-minute background sync cadence.
-- Guarded by `tests/settings-revamp.spec.ts`.
+- **AI & MCP**: states are factual: server availability comes from the bundled
+  runtime check, bridge state from Rust, and activity is only `Waiting for a
+  request` or a last-request timestamp. It never labels an old request as
+  `Connected` and never claims a client is configured. The write bridge is
+  opt-in and remembered for the next launch; `Allow AI to delete items` is
+  nested, usable only while the bridge runs, and resets to off on every bridge
+  start or app launch. Client setup offers Claude Desktop, Cursor, Google
+  Antigravity and Generic MCP JSON presets, shows only a merge-ready `"myokr"`
+  entry, and never writes another app's files. The token card never renders or
+  copies the token; `Rotate token` is disabled while the bridge is off and uses
+  a non-danger `ConfirmModal`. Right rail explains read-only access, writes,
+  delete access and config ownership. Guarded by `tests/mcp-setup.spec.ts` and
+  `tests/mcp-setup-config.spec.ts`.
+- Guarded by `tests/settings-revamp.spec.ts` as well.
 
 ## Help & tour screen — per-screen rules
 

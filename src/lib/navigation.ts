@@ -36,7 +36,7 @@ export function navigateToSection(section: string) {
   window.dispatchEvent(new CustomEvent('myokr-navigate-to-section', { detail: section }));
 }
 
-export type SettingsTab = 'session-defaults' | 'sync';
+export type SettingsTab = 'session-defaults' | 'sync' | 'mcp';
 
 /** Session-scoped active Settings tab — persists across section switches within
  *  one app session while starting every fresh launch on `session-defaults`
@@ -58,6 +58,9 @@ export function resolveSettingsTabTarget(rawSection: string | null | undefined):
   }
   if (rawSection === 'session-defaults') {
     return 'session-defaults';
+  }
+  if (rawSection === 'mcp') {
+    return 'mcp';
   }
   return null;
 }

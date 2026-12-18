@@ -97,6 +97,7 @@ export interface BridgeEnvelope {
   op: string;
   params: unknown;
   idempotencyKey?: string | null;
+  deleteEnabled: boolean;
 }
 
 export interface BridgeWebResult {
@@ -107,9 +108,6 @@ export interface BridgeWebResult {
   error?: string;
   code?: string;
 }
-
-export const MCP_BRIDGE_ENABLED_KEY = 'myokr_mcp_bridge_enabled';
-export const MCP_ALLOW_DELETE_KEY = 'myokr_mcp_allow_delete';
 
 const IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
 const IDEMPOTENCY_MAX_ENTRIES = 200;
@@ -370,10 +368,10 @@ function requiresDeletePermission(op: string, rawParams: Record<string, unknown>
   return false;
 }
 
-function checkDeleteAllowed(op: string, rawParams: Record<string, unknown>): void {
+function checkDeleteAllowed(envelope: BridgeEnvelope, rawParams: Record<string, unknown>): void {
+  const op = envelope.op;
   if (!requiresDeletePermission(op, rawParams)) return;
-  const allowDelete = typeof localStorage !== 'undefined' && localStorage.getItem(MCP_ALLOW_DELETE_KEY) === 'true';
-  if (!allowDelete) {
+  if (envelope.deleteEnabled !== true) {
     throw new WriteValidationError(
       'AI delete operations are disabled in myOKR Settings (Allow AI to delete items is off).',
       'DELETE_DISABLED',
@@ -1345,7 +1343,7 @@ export async function dispatchBridgeEnvelope(envelope: BridgeEnvelope): Promise<
       return result;
     }
 
-    checkDeleteAllowed(envelope.op, params);
+    checkDeleteAllowed(envelope, params);
 
     const idemKey = typeof envelope.idempotencyKey === 'string' && envelope.idempotencyKey.trim()
       ? envelope.idempotencyKey.trim()

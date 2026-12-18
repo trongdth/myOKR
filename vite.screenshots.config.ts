@@ -19,6 +19,7 @@ export default defineConfig({
       "@tauri-apps/plugin-fs": path.resolve(__dirname, "src/mocks/fs.ts"),
       "@tauri-apps/plugin-notification": path.resolve(__dirname, "src/mocks/notification.ts"),
       "@tauri-apps/plugin-opener": path.resolve(__dirname, "src/mocks/opener.ts"),
+      "@tauri-apps/plugin-clipboard-manager": path.resolve(__dirname, "src/mocks/clipboard-manager.ts"),
     },
   },
   optimizeDeps: {
@@ -33,6 +34,7 @@ export default defineConfig({
       "@tauri-apps/api/core",
       "@tauri-apps/api/event",
       "@tauri-apps/plugin-opener",
+      "@tauri-apps/plugin-clipboard-manager",
     ],
   },
   server: {

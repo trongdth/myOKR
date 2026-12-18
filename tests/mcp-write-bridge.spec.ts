@@ -197,7 +197,6 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
   test('registers Channel on mount, enforces idempotencyKey, delete gate, and auto-starts when opted in', async ({ page }) => {
     await page.addInitScript(() => {
       window.localStorage.setItem('myokr_mcp_bridge_enabled', 'true');
-      window.localStorage.setItem('myokr_mcp_allow_delete', 'false');
     });
     await page.goto('/');
     await page.waitForLoadState('networkidle');
@@ -205,7 +204,7 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
 
     const calls = await page.evaluate(() => window.__tauriInvokeCalls ?? []);
     expect(calls.some((c) => c.cmd === 'mcp_webview_ready')).toBe(true);
-    expect(calls.some((c) => c.cmd === 'mcp_bridge_start' && c.args?.deleteEnabled === false)).toBe(true);
+    expect(calls.some((c) => c.cmd === 'mcp_bridge_start' && c.args?.deleteEnabled === undefined)).toBe(true);
 
     const idemRes = await page.evaluate(async () => {
       const dispatch = window.__dispatchMockMcpBridgeRequest!;
@@ -329,12 +328,10 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
 
   test('handles mobile ImmutableString fixtures via plainId, enforces all domain guardrails & delete safety', async ({ page }) => {
     const mobileBytes = Array.from(createMobileImmutableFixture());
-    await page.addInitScript(() => {
-      window.localStorage.setItem('myokr_mcp_allow_delete', 'true');
-    });
     await page.goto('/');
     await page.waitForLoadState('networkidle');
     await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10_000 });
+    await page.evaluate(() => window.__setMockMcpDeleteEnabled!(true));
 
     const res = await page.evaluate(async (bytesArr) => {
       await window.__mergeExternalBinary!(new Uint8Array(bytesArr));
@@ -784,9 +781,6 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
   });
 
   test('gates destructive sub-ops (todoOps/commentOps removeIds, reset_auto) and blocks set_plan skipping running focus task', async ({ page }) => {
-    await page.addInitScript(() => {
-      window.localStorage.setItem('myokr_mcp_allow_delete', 'false');
-    });
     await page.goto('/');
     await page.waitForLoadState('networkidle');
     await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10_000 });
@@ -932,7 +926,7 @@ test.describe('MCP Write Bridge Handler & Guardrails', () => {
       });
 
       // Enable delete opt-in -> missing confirm: true rejects (400), confirm: true succeeds (200)
-      window.localStorage.setItem('myokr_mcp_allow_delete', 'true');
+      window.__setMockMcpDeleteEnabled!(true);
       const unconfirmedTodoRem = await dispatch({
         requestId: 'del-td-unconf',
         deadlineEpochMs: dl(),

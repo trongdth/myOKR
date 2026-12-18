@@ -46,6 +46,7 @@ myOKR transforms your workflow by combining the immediate action of a Pomodoro t
 ### Prerequisites
 
 - [Node.js](https://nodejs.org)
+- [Bun](https://bun.sh) 1.2.16+ (builds the bundled MCP server sidecar for Tauri)
 - [Rust](https://www.rust-lang.org/tools/install)
 - OS-specific dependencies for Tauri (e.g., Xcode Command Line Tools for macOS)
 

@@ -26,10 +26,11 @@ test.describe('Settings screen revamp — shell parity, live SessionProvider syn
     await expect(page.locator('.settings-header-title')).toHaveText('Session defaults');
 
     const tabs = page.locator('.settings-tabs .plan-tab');
-    await expect(tabs).toHaveCount(2);
+    await expect(tabs).toHaveCount(3);
     await expect(tabs.nth(0)).toHaveText('Session defaults');
     await expect(tabs.nth(0)).toHaveClass(/active/);
     await expect(tabs.nth(1)).toHaveText('Cloud sync');
+    await expect(tabs.nth(2)).toHaveText('AI & MCP');
 
     // Offline default shows no nagging badge on Cloud sync tab
     await expect(tabs.nth(1).locator('.plan-tab-count')).toHaveCount(0);

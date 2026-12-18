@@ -143,12 +143,12 @@ test.describe('Rule 11 UI Live Sync & Modal Reconciliation', () => {
         static now() { return ms; }
       } as unknown as DateConstructor;
       window.localStorage.setItem('myokr_walkthrough_state', '"seen"');
-      window.localStorage.setItem('myokr_mcp_allow_delete', 'true');
     }, FROZEN_MS);
 
     await page.goto('/');
     await page.waitForLoadState('networkidle');
     await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10_000 });
+    await page.evaluate(() => window.__setMockMcpDeleteEnabled!(true));
     await page.waitForFunction(() =>
       Boolean(window.__dispatchMockMcpBridgeRequest) &&
       (window.__tauriInvokes ?? []).includes('mcp_webview_ready'),
