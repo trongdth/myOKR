@@ -15,7 +15,7 @@
     "mcp:typecheck": "tsc -p tsconfig.pure.json --noEmit && npm --workspace=mcp-server run typecheck",
     "mcp:build": "npm --workspace=mcp-server run build",
     "mcp:sidecar:build": "npm run mcp:build && node scripts/build-mcp-sidecar.mjs",
-    "mcp:sidecar:test": "npm run mcp:sidecar:build && node --test mcp-server/test/sidecar-artifact.test.mjs",
+    "mcp:sidecar:test": "npm run mcp:sidecar:build && node --test scripts/mcp-sidecar-target.test.mjs mcp-server/test/sidecar-artifact.test.mjs",
     "mcp:test": "npm --workspace=mcp-server test"
   },
   "dependencies": {

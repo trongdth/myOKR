@@ -40,4 +40,11 @@ test.describe('MCP setup config builder', () => {
     expect(cursor?.instructions).toContain('mcpServers');
     expect(mac.find((preset) => preset.id === 'generic')?.configLocation).toBeNull();
   });
+
+  test('does not show a platform-specific location while the platform is unknown', () => {
+    const presets = getMcpSetupPresets(null);
+    const claude = presets.find((preset) => preset.id === 'claude-desktop');
+
+    expect(claude?.configLocation).toBeNull();
+  });
 });

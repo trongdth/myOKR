@@ -231,12 +231,14 @@ struct BridgeRuntimeConfig {
     rate_limiter: Arc<Mutex<RateLimiter>>,
     last_request_ms: Arc<AtomicU64>,
     webview_timeout: Duration,
+    header_read_timeout: Duration,
 }
 
 struct MutableAuthState {
     token_hex: String,
     token_bytes: [u8; 32],
     delete_enabled: bool,
+    active: bool,
 }
 
 struct RunningBridge {
@@ -704,6 +706,13 @@ where
     B: hyper::body::Body<Data = Bytes> + Send + 'static,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
+    if !cfg.shared.lock().unwrap().active {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": "Local MCP bridge is not running.", "code": "BRIDGE_STOPPED" }),
+        );
+    }
+
     let headers = req.headers();
     if has_forbidden_browser_headers(headers) {
         return json_response(
@@ -997,6 +1006,7 @@ async fn run_accept_loop(
                     continue;
                 };
                 let _ = stream.set_nodelay(true);
+                let header_read_timeout = cfg.header_read_timeout;
                 let cfg_clone = cfg.clone();
                 tauri::async_runtime::spawn(async move {
                     let _permit = permit;
@@ -1008,7 +1018,7 @@ async fn run_accept_loop(
                     let mut builder = http1::Builder::new();
                     builder
                         .timer(TokioTimer::new())
-                        .header_read_timeout(Duration::from_millis(HEADER_READ_TIMEOUT_MS))
+                        .header_read_timeout(header_read_timeout)
                         .keep_alive(false);
                     let _ = builder.serve_connection(io, service).await;
                 });
@@ -1133,6 +1143,7 @@ pub async fn mcp_bridge_start(
         token_hex,
         token_bytes,
         delete_enabled: false,
+        active: true,
     }));
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
@@ -1145,6 +1156,7 @@ pub async fn mcp_bridge_start(
         rate_limiter: Arc::new(Mutex::new(RateLimiter::new())),
         last_request_ms,
         webview_timeout: Duration::from_millis(WEBVIEW_TIMEOUT_MS),
+        header_read_timeout: Duration::from_millis(HEADER_READ_TIMEOUT_MS),
     };
 
     tauri::async_runtime::spawn(run_accept_loop(listener, runtime_cfg, shutdown_rx));
@@ -1171,6 +1183,7 @@ pub fn mcp_bridge_stop(state: State<'_, Arc<McpBridgeState>>) -> Result<BridgeSt
 fn stop_bridge(state: &McpBridgeState) -> BridgeStatusDto {
     let mut inner = state.inner.lock().unwrap();
     if let Some(mut running) = inner.running.take() {
+        revoke_bridge_auth(&running);
         if let Some(tx) = running.shutdown_tx.take() {
             let _ = tx.send(());
         }
@@ -1183,6 +1196,12 @@ fn stop_bridge(state: &McpBridgeState) -> BridgeStatusDto {
     status_from_inner(&inner)
 }
 
+fn revoke_bridge_auth(running: &RunningBridge) {
+    let mut auth = running.auth.lock().unwrap();
+    auth.active = false;
+    auth.delete_enabled = false;
+}
+
 #[tauri::command]
 pub fn mcp_bridge_status(state: State<'_, Arc<McpBridgeState>>) -> BridgeStatusDto {
     let inner = state.inner.lock().unwrap();
@@ -1191,27 +1210,30 @@ pub fn mcp_bridge_status(state: State<'_, Arc<McpBridgeState>>) -> BridgeStatusD
 
 #[tauri::command]
 pub fn mcp_rotate_token(state: State<'_, Arc<McpBridgeState>>) -> Result<BridgeStatusDto, String> {
+    rotate_bridge_token(&state)
+}
+
+fn rotate_bridge_token(state: &McpBridgeState) -> Result<BridgeStatusDto, String> {
     let inner = state.inner.lock().unwrap();
     let Some(running) = &inner.running else {
         return Err("Local MCP bridge is not running.".into());
     };
     let new_bytes = random_bytes::<32>()?;
     let new_hex = bytes_to_hex(&new_bytes);
-    let delete_enabled = {
-        let mut auth = running.auth.lock().unwrap();
-        auth.token_bytes = new_bytes;
-        auth.token_hex = new_hex.clone();
-        auth.delete_enabled
-    };
+    let mut auth = running.auth.lock().unwrap();
+    let delete_enabled = auth.delete_enabled;
     let discovery = DiscoveryFile {
         version: 1,
         port: running.port,
         pid: std::process::id(),
         instance_id: running.instance_id.clone(),
-        token: new_hex,
+        token: new_hex.clone(),
         delete_enabled,
     };
     write_discovery_atomic(&running.bridge_path, &discovery)?;
+    auth.token_bytes = new_bytes;
+    auth.token_hex = new_hex;
+    drop(auth);
     Ok(status_from_inner(&inner))
 }
 
@@ -1262,6 +1284,7 @@ pub fn shutdown_sync(app: &AppHandle) {
     if let Some(state) = app.try_state::<Arc<McpBridgeState>>() {
         let mut inner = state.inner.lock().unwrap();
         if let Some(mut running) = inner.running.take() {
+            revoke_bridge_auth(&running);
             if let Some(tx) = running.shutdown_tx.take() {
                 let _ = tx.send(());
             }
@@ -1289,12 +1312,14 @@ mod tests {
                 token_hex: token_hex.clone(),
                 token_bytes,
                 delete_enabled,
+                active: true,
             })),
             pending: Arc::new(Mutex::new(HashMap::new())),
             channel: Arc::new(Mutex::new(None)),
             rate_limiter: Arc::new(Mutex::new(RateLimiter::new())),
             last_request_ms: Arc::new(AtomicU64::new(0)),
             webview_timeout: Duration::from_millis(WEBVIEW_TIMEOUT_MS),
+            header_read_timeout: Duration::from_millis(HEADER_READ_TIMEOUT_MS),
         };
         (cfg, token_bytes, token_hex)
     }
@@ -1740,6 +1765,7 @@ mod tests {
             token_hex: "11".repeat(32),
             token_bytes: [0x11; 32],
             delete_enabled,
+            active: true,
         }));
         let state = McpBridgeState::default();
         {
@@ -1758,6 +1784,22 @@ mod tests {
         (state, root)
     }
 
+    fn cfg_from_running_state(state: &McpBridgeState) -> BridgeRuntimeConfig {
+        let inner = state.inner.lock().unwrap();
+        let running = inner.running.as_ref().expect("fake bridge must be running");
+        BridgeRuntimeConfig {
+            port: running.port,
+            instance_id: running.instance_id.clone(),
+            shared: running.auth.clone(),
+            pending: inner.pending.clone(),
+            channel: inner.channel.clone(),
+            rate_limiter: Arc::new(Mutex::new(RateLimiter::new())),
+            last_request_ms: inner.last_request_ms.clone(),
+            webview_timeout: Duration::from_millis(WEBVIEW_TIMEOUT_MS),
+            header_read_timeout: Duration::from_millis(HEADER_READ_TIMEOUT_MS),
+        }
+    }
+
     #[test]
     fn stopping_the_bridge_drops_delete_access() {
         let (state, root) = state_with_fake_running_bridge(true);
@@ -1769,6 +1811,257 @@ mod tests {
         assert!(!stopped.running);
         assert!(!stopped.delete_enabled);
         assert_eq!(status_for_state(&state).delete_enabled, false);
+
+        drop(state);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn stopping_the_bridge_rejects_new_requests_on_existing_connections() {
+        let (state, root) = state_with_fake_running_bridge(true);
+        let (shared, pending) = {
+            let inner = state.inner.lock().unwrap();
+            let running = inner.running.as_ref().expect("fake bridge must be running");
+            (running.auth.clone(), inner.pending.clone())
+        };
+        let delivered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let delivered_by_channel = delivered.clone();
+        let pending_by_channel = pending.clone();
+        let channel = Channel::new(move |body| {
+            delivered_by_channel.fetch_add(1, Ordering::Relaxed);
+            let text = match body {
+                tauri::ipc::InvokeResponseBody::Json(s) => s,
+                tauri::ipc::InvokeResponseBody::Raw(b) => String::from_utf8_lossy(&b).to_string(),
+            };
+            let envelope: Value = serde_json::from_str(&text).unwrap();
+            if let Some(request) = pending_by_channel
+                .lock()
+                .unwrap()
+                .remove(envelope["requestId"].as_str().unwrap())
+            {
+                let _ = request.tx.send(BridgeWebResult {
+                    request_id: envelope["requestId"].as_str().unwrap().to_string(),
+                    ok: true,
+                    status: Some(200),
+                    data: Some(json!({})),
+                    error: None,
+                    code: None,
+                });
+            }
+            Ok(())
+        });
+        let cfg = BridgeRuntimeConfig {
+            port: 45900,
+            instance_id: "test-instance".into(),
+            shared,
+            pending,
+            channel: Arc::new(Mutex::new(Some(channel))),
+            rate_limiter: Arc::new(Mutex::new(RateLimiter::new())),
+            last_request_ms: Arc::new(AtomicU64::new(0)),
+            webview_timeout: Duration::from_millis(WEBVIEW_TIMEOUT_MS),
+            header_read_timeout: Duration::from_millis(HEADER_READ_TIMEOUT_MS),
+        };
+        let token = "11".repeat(32);
+
+        let stopped = stop_bridge(&state);
+        assert!(!stopped.running);
+
+        for (op, params) in [
+            ("plan_create_task", r#"{"title":"after stop"}"#),
+            ("plan_delete_task", r#"{"taskId":"t1","confirm":true}"#),
+        ] {
+            let body = format!(r#"{{"op":"{op}","params":{params}}}"#);
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/v1/write")
+                .header("Host", "127.0.0.1:45900")
+                .header("Content-Type", "application/json")
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Full::new(Bytes::from(body)))
+                .unwrap();
+            let (status, _) = send_raw_req(cfg.clone(), req).await;
+            assert_eq!(
+                status,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "a request sent after stop must not be forwarded ({op})"
+            );
+        }
+        assert_eq!(
+            delivered.load(Ordering::Relaxed),
+            0,
+            "no post-stop request may reach the WebView"
+        );
+
+        drop(state);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn stopping_the_bridge_rejects_a_delete_on_an_accepted_loopback_connection() {
+        let (state, root) = state_with_fake_running_bridge(true);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let (shared, pending, channel_setup) = {
+            let mut inner = state.inner.lock().unwrap();
+            let running = inner.running.as_mut().expect("fake bridge must be running");
+            running.port = port;
+            running.shutdown_tx = Some(shutdown_tx);
+            (running.auth.clone(), inner.pending.clone(), inner.channel.clone())
+        };
+        let delivered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let delivered_by_channel = delivered.clone();
+        let pending_by_channel = pending.clone();
+        let channel = Channel::new(move |body| {
+            delivered_by_channel.fetch_add(1, Ordering::Relaxed);
+            let text = match body {
+                tauri::ipc::InvokeResponseBody::Json(s) => s,
+                tauri::ipc::InvokeResponseBody::Raw(b) => String::from_utf8_lossy(&b).to_string(),
+            };
+            let envelope: Value = serde_json::from_str(&text).unwrap();
+            if let Some(request) = pending_by_channel
+                .lock()
+                .unwrap()
+                .remove(envelope["requestId"].as_str().unwrap())
+            {
+                let _ = request.tx.send(BridgeWebResult {
+                    request_id: envelope["requestId"].as_str().unwrap().to_string(),
+                    ok: true,
+                    status: Some(200),
+                    data: Some(json!({})),
+                    error: None,
+                    code: None,
+                });
+            }
+            Ok(())
+        });
+        *channel_setup.lock().unwrap() = Some(channel.clone());
+        let cfg = BridgeRuntimeConfig {
+            port,
+            instance_id: "test-instance".into(),
+            shared,
+            pending,
+            channel: Arc::new(Mutex::new(Some(channel))),
+            rate_limiter: Arc::new(Mutex::new(RateLimiter::new())),
+            last_request_ms: Arc::new(AtomicU64::new(0)),
+            webview_timeout: Duration::from_millis(WEBVIEW_TIMEOUT_MS),
+            header_read_timeout: Duration::from_secs(5),
+        };
+        tokio::spawn(run_accept_loop(listener, cfg, shutdown_rx));
+
+        let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let stopped = stop_bridge(&state);
+        assert!(!stopped.running);
+
+        let body = r#"{"op":"plan_delete_task","params":{"taskId":"t1","confirm":true}}"#;
+        let request = format!(
+            "POST /v1/write HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            "11".repeat(32),
+            body.len(),
+            body,
+        );
+        tcp.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        let _ = tcp.read_to_string(&mut response).await;
+        assert!(
+            response.starts_with("HTTP/1.1 503"),
+            "the accepted connection must be revoked: {response}"
+        );
+        assert!(
+            response.contains("BRIDGE_STOPPED"),
+            "expected BRIDGE_STOPPED response: {response}"
+        );
+        assert_eq!(
+            delivered.load(Ordering::Relaxed),
+            0,
+            "the revoked connection must not reach the WebView"
+        );
+
+        drop(state);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn failed_token_rotation_keeps_the_old_token_usable() {
+        let (state, root) = state_with_fake_running_bridge(true);
+        let bridge_path = {
+            let inner = state.inner.lock().unwrap();
+            inner
+                .running
+                .as_ref()
+                .expect("fake bridge must be running")
+                .bridge_path
+                .clone()
+        };
+        let old_token = "11".repeat(32);
+        write_discovery_atomic(
+            &bridge_path,
+            &DiscoveryFile {
+                version: 1,
+                port: 45900,
+                pid: std::process::id(),
+                instance_id: "test-instance".into(),
+                token: old_token.clone(),
+                delete_enabled: true,
+            },
+        )
+        .unwrap();
+        fs::remove_file(&bridge_path).unwrap();
+        fs::create_dir(&bridge_path).unwrap();
+
+        let err = rotate_bridge_token(&state).unwrap_err();
+        assert!(
+            err.contains("install bridge discovery file"),
+            "expected the discovery rename to fail, got: {err}"
+        );
+
+        let body = r#"{"op":"plan_create_task","params":{"title":"still usable"}}"#;
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/write")
+            .header("Host", "127.0.0.1:45900")
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {old_token}"))
+            .body(Full::new(Bytes::from(body)))
+            .unwrap();
+        let (status, response) = send_raw_req(cfg_from_running_state(&state), req).await;
+        assert_ne!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "a failed rotation must not invalidate the old token: {response}"
+        );
+
+        fs::remove_dir(&bridge_path).unwrap();
+        rotate_bridge_token(&state).unwrap();
+        let discovery: Value = serde_json::from_slice(&fs::read(&bridge_path).unwrap()).unwrap();
+        let new_token = discovery["token"].as_str().unwrap().to_string();
+        assert_ne!(new_token, old_token, "a successful rotation must persist a new token");
+        assert_eq!(new_token.len(), 64);
+
+        let old_token_req = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/write")
+            .header("Host", "127.0.0.1:45900")
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {old_token}"))
+            .body(Full::new(Bytes::from(body)))
+            .unwrap();
+        let (old_status, _) =
+            send_raw_req(cfg_from_running_state(&state), old_token_req).await;
+        assert_eq!(old_status, StatusCode::UNAUTHORIZED);
+
+        let new_token_req = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/write")
+            .header("Host", "127.0.0.1:45900")
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {new_token}"))
+            .body(Full::new(Bytes::from(body)))
+            .unwrap();
+        let (new_status, _) =
+            send_raw_req(cfg_from_running_state(&state), new_token_req).await;
+        assert_eq!(new_status, StatusCode::SERVICE_UNAVAILABLE);
 
         drop(state);
         let _ = fs::remove_dir_all(&root);

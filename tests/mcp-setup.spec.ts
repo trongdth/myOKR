@@ -1,10 +1,25 @@
 import { test, expect, type Page } from '@playwright/test';
 
-async function bootApp(page: Page, opts: { bridgeEnabled?: boolean; legacyDelete?: boolean } = {}) {
-  await page.addInitScript(({ bridgeEnabled, legacyDelete }) => {
+async function bootApp(
+  page: Page,
+  opts: {
+    bridgeEnabled?: boolean;
+    legacyDelete?: boolean;
+    statusFailures?: number;
+    runtimeFailures?: number;
+  } = {},
+) {
+  await page.addInitScript(({ bridgeEnabled, legacyDelete, statusFailures, runtimeFailures }) => {
     window.localStorage.setItem('myokr_walkthrough_state', '"seen"');
     if (bridgeEnabled) window.localStorage.setItem('myokr_mcp_bridge_enabled', 'true');
     if (legacyDelete) window.localStorage.setItem('myokr_mcp_allow_delete', 'true');
+    const failures: Record<string, number> = {};
+    if (statusFailures) failures.mcp_bridge_status = statusFailures;
+    if (runtimeFailures) failures.mcp_get_runtime_info = runtimeFailures;
+    if (statusFailures || runtimeFailures) {
+      (window as unknown as { __mockMcpPrebootFailures?: Record<string, number> })
+        .__mockMcpPrebootFailures = failures;
+    }
   }, opts);
   await page.goto('/');
   await page.waitForLoadState('networkidle');
@@ -170,6 +185,26 @@ test.describe('AI & MCP settings', () => {
     expect(await page.evaluate(() => localStorage.getItem('myokr_mcp_bridge_enabled'))).toBe('false');
   });
 
+  test('recovers when the initial bridge-status read fails', async ({ page }) => {
+    await bootApp(page, { statusFailures: 1 });
+    await openMcpTab(page);
+
+    const mcp = page.locator('.mcp-settings');
+    await expect(mcp.getByRole('alert')).toContainText('Could not read local MCP status:');
+    const retry = mcp.getByRole('button', { name: 'Try again' });
+    await expect(retry).toBeVisible();
+
+    const writeSwitch = mcp.getByRole('switch', { name: 'Allow AI edits (local write bridge)' });
+    await expect(writeSwitch).toBeDisabled();
+
+    await retry.click();
+    await expect(mcp.getByRole('alert')).toHaveCount(0);
+    await expect(mcp).toContainText('Write bridge off');
+    await expect(writeSwitch).toBeEnabled();
+    await writeSwitch.click();
+    await expect(writeSwitch).toHaveAttribute('aria-checked', 'true');
+  });
+
   test('gates delete and token rotation on a running bridge, with confirm, success and failure states', async ({ page }) => {
     await bootApp(page, { bridgeEnabled: true });
     await openMcpTab(page);
@@ -230,6 +265,22 @@ test.describe('AI & MCP settings', () => {
     await mcp.getByRole('button', { name: 'Check again' }).click();
     await expect(mcp.getByText('Server available', { exact: true })).toBeVisible();
     await expect(mcp.locator('.mcp-config-preview')).toBeVisible();
+  });
+
+  test('does not show macOS config guidance while the runtime platform is unknown', async ({ page }) => {
+    await bootApp(page, { runtimeFailures: 99 });
+    await openMcpTab(page);
+    const mcp = page.locator('.mcp-settings');
+
+    await expect(mcp).toContainText('myOKR could not inspect its local MCP runtime.');
+    await expect(mcp.locator('.mcp-preset-copy')).not.toContainText('~/Library/Application Support/Claude');
+
+    await page.evaluate(() => {
+      window.__setMockMcpRuntimeInfo!({ platform: 'windows', available: true });
+      window.__mockMcpPrebootFailures = {};
+    });
+    await mcp.getByRole('button', { name: 'Check again' }).click();
+    await expect(mcp.locator('.mcp-preset-copy')).toContainText('%APPDATA%\\Claude\\claude_desktop_config.json');
   });
 
   test('refreshes last-request activity on the polling loop while the tab is open', async ({ page }) => {

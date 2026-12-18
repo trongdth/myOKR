@@ -29,6 +29,7 @@ interface Window {
   __delayNextMcpStatusResponse?: (ms: number) => void;
   __mockClipboardText?: string;
   __mockClipboardShouldFail?: boolean;
+  __mockMcpPrebootFailures?: Record<string, number>;
   __setMockMcpRuntimeInfo?: (patch: {
     platform?: string;
     available?: boolean;

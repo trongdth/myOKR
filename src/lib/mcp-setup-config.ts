@@ -14,10 +14,11 @@ export interface McpSetupPreset {
   docsUrl: string | null;
 }
 
-function claudeConfigLocation(platform: string): string {
+function claudeConfigLocation(platform: string | null): string | null {
   if (platform === 'windows') return '%APPDATA%\\Claude\\claude_desktop_config.json';
   if (platform === 'linux') return '~/.config/Claude/claude_desktop_config.json';
-  return '~/Library/Application Support/Claude/claude_desktop_config.json';
+  if (platform === 'macos') return '~/Library/Application Support/Claude/claude_desktop_config.json';
+  return null;
 }
 
 /**
@@ -30,7 +31,7 @@ function claudeConfigLocation(platform: string): string {
  * surface, so Cursor intentionally gets settings-UI guidance and no guessed
  * local file path.
  */
-export function getMcpSetupPresets(platform: string): McpSetupPreset[] {
+export function getMcpSetupPresets(platform: string | null): McpSetupPreset[] {
   return [
     {
       id: 'claude-desktop',

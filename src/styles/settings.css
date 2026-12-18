@@ -939,6 +939,16 @@
   line-height: 1.5;
 }
 
+.mcp-status-error {
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.mcp-status-error .btn {
+  flex-shrink: 0;
+}
+
 .mcp-notice {
   border-color: color-mix(in srgb, var(--color-success) 28%, transparent);
   background: var(--color-success-soft);

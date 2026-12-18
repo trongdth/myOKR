@@ -33,6 +33,7 @@ export interface McpBridgeSnapshot {
   bridge: McpBridgeStatus | null;
   pending: McpBridgePending;
   error: string | null;
+  statusError: string | null;
   warning: string | null;
   notice: string | null;
   statusStale: boolean;
@@ -45,6 +46,7 @@ const initialState: McpBridgeSnapshot = {
   bridge: null,
   pending: null,
   error: null,
+  statusError: null,
   warning: null,
   notice: null,
   statusStale: false,
@@ -140,6 +142,7 @@ async function initialize(): Promise<void> {
   let runtimeError: string | null = null;
   let bridge: McpBridgeStatus | null = null;
   let error: string | null = null;
+  let statusError: string | null = null;
   let warning: string | null = null;
 
   try {
@@ -150,19 +153,23 @@ async function initialize(): Promise<void> {
   try {
     bridge = await fetchBridgeStatus();
   } catch (err) {
-    error = `Could not read local MCP status: ${errorMessage(err)}`;
+    statusError = `Could not read local MCP status: ${errorMessage(err)}`;
   }
 
   if (wantedEnabled) {
     try {
       bridge = await invoke<McpBridgeStatus>('mcp_bridge_start');
+      statusError = null;
     } catch (err) {
       error = `Could not start the local write bridge: ${errorMessage(err)}`;
       if (!writeEnabledPreference(false)) {
         warning = 'The write bridge is off, but myOKR could not update your saved preference.';
       }
       const refreshed = await bestEffortStatus();
-      if (refreshed) bridge = refreshed;
+      if (refreshed) {
+        bridge = refreshed;
+        statusError = null;
+      }
     }
   }
 
@@ -174,6 +181,7 @@ async function initialize(): Promise<void> {
     bridge,
     pending: null,
     error,
+    statusError,
     warning,
     notice: null,
     statusStale: false,
@@ -204,10 +212,15 @@ export async function refreshMcpBridgeStatus(): Promise<void> {
     try {
       const bridge = await fetchBridgeStatus();
       if (epoch !== actionEpoch || snapshot.pending) return;
-      update({ bridge, statusStale: false });
-    } catch {
+      update({ bridge, statusStale: false, statusError: null });
+    } catch (err) {
       if (epoch !== actionEpoch || snapshot.pending) return;
-      update({ statusStale: true });
+      update({
+        statusStale: true,
+        statusError: snapshot.bridge
+          ? snapshot.statusError
+          : `Could not read local MCP status: ${errorMessage(err)}`,
+      });
     } finally {
       statusRefreshPromise = null;
     }
@@ -238,6 +251,7 @@ export async function setWriteBridgeEnabled(enabled: boolean): Promise<boolean> 
       bridge,
       pending: null,
       statusStale: false,
+      statusError: null,
       warning: saved ? null : 'The change applied, but myOKR could not save it for the next launch.',
     });
     return true;
@@ -247,6 +261,7 @@ export async function setWriteBridgeEnabled(enabled: boolean): Promise<boolean> 
     update({
       bridge,
       pending: null,
+      statusError: bridge ? null : snapshot.statusError,
       error: `Could not ${enabled ? 'start' : 'stop'} the local write bridge: ${errorMessage(err)}`,
     });
     return false;
@@ -259,13 +274,14 @@ export async function setMcpDeleteEnabled(enabled: boolean): Promise<boolean> {
   update({ pending: 'delete', error: null, notice: null });
   try {
     const bridge = await invoke<McpBridgeStatus>('mcp_set_delete_enabled', { enabled });
-    update({ bridge, pending: null });
+    update({ bridge, pending: null, statusError: null });
     return true;
   } catch (err) {
     const bridge = await bestEffortStatus();
     update({
       bridge,
       pending: null,
+      statusError: bridge ? null : snapshot.statusError,
       error: `Could not change delete access: ${errorMessage(err)}`,
     });
     return false;
@@ -281,6 +297,7 @@ export async function rotateMcpToken(): Promise<boolean> {
     update({
       bridge,
       pending: null,
+      statusError: null,
       notice: 'Token rotated. New requests will use the new token.',
     });
     return true;

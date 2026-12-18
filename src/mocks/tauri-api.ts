@@ -196,6 +196,14 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     window.__tauriInvokeCalls.push({ cmd, args });
   }
 
+  if (typeof window !== 'undefined') {
+    const remaining = window.__mockMcpPrebootFailures?.[cmd] ?? 0;
+    if (remaining > 0) {
+      window.__mockMcpPrebootFailures![cmd] = remaining - 1;
+      throw new Error(`Injected mock failure for ${cmd}.`);
+    }
+  }
+
   const commandFailure = sharedState.mockCommandFailures[cmd];
   if (commandFailure) throw new Error(commandFailure);
 

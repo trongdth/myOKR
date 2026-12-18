@@ -48,7 +48,7 @@ export default function McpSettingsApp() {
   const [rotateOpen, setRotateOpen] = useState(false);
   const copyTimer = useRef<number | null>(null);
 
-  const platform = state.runtime?.platform ?? 'macos';
+  const platform = state.runtime?.platform ?? null;
   const presets = useMemo(() => getMcpSetupPresets(platform), [platform]);
   const preset = presets.find((item) => item.id === presetId) ?? presets[0];
   const launch = state.runtime?.available ? state.runtime.launch : null;
@@ -139,6 +139,18 @@ export default function McpSettingsApp() {
         {state.error && (
           <div className="settings-error-banner" role="alert">
             {state.error}
+          </div>
+        )}
+        {state.statusError && (
+          <div className="settings-error-banner mcp-status-error" role="alert">
+            <span>{state.statusError}</span>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => { void refreshMcpBridgeStatus(); }}
+            >
+              <RefreshCw size={16} aria-hidden="true" /> Try again
+            </button>
           </div>
         )}
         {state.warning && (

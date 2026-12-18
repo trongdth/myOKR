@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sidecarExtensionForTriple } from './mcp-sidecar-target.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const entry = path.join(root, 'mcp-server', 'dist', 'sidecar.mjs');
@@ -52,7 +53,7 @@ if (!triple) {
   process.exit(1);
 }
 
-const extension = process.platform === 'win32' || triple.includes('windows') ? '.exe' : '';
+const extension = sidecarExtensionForTriple(triple);
 const outFile = path.join(outDir, `myokr-mcp-${triple}${extension}`);
 mkdirSync(outDir, { recursive: true });
 
