@@ -20,11 +20,7 @@ import {
   todaysSlice,
   type ScoredTask,
 } from '../../../src/lib/today-focus-pure';
-import {
-  BridgeHttpError,
-  BridgeUnavailableError,
-  callBridgeReadFocus,
-} from '../bridge-client';
+import { McpHostError, type McpToolHost } from '../host';
 import {
   CAP_ONE_CHANGE,
   CAP_SHORT,
@@ -54,8 +50,8 @@ import {
 
 const MAX_LINKED_ACTIVE_KRS = 50;
 
-export function registerFocusTools(server: McpServer): void {
-  const diskDayPlanHandler = withReadState(({ exists, message, state }, args: { today?: string }) => {
+export function registerFocusTools(server: McpServer, host: McpToolHost): void {
+  const diskDayPlanHandler = withReadState(host, ({ exists, message, state }, args: { today?: string }) => {
     const { todayISO, todayDate } = resolveToday(args.today);
     const todayCycle = resolveTodayCycle(state.cycles, state.objectives, todayISO);
     const paceSnapshot = computeCyclePaceSnapshot(
@@ -151,14 +147,15 @@ export function registerFocusTools(server: McpServer): void {
       const useLiveBridge = args.today === undefined || args.today === getLocalDateString();
       if (useLiveBridge) {
         try {
-          const live = await callBridgeReadFocus();
-          return jsonResult(live);
-        } catch (err) {
-          const recoverable = err instanceof BridgeUnavailableError
-            || (err instanceof BridgeHttpError && (err.status === 503 || err.code === 'WEBVIEW_NOT_READY'));
-          if (!recoverable) {
-            return errorResult(err instanceof Error ? err.message : String(err));
+          const live = await host.readLiveFocus();
+          if (live !== null) {
+            return jsonResult(live);
           }
+        } catch (err) {
+          if (err instanceof McpHostError) {
+            return errorResult(err.message);
+          }
+          return errorResult(err instanceof Error ? err.message : String(err));
         }
       }
       return diskDayPlanHandler(args);
@@ -180,7 +177,7 @@ export function registerFocusTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ exists, message, state }, args) => {
+    withReadState(host, ({ exists, message, state }, args) => {
       const { todayISO, todayDate } = resolveToday(args.today);
       const weekStart = args.weekStart ?? getLocalDateString(getMondayOf(todayDate));
       if (args.weekStart) {
@@ -292,7 +289,7 @@ export function registerFocusTools(server: McpServer): void {
       },
       annotations: WRITE_ANNOTATIONS,
     },
-    withWriteBridge('focus_update_day_plan', (args) => {
+    withWriteBridge(host, 'focus_update_day_plan', (args) => {
       if (args.today !== undefined) {
         const localToday = getLocalDateString();
         if (args.today !== localToday) {
@@ -335,7 +332,7 @@ export function registerFocusTools(server: McpServer): void {
       },
       annotations: WRITE_ANNOTATIONS,
     },
-    withWriteBridge('focus_create_habit'),
+    withWriteBridge(host, 'focus_create_habit'),
   );
 
   server.registerTool(
@@ -351,7 +348,7 @@ export function registerFocusTools(server: McpServer): void {
       },
       annotations: WRITE_ANNOTATIONS,
     },
-    withWriteBridge('focus_update_habit', (args) => {
+    withWriteBridge(host, 'focus_update_habit', (args) => {
       if (args.name === undefined && args.status === undefined) {
         throw new ToolInputError('Provide at least one of name or status.');
       }
@@ -376,7 +373,7 @@ export function registerFocusTools(server: McpServer): void {
         idempotentHint: true,
       },
     },
-    withWriteBridge('focus_set_habit_tick'),
+    withWriteBridge(host, 'focus_set_habit_tick'),
   );
 
   server.registerTool(
@@ -392,6 +389,6 @@ export function registerFocusTools(server: McpServer): void {
       },
       annotations: DELETE_ANNOTATIONS,
     },
-    withWriteBridge('focus_delete_habit'),
+    withWriteBridge(host, 'focus_delete_habit'),
   );
 }

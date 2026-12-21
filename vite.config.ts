@@ -13,6 +13,14 @@ export default defineConfig(async () => ({
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
   },
+  optimizeDeps: {
+    // Pre-bundle lazy MCP engine deps so the first in-app request in dev never triggers a mid-session reload.
+    include: [
+      '@modelcontextprotocol/sdk/server/mcp.js',
+      '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js',
+      'zod',
+    ],
+  },
   build: {
     target: "esnext",
     rollupOptions: {

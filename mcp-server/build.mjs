@@ -8,7 +8,7 @@ const outDir = path.join(here, 'dist');
 
 mkdirSync(outDir, { recursive: true });
 
-for (const entry of ['index', 'sidecar']) {
+for (const entry of ['index']) {
   const outFile = path.join(outDir, `${entry}.mjs`);
   await esbuild.build({
     entryPoints: [path.join(here, 'src', `${entry}.ts`)],

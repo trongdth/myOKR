@@ -1322,7 +1322,11 @@ async function sendBridgeResult(kind: 'read' | 'write', response: BridgeWebResul
   }
 }
 
-export async function dispatchBridgeEnvelope(envelope: BridgeEnvelope): Promise<BridgeWebResult> {
+/**
+ * Executes a bridge envelope directly in the WebView without sending an IPC reply.
+ * Shared by both the legacy loopback write bridge and the in-app Streamable HTTP MCP engine.
+ */
+export async function executeBridgeEnvelopeInMemory(envelope: BridgeEnvelope): Promise<BridgeWebResult> {
   const replyKind: 'read' | 'write' = envelope.kind === 'read' ? 'read' : 'write';
   let result: BridgeWebResult;
 
@@ -1338,9 +1342,7 @@ export async function dispatchBridgeEnvelope(envelope: BridgeEnvelope): Promise<
         throw new WriteValidationError(`Unknown MCP read operation: ${envelope.op}`, 'UNKNOWN_OP');
       }
       const data = await handleLiveFocusRead(params);
-      result = { requestId: envelope.requestId, ok: true, status: 200, data };
-      await sendBridgeResult('read', result);
-      return result;
+      return { requestId: envelope.requestId, ok: true, status: 200, data };
     }
 
     checkDeleteAllowed(envelope, params);
@@ -1371,27 +1373,21 @@ export async function dispatchBridgeEnvelope(envelope: BridgeEnvelope): Promise<
           // Refresh recency order on cache hit so actively retried keys aren't evicted.
           idempotencyCache.delete(idemKey);
           idempotencyCache.set(idemKey, cached);
-          result = { requestId: envelope.requestId, ok: true, status: 200, data: cached.data };
-          await sendBridgeResult('write', result);
-          return result;
+          return { requestId: envelope.requestId, ok: true, status: 200, data: cached.data };
         }
         if (cached.state === 'persist_failed') {
           idempotencyCache.delete(idemKey);
           idempotencyCache.set(idemKey, cached);
-          result = {
+          return {
             requestId: envelope.requestId,
             ok: false,
             status: 500,
             error: cached.error,
             code: 'DISK_PERSIST_FAILED',
           };
-          await sendBridgeResult('write', result);
-          return result;
         }
         const inFlightData = await awaitPromiseBeforeDeadline(cached.promise, envelope.deadlineEpochMs);
-        result = { requestId: envelope.requestId, ok: true, status: 200, data: inFlightData };
-        await sendBridgeResult('write', result);
-        return result;
+        return { requestId: envelope.requestId, ok: true, status: 200, data: inFlightData };
       }
     }
 
@@ -1439,6 +1435,12 @@ export async function dispatchBridgeEnvelope(envelope: BridgeEnvelope): Promise<
     result = errorToWebResult(envelope.requestId, err);
   }
 
+  return result;
+}
+
+export async function dispatchBridgeEnvelope(envelope: BridgeEnvelope): Promise<BridgeWebResult> {
+  const replyKind: 'read' | 'write' = envelope.kind === 'read' ? 'read' : 'write';
+  const result = await executeBridgeEnvelopeInMemory(envelope);
   await sendBridgeResult(replyKind, result);
   return result;
 }

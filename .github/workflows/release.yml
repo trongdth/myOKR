@@ -34,11 +34,6 @@ jobs:
         with:
           node-version: 22
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.2.16
-
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
@@ -50,8 +45,11 @@ jobs:
       - name: Install frontend dependencies
         run: npm install
 
-      - name: Build and verify the standalone MCP sidecar
-        run: npm run mcp:sidecar:test
+      - name: Typecheck and test MCP server tools
+        run: npm run mcp:typecheck && npm run mcp:test
+
+      - name: Test and build lightweight MCP stdio proxy
+        run: cargo test --manifest-path src-tauri/mcp-stdio/Cargo.toml && npm run mcp:stdio:build
 
       - name: Build and release
         uses: tauri-apps/tauri-action@v0

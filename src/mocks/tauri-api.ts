@@ -23,12 +23,24 @@ interface MockBridgeState {
   pending: Map<string, MockPendingRequest>;
 }
 
+interface MockHttpState {
+  running: boolean;
+  port: number;
+  allowRead: boolean;
+  allowWrite: boolean;
+  allowUrlToken: boolean;
+  tokenHex: string;
+  tokenPersisted: boolean;
+  lastRequestEpochMs: number;
+}
+
 interface MockMcpRuntimeInfo {
   platform: string;
   available: boolean;
   unavailableReason: string | null;
   serverPath: string;
   dataPath: string;
+  defaultHttpPort: number;
   launch: {
     command: string;
     args: string[];
@@ -52,6 +64,7 @@ interface MockTauriRuntimeState {
   mockMcpRuntimeInfo: MockMcpRuntimeInfo;
   mockCommandFailures: Record<string, string | null>;
   bridge: MockBridgeState;
+  http: MockHttpState;
 }
 
 function getSharedMockState(): MockTauriRuntimeState {
@@ -67,14 +80,13 @@ function getSharedMockState(): MockTauriRuntimeState {
         platform: 'macos',
         available: true,
         unavailableReason: null,
-        serverPath: '/Applications/myOKR.app/Contents/MacOS/myokr-mcp',
+        serverPath: '/Applications/myOKR.app/Contents/MacOS/myokr-mcp-stdio',
         dataPath: '/Users/test/Library/Application Support/com.trongdth.myokr/myokr-data.automerge',
+        defaultHttpPort: 47821,
         launch: {
-          command: '/Applications/myOKR.app/Contents/MacOS/myokr-mcp',
+          command: '/Applications/myOKR.app/Contents/MacOS/myokr-mcp-stdio',
           args: [],
-          env: {
-            MYOKR_DATA_PATH: '/Users/test/Library/Application Support/com.trongdth.myokr/myokr-data.automerge',
-          },
+          env: {},
         },
       },
       mockCommandFailures: {},
@@ -86,6 +98,16 @@ function getSharedMockState(): MockTauriRuntimeState {
         lastRequestEpochMs: 0,
         pending: new Map(),
       },
+      http: {
+        running: false,
+        port: 47821,
+        allowRead: true,
+        allowWrite: false,
+        allowUrlToken: false,
+        tokenHex: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        tokenPersisted: true,
+        lastRequestEpochMs: 0,
+      },
     };
     host[MOCK_TAURI_STATE_SYMBOL] = state;
   }
@@ -95,6 +117,7 @@ function getSharedMockState(): MockTauriRuntimeState {
 const sharedState = getSharedMockState();
 const listeners = sharedState.listeners;
 const mockBridgeState = sharedState.bridge;
+const mockHttpState = sharedState.http;
 
 function currentBridgeStatus() {
   return {
@@ -103,6 +126,22 @@ function currentBridgeStatus() {
     deleteEnabled: mockBridgeState.deleteEnabled,
     lastRequestEpochMs: mockBridgeState.lastRequestEpochMs,
     bridgePath: mockBridgeState.running ? '/mock/com.trongdth.myokr.bridge/mcp-bridge.json' : null,
+  };
+}
+
+function currentHttpStatus() {
+  return {
+    running: mockHttpState.running,
+    port: mockHttpState.port,
+    url: `http://127.0.0.1:${mockHttpState.port}/mcp`,
+    allowRead: mockHttpState.allowRead,
+    allowWrite: mockHttpState.allowWrite,
+    allowUrlToken: mockHttpState.allowUrlToken,
+    tokenConfigured: true,
+    tokenPersisted: mockHttpState.tokenPersisted,
+    lastRequestEpochMs: mockHttpState.lastRequestEpochMs,
+    sidecarAvailable: sharedState.mockMcpRuntimeInfo.available,
+    serverError: null,
   };
 }
 
@@ -154,6 +193,14 @@ function installMockMcpHelpers(): void {
     mockBridgeState.port = null;
     mockBridgeState.deleteEnabled = false;
     mockBridgeState.lastRequestEpochMs = 0;
+    mockHttpState.running = false;
+    mockHttpState.port = 47821;
+    mockHttpState.allowRead = true;
+    mockHttpState.allowWrite = false;
+    mockHttpState.allowUrlToken = false;
+    mockHttpState.tokenHex = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    mockHttpState.tokenPersisted = true;
+    mockHttpState.lastRequestEpochMs = 0;
     sharedState.mockCommandFailures = {};
     sharedState.mockMcpStatusDelayMs = null;
   };
@@ -167,7 +214,7 @@ function installMockMcpHelpers(): void {
       sharedState.mockMcpRuntimeInfo.launch = {
         command: sharedState.mockMcpRuntimeInfo.serverPath,
         args: [],
-        env: { MYOKR_DATA_PATH: sharedState.mockMcpRuntimeInfo.dataPath },
+        env: {},
       };
     }
   };
@@ -261,6 +308,75 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
   }
   if (cmd === 'mcp_get_runtime_info') {
     return JSON.parse(JSON.stringify(sharedState.mockMcpRuntimeInfo)) as MockMcpRuntimeInfo;
+  }
+  if (cmd === 'mcp_http_webview_ready' || cmd === 'mcp_http_response') {
+    return undefined;
+  }
+  if (cmd === 'mcp_http_status') {
+    return currentHttpStatus();
+  }
+  if (cmd === 'mcp_http_start') {
+    const port = typeof args?.port === 'number' ? args.port : mockHttpState.port;
+    if (port < 1024 || port > 65535) {
+      throw new Error('Port must be between 1024 and 65535.');
+    }
+    mockHttpState.running = true;
+    mockHttpState.port = port;
+    mockHttpState.allowRead = args?.allowRead !== false;
+    mockHttpState.allowWrite = args?.allowWrite === true;
+    mockHttpState.allowUrlToken = args?.allowUrlToken === true;
+    mockHttpState.lastRequestEpochMs = 0;
+    if (mockHttpState.allowWrite) {
+      mockBridgeState.running = true;
+      mockBridgeState.port = mockBridgeState.port ?? 45900;
+      mockBridgeState.deleteEnabled = false;
+    } else {
+      mockBridgeState.running = false;
+      mockBridgeState.port = null;
+      mockBridgeState.deleteEnabled = false;
+    }
+    return currentHttpStatus();
+  }
+  if (cmd === 'mcp_http_stop') {
+    mockHttpState.running = false;
+    if (mockHttpState.allowWrite) {
+      mockBridgeState.running = false;
+      mockBridgeState.port = null;
+      mockBridgeState.deleteEnabled = false;
+    }
+    return currentHttpStatus();
+  }
+  if (cmd === 'mcp_http_set_permissions') {
+    mockHttpState.allowRead = args?.allowRead !== false;
+    mockHttpState.allowWrite = args?.allowWrite === true;
+    mockHttpState.allowUrlToken = args?.allowUrlToken === true;
+    if (mockHttpState.running) {
+      if (mockHttpState.allowWrite) {
+        mockBridgeState.running = true;
+        mockBridgeState.port = mockBridgeState.port ?? 45900;
+        mockBridgeState.deleteEnabled = false;
+      } else {
+        mockBridgeState.running = false;
+        mockBridgeState.port = null;
+        mockBridgeState.deleteEnabled = false;
+      }
+    }
+    return currentHttpStatus();
+  }
+  if (cmd === 'mcp_http_get_token') {
+    return mockHttpState.tokenHex;
+  }
+  if (cmd === 'mcp_http_rotate_token') {
+    const suffix = String(Date.now()).padStart(16, '0').slice(-16);
+    mockHttpState.tokenHex = `fedcba9876543210fedcba9876543210fedcba9876543210${suffix}`;
+    return currentHttpStatus();
+  }
+  if (cmd === 'mcp_http_test_connection') {
+    if (!mockHttpState.running) {
+      return { ok: false, toolCount: null, latencyMs: 0, error: 'Local MCP server is not running.' };
+    }
+    mockHttpState.lastRequestEpochMs = Date.now();
+    return { ok: true, toolCount: 30, latencyMs: 12, error: null };
   }
   if (cmd === 'get_timer_state') {
     if (sharedState.mockTimerStateDelayMs === null) return sharedState.mockTimerState ?? undefined;

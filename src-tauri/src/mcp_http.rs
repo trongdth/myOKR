@@ -1,0 +1,1526 @@
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use http::{HeaderMap, Method, Request, Response, StatusCode};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Incoming;
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager, State};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{oneshot, Semaphore};
+
+use crate::mcp_bridge::{
+    self, bytes_to_hex, constant_time_eq_32, has_framing_smuggling_headers,
+    is_bridge_delete_enabled, now_epoch_ms, random_bytes, requires_delete_permission,
+    write_private_json_atomic, McpBridgeState,
+};
+
+pub const DEFAULT_MCP_HTTP_PORT: u16 = 47821;
+const MIN_PORT: u16 = 1024;
+const MAX_BODY_BYTES: usize = 262_144; // 256 KB
+const MAX_UPSTREAM_BODY_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
+const HEADER_READ_TIMEOUT_MS: u64 = 500;
+const BODY_READ_TIMEOUT_MS: u64 = 1_000;
+const WEBVIEW_DEADLINE_MS: u64 = 12_000;
+const WEBVIEW_TIMEOUT_MS: u64 = 15_000;
+const MAX_CONCURRENT_CONNS: usize = 32;
+const RATE_WINDOW_SECS: u64 = 60;
+const MAX_HTTP_REQS_PER_MIN: usize = 120;
+const HTTP_TOKEN_KEYCHAIN_KEY: &str = "mcp_http_token";
+const HTTP_DISCOVERY_FILENAME: &str = "mcp-http.json";
+
+/// Complete allowlist of read-only MCP tools (must match mcp-server/src/tools/*).
+/// Any `tools/call` name NOT in this list is treated as a write/mutation tool
+/// (default-deny when `allow_write` is false).
+pub(crate) const READ_TOOLS: &[&str] = &[
+    "focus_get_day_plan",
+    "focus_list_habits",
+    "plan_list_tasks",
+    "plan_get_task",
+    "plan_list_cycles",
+    "plan_list_objectives",
+    "analytics_get_focus_summary",
+    "analytics_get_cycle_pace",
+    "analytics_list_weekly_reviews",
+    "analytics_get_week_review_context",
+];
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpHttpStatusDto {
+    pub running: bool,
+    pub port: u16,
+    pub url: String,
+    pub allow_read: bool,
+    pub allow_write: bool,
+    pub allow_url_token: bool,
+    pub token_configured: bool,
+    pub token_persisted: bool,
+    pub last_request_epoch_ms: u64,
+    pub sidecar_available: bool,
+    pub server_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpHttpTestResultDto {
+    pub ok: bool,
+    pub tool_count: Option<usize>,
+    pub latency_ms: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpHttpWebEnvelope {
+    pub request_id: String,
+    pub deadline_epoch_ms: u64,
+    pub body: String,
+    pub accept: String,
+    pub protocol_version: Option<String>,
+    pub delete_enabled: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpHttpWebResponse {
+    pub request_id: String,
+    pub status: u16,
+    pub content_type: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct HttpDiscoveryFile {
+    version: u32,
+    port: u16,
+    pid: u32,
+    token: String,
+}
+
+struct HttpRateLimiter {
+    requests: VecDeque<Instant>,
+}
+
+impl HttpRateLimiter {
+    fn new() -> Self {
+        Self {
+            requests: VecDeque::new(),
+        }
+    }
+
+    fn check_and_record(&mut self, now: Instant) -> Result<(), u64> {
+        let cutoff = now
+            .checked_sub(Duration::from_secs(RATE_WINDOW_SECS))
+            .unwrap_or(now);
+        while matches!(self.requests.front(), Some(&t) if t < cutoff) {
+            self.requests.pop_front();
+        }
+        if self.requests.len() >= MAX_HTTP_REQS_PER_MIN {
+            let retry = self
+                .requests
+                .front()
+                .map(|&oldest| {
+                    let elapsed = now.saturating_duration_since(oldest).as_secs();
+                    RATE_WINDOW_SECS.saturating_sub(elapsed).max(1)
+                })
+                .unwrap_or(1);
+            return Err(retry);
+        }
+        self.requests.push_back(now);
+        Ok(())
+    }
+}
+
+struct HttpAuthAndPerms {
+    active: bool,
+    token_hex: String,
+    token_persisted: bool,
+    allow_read: bool,
+    allow_write: bool,
+    allow_url_token: bool,
+}
+
+#[derive(Clone)]
+enum DeleteAuthority {
+    Bridge(Arc<McpBridgeState>),
+    #[cfg(test)]
+    Fixed(Arc<std::sync::atomic::AtomicBool>),
+}
+
+impl DeleteAuthority {
+    fn is_enabled(&self) -> bool {
+        match self {
+            DeleteAuthority::Bridge(state) => is_bridge_delete_enabled(state),
+            #[cfg(test)]
+            DeleteAuthority::Fixed(flag) => flag.load(Ordering::Relaxed),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum HttpDispatcher {
+    WebView {
+        channel: Arc<Mutex<Option<Channel<McpHttpWebEnvelope>>>>,
+        pending: Arc<Mutex<HashMap<String, oneshot::Sender<McpHttpWebResponse>>>>,
+    },
+    #[cfg(test)]
+    TestFn(Arc<dyn Fn(McpHttpWebEnvelope) -> McpHttpWebResponse + Send + Sync>),
+}
+
+struct RunningHttpServer {
+    port: u16,
+    started_bridge: bool,
+    discovery_path: PathBuf,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    auth: Arc<Mutex<HttpAuthAndPerms>>,
+}
+
+struct HttpInner {
+    port_pref: u16,
+    allow_read_pref: bool,
+    allow_write_pref: bool,
+    allow_url_token_pref: bool,
+    token_hex: Option<String>,
+    token_persisted: bool,
+    last_request_ms: Arc<AtomicU64>,
+    server_error: Option<String>,
+    running: Option<RunningHttpServer>,
+}
+
+pub struct McpHttpState {
+    inner: Mutex<HttpInner>,
+    channel: Arc<Mutex<Option<Channel<McpHttpWebEnvelope>>>>,
+    pending: Arc<Mutex<HashMap<String, oneshot::Sender<McpHttpWebResponse>>>>,
+    app_nap: mcp_bridge::app_nap::Controller,
+}
+
+impl Default for McpHttpState {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::new(HttpInner {
+                port_pref: DEFAULT_MCP_HTTP_PORT,
+                allow_read_pref: true,
+                allow_write_pref: false,
+                allow_url_token_pref: false,
+                token_hex: None,
+                token_persisted: false,
+                last_request_ms: Arc::new(AtomicU64::new(0)),
+                server_error: None,
+                running: None,
+            }),
+            channel: Arc::new(Mutex::new(None)),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            app_nap: mcp_bridge::app_nap::Controller::new(),
+        }
+    }
+}
+
+fn validate_port(port: u16) -> Result<u16, String> {
+    if port < MIN_PORT {
+        return Err(format!("Port must be between {MIN_PORT} and 65535."));
+    }
+    Ok(port)
+}
+
+fn load_or_create_persistent_token() -> Result<(String, bool), String> {
+    if let Ok(entry) = keyring::Entry::new("myokr", HTTP_TOKEN_KEYCHAIN_KEY) {
+        if let Ok(existing) = entry.get_password() {
+            let trimmed = existing.trim();
+            if trimmed.len() >= 32 {
+                return Ok((trimmed.to_string(), true));
+            }
+        }
+    }
+    let fresh = bytes_to_hex(&random_bytes::<32>()?);
+    let persisted = match keyring::Entry::new("myokr", HTTP_TOKEN_KEYCHAIN_KEY) {
+        Ok(entry) => entry.set_password(&fresh).is_ok(),
+        Err(_) => false,
+    };
+    Ok((fresh, persisted))
+}
+
+fn save_persistent_token(token: &str) -> bool {
+    match keyring::Entry::new("myokr", HTTP_TOKEN_KEYCHAIN_KEY) {
+        Ok(entry) => entry.set_password(token).is_ok(),
+        Err(_) => false,
+    }
+}
+
+pub(crate) fn resolve_http_discovery_path(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Some(override_raw) = std::env::var_os("MYOKR_MCP_HTTP_PATH") {
+        let trimmed = override_raw.to_string_lossy().trim().to_string();
+        if !trimmed.is_empty() {
+            let candidate = PathBuf::from(trimmed);
+            if candidate.extension().and_then(|e| e.to_str()) == Some("json") {
+                return Ok(candidate);
+            }
+            return Ok(candidate.join(HTTP_DISCOVERY_FILENAME));
+        }
+    }
+    let bridge_path = mcp_bridge::resolve_bridge_path(app)?;
+    Ok(bridge_path.with_file_name(HTTP_DISCOVERY_FILENAME))
+}
+
+fn write_http_discovery_atomic(path: &Path, port: u16, token: &str) -> Result<(), String> {
+    let payload = HttpDiscoveryFile {
+        version: 1,
+        port,
+        pid: std::process::id(),
+        token: token.to_string(),
+    };
+    let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?;
+    write_private_json_atomic(path, &bytes, ".mcp-http.json.tmp")
+}
+
+fn cleanup_http_discovery_if_owned(path: &Path) {
+    let expected_pid = std::process::id();
+    if let Ok(raw) = fs::read(path) {
+        if let Ok(parsed) = serde_json::from_slice::<HttpDiscoveryFile>(&raw) {
+            if parsed.pid == expected_pid {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+fn status_from_inner(inner: &HttpInner) -> McpHttpStatusDto {
+    let (running, port, allow_read, allow_write, allow_url_token, token_persisted) =
+        if let Some(r) = &inner.running {
+            let auth = r.auth.lock().unwrap();
+            (
+                true,
+                r.port,
+                auth.allow_read,
+                auth.allow_write,
+                auth.allow_url_token,
+                auth.token_persisted,
+            )
+        } else {
+            (
+                false,
+                inner.port_pref,
+                inner.allow_read_pref,
+                inner.allow_write_pref,
+                inner.allow_url_token_pref,
+                inner.token_persisted,
+            )
+        };
+    McpHttpStatusDto {
+        running,
+        port,
+        url: format!("http://127.0.0.1:{port}/mcp"),
+        allow_read,
+        allow_write,
+        allow_url_token,
+        token_configured: inner.token_hex.is_some() || running,
+        token_persisted,
+        last_request_epoch_ms: inner.last_request_ms.load(Ordering::Relaxed),
+        // The MCP engine runs in-process inside the WebView (zero external sidecar needed).
+        sidecar_available: true,
+        server_error: inner.server_error.clone(),
+    }
+}
+
+fn json_response(status: StatusCode, body: Value) -> Response<Full<Bytes>> {
+    let bytes = serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec());
+    Response::builder()
+        .status(status)
+        .header(http::header::CONTENT_TYPE, "application/json; charset=utf-8")
+        .header(http::header::CACHE_CONTROL, "no-store")
+        .body(Full::new(Bytes::from(bytes)))
+        .unwrap()
+}
+
+fn raw_response(status: StatusCode, content_type: &str, body: Bytes) -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(status)
+        .header(http::header::CONTENT_TYPE, content_type)
+        .header(http::header::CACHE_CONTROL, "no-store")
+        .body(Full::new(body))
+        .unwrap()
+}
+
+fn unauthorized_response() -> Response<Full<Bytes>> {
+    let bytes = br#"{"error":"Unauthorized."}"#.to_vec();
+    Response::builder()
+        .status(StatusCode::UNAUTHORIZED)
+        .header(http::header::CONTENT_TYPE, "application/json; charset=utf-8")
+        .header(http::header::CACHE_CONTROL, "no-store")
+        .header(http::header::WWW_AUTHENTICATE, r#"Bearer realm="myokr""#)
+        .body(Full::new(Bytes::from(bytes)))
+        .unwrap()
+}
+
+fn rate_limited_response(retry_after_secs: u64) -> Response<Full<Bytes>> {
+    let bytes = serde_json::to_vec(&json!({ "error": "Rate limit exceeded." }))
+        .unwrap_or_else(|_| b"{}".to_vec());
+    Response::builder()
+        .status(StatusCode::TOO_MANY_REQUESTS)
+        .header(http::header::CONTENT_TYPE, "application/json; charset=utf-8")
+        .header(http::header::CACHE_CONTROL, "no-store")
+        .header(http::header::RETRY_AFTER, retry_after_secs.to_string())
+        .body(Full::new(Bytes::from(bytes)))
+        .unwrap()
+}
+
+/// Rejects real browser cross-origin requests (`Origin`, `Referer`, `Sec-Fetch-Site/Dest/User`),
+/// while permitting bare `Sec-Fetch-Mode: cors` emitted automatically by Node/Bun undici `fetch()`
+/// (used by `@modelcontextprotocol/sdk`'s `StreamableHTTPClientTransport`).
+fn has_forbidden_http_mcp_headers(headers: &HeaderMap) -> bool {
+    for (name, _) in headers.iter() {
+        let lower = name.as_str();
+        if lower == "origin"
+            || lower == "referer"
+            || lower == "sec-fetch-site"
+            || lower == "sec-fetch-dest"
+            || lower == "sec-fetch-user"
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_valid_http_host(headers: &HeaderMap, port: u16) -> bool {
+    let ip_host = format!("127.0.0.1:{port}");
+    let local_host = format!("localhost:{port}");
+    let mut all = headers.get_all(http::header::HOST).iter();
+    let Some(first) = all.next() else {
+        return false;
+    };
+    if all.next().is_some() {
+        return false;
+    }
+    first
+        .to_str()
+        .map(|s| s.eq_ignore_ascii_case(&ip_host) || s.eq_ignore_ascii_case(&local_host))
+        .unwrap_or(false)
+}
+
+fn extract_header_bearer(headers: &HeaderMap) -> Option<String> {
+    let mut all = headers.get_all(http::header::AUTHORIZATION).iter();
+    let first = all.next()?;
+    if all.next().is_some() {
+        return None;
+    }
+    let raw = first.to_str().ok()?;
+    if raw.len() <= 7 || !raw[..7].eq_ignore_ascii_case("bearer ") {
+        return None;
+    }
+    let presented = raw[7..].trim();
+    if presented.is_empty() {
+        return None;
+    }
+    Some(presented.to_string())
+}
+
+fn extract_query_token(query: Option<&str>) -> Option<String> {
+    let q = query?;
+    let mut found: Option<String> = None;
+    for pair in q.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "token" {
+                if found.is_some() || v.is_empty() {
+                    return None;
+                }
+                found = Some(v.to_string());
+            }
+        }
+    }
+    found
+}
+
+fn constant_time_str_eq(presented: &str, expected: &str) -> bool {
+    let digest_a: [u8; 32] = Sha256::digest(presented.as_bytes()).into();
+    let digest_b: [u8; 32] = Sha256::digest(expected.as_bytes()).into();
+    constant_time_eq_32(&digest_a, &digest_b) && presented.len() == expected.len()
+}
+
+fn verify_http_auth(
+    headers: &HeaderMap,
+    query: Option<&str>,
+    expected_token_hex: &str,
+    allow_url_token: bool,
+) -> bool {
+    if let Some(bearer) = extract_header_bearer(headers) {
+        return constant_time_str_eq(&bearer, expected_token_hex);
+    }
+    if allow_url_token {
+        if let Some(qt) = extract_query_token(query) {
+            return constant_time_str_eq(&qt, expected_token_hex);
+        }
+    }
+    false
+}
+
+fn is_read_tool(name: &str) -> bool {
+    READ_TOOLS.contains(&name)
+}
+
+fn tool_error_jsonrpc(id: Value, text: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "isError": true,
+            "content": [{
+                "type": "text",
+                "text": text
+            }]
+        }
+    })
+}
+
+fn evaluate_single_jsonrpc_permission(
+    msg: &Value,
+    allow_read: bool,
+    allow_write: bool,
+    delete_enabled: bool,
+) -> Option<Value> {
+    let obj = msg.as_object()?;
+    let method = obj.get("method").and_then(|v| v.as_str())?;
+    let id = obj.get("id").cloned().unwrap_or(Value::Null);
+
+    match method {
+        "tools/call" => {
+            let params = obj.get("params");
+            let tool_name = params
+                .and_then(|p| p.get("name"))
+                .and_then(|n| n.as_str())
+                .unwrap_or("");
+            if is_read_tool(tool_name) {
+                if !allow_read {
+                    return Some(tool_error_jsonrpc(
+                        id,
+                        "Read access is disabled in myOKR Settings. Turn on Allow AI reads to view data.",
+                    ));
+                }
+            } else {
+                if !allow_write {
+                    return Some(tool_error_jsonrpc(
+                        id,
+                        "AI edits are disabled in myOKR Settings. Turn on Allow AI edits to modify data.",
+                    ));
+                }
+                let args = params
+                    .and_then(|p| p.get("arguments"))
+                    .unwrap_or(&Value::Null);
+                if requires_delete_permission(tool_name, args) && !delete_enabled {
+                    return Some(tool_error_jsonrpc(
+                        id,
+                        "AI delete access is disabled. Turn on Allow AI to delete items in myOKR Settings > AI & MCP.",
+                    ));
+                }
+            }
+            None
+        }
+        "prompts/get" => {
+            if !allow_read {
+                return Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32000,
+                        "message": "Read access is disabled in myOKR Settings. Turn on Allow AI reads to access prompts."
+                    }
+                }));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn check_jsonrpc_permissions(
+    body: &Value,
+    allow_read: bool,
+    allow_write: bool,
+    delete_enabled: bool,
+) -> Option<Value> {
+    if let Some(arr) = body.as_array() {
+        let mut blocked = Vec::new();
+        for item in arr {
+            if let Some(resp) =
+                evaluate_single_jsonrpc_permission(item, allow_read, allow_write, delete_enabled)
+            {
+                blocked.push(resp);
+            }
+        }
+        if !blocked.is_empty() {
+            return Some(Value::Array(blocked));
+        }
+        return None;
+    }
+    evaluate_single_jsonrpc_permission(body, allow_read, allow_write, delete_enabled)
+}
+
+#[derive(Clone)]
+struct HttpServerConfig {
+    port: u16,
+    auth: Arc<Mutex<HttpAuthAndPerms>>,
+    delete_authority: DeleteAuthority,
+    dispatcher: HttpDispatcher,
+    rate_limiter: Arc<Mutex<HttpRateLimiter>>,
+    last_request_ms: Arc<AtomicU64>,
+    header_read_timeout: Duration,
+    webview_timeout: Duration,
+}
+
+async fn dispatch_to_engine(
+    dispatcher: &HttpDispatcher,
+    envelope: McpHttpWebEnvelope,
+    timeout: Duration,
+) -> Result<(StatusCode, String, Bytes), (StatusCode, String)> {
+    match dispatcher {
+        HttpDispatcher::WebView { channel, pending } => {
+            let chan = channel.lock().unwrap().clone().ok_or_else(|| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "myOKR WebView MCP engine is not ready yet.".to_string(),
+                )
+            })?;
+
+            let req_id = envelope.request_id.clone();
+            let (tx, rx) = oneshot::channel::<McpHttpWebResponse>();
+            pending.lock().unwrap().insert(req_id.clone(), tx);
+
+            if let Err(err) = chan.send(envelope) {
+                pending.lock().unwrap().remove(&req_id);
+                return Err((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("Failed to reach myOKR WebView MCP engine: {err}"),
+                ));
+            }
+
+            let resp = match tokio::time::timeout(timeout, rx).await {
+                Ok(Ok(r)) => r,
+                Ok(Err(_)) => {
+                    pending.lock().unwrap().remove(&req_id);
+                    return Err((
+                        StatusCode::BAD_GATEWAY,
+                        "myOKR WebView MCP engine dropped the request.".to_string(),
+                    ));
+                }
+                Err(_) => {
+                    pending.lock().unwrap().remove(&req_id);
+                    return Err((
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "Timed out waiting for myOKR WebView MCP engine. If this was a write, check myOKR to verify whether it applied before retrying.".to_string(),
+                    ));
+                }
+            };
+
+            let status =
+                StatusCode::from_u16(resp.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            let content_type = if resp.content_type.trim().is_empty() {
+                "application/json; charset=utf-8".to_string()
+            } else {
+                resp.content_type
+            };
+            Ok((status, content_type, Bytes::from(resp.body)))
+        }
+        #[cfg(test)]
+        HttpDispatcher::TestFn(handler) => {
+            let resp = handler(envelope);
+            let status =
+                StatusCode::from_u16(resp.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            Ok((status, resp.content_type, Bytes::from(resp.body)))
+        }
+    }
+}
+
+async fn local_http_post(
+    port: u16,
+    token: &str,
+    accept_header: &str,
+    body: Bytes,
+) -> Result<(StatusCode, String, Bytes), String> {
+    let stream = tokio::time::timeout(
+        Duration::from_millis(5_000),
+        TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .map_err(|_| "Timed out connecting to local MCP server.".to_string())?
+    .map_err(|e| format!("Failed to reach local MCP server: {e}"))?;
+
+    let io = TokioIo::new(stream);
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+        .await
+        .map_err(|e| format!("Local HTTP handshake failed: {e}"))?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .header(http::header::HOST, format!("127.0.0.1:{port}"))
+        .header(http::header::CONTENT_TYPE, "application/json")
+        .header(http::header::ACCEPT, accept_header)
+        .header(http::header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Full::new(body))
+        .map_err(|e| format!("Failed to build local MCP request: {e}"))?;
+
+    let resp = tokio::time::timeout(
+        Duration::from_millis(WEBVIEW_TIMEOUT_MS + 2_000),
+        sender.send_request(req),
+    )
+    .await
+    .map_err(|_| "Local MCP request timed out.".to_string())?
+    .map_err(|e| format!("Local MCP request failed: {e}"))?;
+
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/json; charset=utf-8")
+        .to_string();
+    let limited = Limited::new(resp.into_body(), MAX_UPSTREAM_BODY_BYTES);
+    let collected = limited
+        .collect()
+        .await
+        .map_err(|e| format!("Failed to read local MCP response: {e}"))?;
+    Ok((status, content_type, collected.to_bytes()))
+}
+
+async fn handle_public_http_request(
+    req: Request<Incoming>,
+    cfg: HttpServerConfig,
+) -> Response<Full<Bytes>> {
+    if has_forbidden_http_mcp_headers(req.headers()) {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            json!({ "error": "Browser cross-origin requests are forbidden." }),
+        );
+    }
+    if !has_valid_http_host(req.headers(), cfg.port) {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            json!({ "error": "Invalid Host header." }),
+        );
+    }
+    if has_framing_smuggling_headers(req.headers()) {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "Unsupported framing header." }),
+        );
+    }
+
+    let (active, expected_token, allow_read, allow_write, allow_url_token) = {
+        let auth = cfg.auth.lock().unwrap();
+        (
+            auth.active,
+            auth.token_hex.clone(),
+            auth.allow_read,
+            auth.allow_write,
+            auth.allow_url_token,
+        )
+    };
+    if !active {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": "Local MCP server is stopped." }),
+        );
+    }
+
+    let uri_query = req.uri().query().map(str::to_string);
+    if !verify_http_auth(
+        req.headers(),
+        uri_query.as_deref(),
+        &expected_token,
+        allow_url_token,
+    ) {
+        return unauthorized_response();
+    }
+
+    if req.uri().path() != "/mcp" {
+        return json_response(StatusCode::NOT_FOUND, json!({ "error": "Not found." }));
+    }
+
+    if req.method() != Method::POST {
+        return Response::builder()
+            .status(StatusCode::METHOD_NOT_ALLOWED)
+            .header(http::header::CONTENT_TYPE, "application/json; charset=utf-8")
+            .header(http::header::ALLOW, "POST")
+            .header(http::header::CACHE_CONTROL, "no-store")
+            .body(Full::new(Bytes::from_static(
+                br#"{"jsonrpc":"2.0","error":{"code":-32000,"message":"Method not allowed."},"id":null}"#,
+            )))
+            .unwrap();
+    }
+
+    if let Err(retry_after) = cfg
+        .rate_limiter
+        .lock()
+        .unwrap()
+        .check_and_record(Instant::now())
+    {
+        return rate_limited_response(retry_after);
+    }
+    cfg.last_request_ms.store(now_epoch_ms(), Ordering::Relaxed);
+
+    let accept_header = req
+        .headers()
+        .get(http::header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| {
+            if s.contains("text/event-stream") && s.contains("application/json") {
+                s.to_string()
+            } else {
+                "application/json, text/event-stream".to_string()
+            }
+        })
+        .unwrap_or_else(|| "application/json, text/event-stream".to_string());
+
+    let protocol_version = req
+        .headers()
+        .get("mcp-protocol-version")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    let body_res = tokio::time::timeout(
+        Duration::from_millis(BODY_READ_TIMEOUT_MS),
+        Limited::new(req.into_body(), MAX_BODY_BYTES).collect(),
+    )
+    .await;
+    let body_bytes = match body_res {
+        Ok(Ok(collected)) => collected.to_bytes(),
+        Ok(Err(_)) => {
+            return json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({ "error": "Request body exceeds 256 KB limit." }),
+            );
+        }
+        Err(_) => {
+            return json_response(
+                StatusCode::REQUEST_TIMEOUT,
+                json!({ "error": "Timed out reading request body." }),
+            );
+        }
+    };
+
+    let body_str = match std::str::from_utf8(&body_bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "jsonrpc": "2.0", "error": { "code": -32700, "message": "Request body must be valid UTF-8." }, "id": null }),
+            );
+        }
+    };
+
+    let parsed: Value = match serde_json::from_str(&body_str) {
+        Ok(v) => v,
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "jsonrpc": "2.0", "error": { "code": -32700, "message": "Invalid JSON body." }, "id": null }),
+            );
+        }
+    };
+
+    let delete_enabled = allow_write && cfg.delete_authority.is_enabled();
+    if let Some(blocked_jsonrpc) =
+        check_jsonrpc_permissions(&parsed, allow_read, allow_write, delete_enabled)
+    {
+        return json_response(StatusCode::OK, blocked_jsonrpc);
+    }
+
+    let request_id = match random_bytes::<16>() {
+        Ok(b) => bytes_to_hex(&b),
+        Err(msg) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "jsonrpc": "2.0", "error": { "code": -32603, "message": msg }, "id": null }),
+            );
+        }
+    };
+
+    let envelope = McpHttpWebEnvelope {
+        request_id,
+        deadline_epoch_ms: now_epoch_ms() + WEBVIEW_DEADLINE_MS,
+        body: body_str,
+        accept: accept_header,
+        protocol_version,
+        delete_enabled,
+    };
+
+    match dispatch_to_engine(&cfg.dispatcher, envelope, cfg.webview_timeout).await {
+        Ok((status, content_type, upstream_bytes)) => {
+            if status == StatusCode::ACCEPTED {
+                Response::builder()
+                    .status(StatusCode::ACCEPTED)
+                    .header(http::header::CACHE_CONTROL, "no-store")
+                    .body(Full::new(Bytes::new()))
+                    .unwrap()
+            } else {
+                raw_response(status, &content_type, upstream_bytes)
+            }
+        }
+        Err((status, msg)) => json_response(
+            status,
+            json!({
+                "jsonrpc": "2.0",
+                "error": { "code": -32000, "message": msg },
+                "id": null
+            }),
+        ),
+    }
+}
+
+async fn run_public_accept_loop(
+    listener: TcpListener,
+    cfg: HttpServerConfig,
+    mut shutdown_rx: oneshot::Receiver<()>,
+) {
+    let conn_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
+    loop {
+        tokio::select! {
+            _ = &mut shutdown_rx => {
+                break;
+            }
+            accept_res = listener.accept() => {
+                let Ok((stream, _peer)) = accept_res else {
+                    break;
+                };
+                let Ok(permit) = conn_sem.clone().try_acquire_owned() else {
+                    drop(stream);
+                    continue;
+                };
+                let _ = stream.set_nodelay(true);
+                let cfg_clone = cfg.clone();
+                let header_timeout = cfg_clone.header_read_timeout;
+                tauri::async_runtime::spawn(async move {
+                    let _permit = permit;
+                    let io = TokioIo::new(stream);
+                    let service = service_fn(move |req: Request<Incoming>| {
+                        let c = cfg_clone.clone();
+                        async move {
+                            Ok::<_, std::convert::Infallible>(handle_public_http_request(req, c).await)
+                        }
+                    });
+                    let mut builder = http1::Builder::new();
+                    builder
+                        .timer(TokioTimer::new())
+                        .header_read_timeout(header_timeout)
+                        .keep_alive(false);
+                    let _ = builder.serve_connection(io, service).await;
+                });
+            }
+        }
+    }
+}
+
+fn ensure_token_loaded(state: &McpHttpState) -> Result<(String, bool), String> {
+    {
+        let inner = state.inner.lock().unwrap();
+        if let Some(tok) = &inner.token_hex {
+            return Ok((tok.clone(), inner.token_persisted));
+        }
+    }
+    let (tok, persisted) = load_or_create_persistent_token()?;
+    let mut inner = state.inner.lock().unwrap();
+    if let Some(existing) = &inner.token_hex {
+        return Ok((existing.clone(), inner.token_persisted));
+    }
+    inner.token_hex = Some(tok.clone());
+    inner.token_persisted = persisted;
+    Ok((tok, persisted))
+}
+
+#[tauri::command]
+pub fn mcp_http_webview_ready(
+    state: State<'_, Arc<McpHttpState>>,
+    channel: Channel<McpHttpWebEnvelope>,
+) {
+    *state.channel.lock().unwrap() = Some(channel);
+}
+
+#[tauri::command]
+pub fn mcp_http_response(state: State<'_, Arc<McpHttpState>>, response: McpHttpWebResponse) {
+    if let Some(tx) = state.pending.lock().unwrap().remove(&response.request_id) {
+        let _ = tx.send(response);
+    }
+}
+
+#[tauri::command]
+pub fn mcp_http_status(state: State<'_, Arc<McpHttpState>>) -> McpHttpStatusDto {
+    let inner = state.inner.lock().unwrap();
+    status_from_inner(&inner)
+}
+
+#[tauri::command]
+pub async fn mcp_http_start(
+    app: AppHandle,
+    state: State<'_, Arc<McpHttpState>>,
+    bridge_state: State<'_, Arc<McpBridgeState>>,
+    port: u16,
+    allow_read: bool,
+    allow_write: bool,
+    allow_url_token: bool,
+) -> Result<McpHttpStatusDto, String> {
+    let port = validate_port(port)?;
+    {
+        let inner = state.inner.lock().unwrap();
+        if inner.running.is_some() {
+            return Ok(status_from_inner(&inner));
+        }
+    }
+
+    let (token_hex, token_persisted) = ensure_token_loaded(&state)?;
+    let discovery_path = resolve_http_discovery_path(&app)?;
+
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|e| {
+            let msg = if e.kind() == std::io::ErrorKind::AddrInUse {
+                format!("Port {port} is already in use. Choose a different port in Settings.")
+            } else {
+                format!("Failed to bind local MCP server on 127.0.0.1:{port}: {e}")
+            };
+            state.inner.lock().unwrap().server_error = Some(msg.clone());
+            msg
+        })?;
+
+    if let Err(err) = write_http_discovery_atomic(&discovery_path, port, &token_hex) {
+        state.inner.lock().unwrap().server_error = Some(err.clone());
+        return Err(err);
+    }
+
+    let mut started_bridge = false;
+    if allow_write {
+        if let Err(err) = mcp_bridge::start_bridge_for(&app, &bridge_state).await {
+            cleanup_http_discovery_if_owned(&discovery_path);
+            state.inner.lock().unwrap().server_error = Some(err.clone());
+            return Err(err);
+        }
+        started_bridge = true;
+    }
+
+    let auth = Arc::new(Mutex::new(HttpAuthAndPerms {
+        active: true,
+        token_hex,
+        token_persisted,
+        allow_read,
+        allow_write,
+        allow_url_token,
+    }));
+
+    let last_request_ms = {
+        let inner = state.inner.lock().unwrap();
+        inner.last_request_ms.store(0, Ordering::Relaxed);
+        inner.last_request_ms.clone()
+    };
+
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let cfg = HttpServerConfig {
+        port,
+        auth: auth.clone(),
+        delete_authority: DeleteAuthority::Bridge(bridge_state.inner().clone()),
+        dispatcher: HttpDispatcher::WebView {
+            channel: state.channel.clone(),
+            pending: state.pending.clone(),
+        },
+        rate_limiter: Arc::new(Mutex::new(HttpRateLimiter::new())),
+        last_request_ms,
+        header_read_timeout: Duration::from_millis(HEADER_READ_TIMEOUT_MS),
+        webview_timeout: Duration::from_millis(WEBVIEW_TIMEOUT_MS),
+    };
+    tauri::async_runtime::spawn(run_public_accept_loop(listener, cfg, shutdown_rx));
+    state.app_nap.set_active(true);
+
+    let mut inner = state.inner.lock().unwrap();
+    inner.port_pref = port;
+    inner.allow_read_pref = allow_read;
+    inner.allow_write_pref = allow_write;
+    inner.allow_url_token_pref = allow_url_token;
+    inner.server_error = None;
+    inner.running = Some(RunningHttpServer {
+        port,
+        started_bridge,
+        discovery_path,
+        shutdown_tx: Some(shutdown_tx),
+        auth,
+    });
+    Ok(status_from_inner(&inner))
+}
+
+#[tauri::command]
+pub fn mcp_http_stop(
+    state: State<'_, Arc<McpHttpState>>,
+    bridge_state: State<'_, Arc<McpBridgeState>>,
+) -> Result<McpHttpStatusDto, String> {
+    let (status, should_stop_bridge) = stop_http_inner(&state);
+    if should_stop_bridge {
+        let _ = mcp_bridge::stop_bridge(&bridge_state);
+    }
+    Ok(status)
+}
+
+fn stop_http_inner(state: &McpHttpState) -> (McpHttpStatusDto, bool) {
+    let mut should_stop_bridge = false;
+    let mut running_opt = {
+        let mut inner = state.inner.lock().unwrap();
+        inner.server_error = None;
+        inner.running.take()
+    };
+    if let Some(mut running) = running_opt.take() {
+        running.auth.lock().unwrap().active = false;
+        if let Some(tx) = running.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        cleanup_http_discovery_if_owned(&running.discovery_path);
+        should_stop_bridge = running.started_bridge;
+    }
+    state.pending.lock().unwrap().clear();
+    state.app_nap.set_active(false);
+    let inner = state.inner.lock().unwrap();
+    (status_from_inner(&inner), should_stop_bridge)
+}
+
+#[tauri::command]
+pub async fn mcp_http_set_permissions(
+    app: AppHandle,
+    state: State<'_, Arc<McpHttpState>>,
+    bridge_state: State<'_, Arc<McpBridgeState>>,
+    allow_read: bool,
+    allow_write: bool,
+    allow_url_token: bool,
+) -> Result<McpHttpStatusDto, String> {
+    let is_running = state.inner.lock().unwrap().running.is_some();
+    if is_running {
+        if allow_write {
+            mcp_bridge::start_bridge_for(&app, &bridge_state).await?;
+        } else {
+            let _ = mcp_bridge::stop_bridge(&bridge_state);
+        }
+    }
+
+    let mut inner = state.inner.lock().unwrap();
+    inner.allow_read_pref = allow_read;
+    inner.allow_write_pref = allow_write;
+    inner.allow_url_token_pref = allow_url_token;
+    if let Some(running) = &mut inner.running {
+        let mut auth = running.auth.lock().unwrap();
+        auth.allow_read = allow_read;
+        auth.allow_write = allow_write;
+        auth.allow_url_token = allow_url_token;
+        drop(auth);
+        running.started_bridge = allow_write;
+    }
+    Ok(status_from_inner(&inner))
+}
+
+#[tauri::command]
+pub fn mcp_http_get_token(state: State<'_, Arc<McpHttpState>>) -> Result<String, String> {
+    let (tok, _) = ensure_token_loaded(&state)?;
+    Ok(tok)
+}
+
+#[tauri::command]
+pub fn mcp_http_rotate_token(state: State<'_, Arc<McpHttpState>>) -> Result<McpHttpStatusDto, String> {
+    let fresh = bytes_to_hex(&random_bytes::<32>()?);
+    let persisted = save_persistent_token(&fresh);
+    let mut inner = state.inner.lock().unwrap();
+    inner.token_hex = Some(fresh.clone());
+    inner.token_persisted = persisted;
+    if let Some(running) = &inner.running {
+        {
+            let mut auth = running.auth.lock().unwrap();
+            auth.token_hex = fresh.clone();
+            auth.token_persisted = persisted;
+        }
+        let _ = write_http_discovery_atomic(&running.discovery_path, running.port, &fresh);
+    }
+    Ok(status_from_inner(&inner))
+}
+
+#[tauri::command]
+pub async fn mcp_http_test_connection(
+    state: State<'_, Arc<McpHttpState>>,
+) -> Result<McpHttpTestResultDto, String> {
+    let (port, token) = {
+        let inner = state.inner.lock().unwrap();
+        let Some(running) = &inner.running else {
+            return Ok(McpHttpTestResultDto {
+                ok: false,
+                tool_count: None,
+                latency_ms: 0,
+                error: Some("Local MCP server is not running.".into()),
+            });
+        };
+        let auth = running.auth.lock().unwrap();
+        (running.port, auth.token_hex.clone())
+    };
+
+    let started = Instant::now();
+    let init_body = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": { "name": "myokr-self-test", "version": "1.0.0" }
+        }
+    }))
+    .unwrap();
+    match local_http_post(
+        port,
+        &token,
+        "application/json, text/event-stream",
+        Bytes::from(init_body),
+    )
+    .await
+    {
+        Ok((status, _, _)) if status.is_success() => {}
+        Ok((status, _, _)) => {
+            return Ok(McpHttpTestResultDto {
+                ok: false,
+                tool_count: None,
+                latency_ms: started.elapsed().as_millis() as u64,
+                error: Some(format!("Initialize returned HTTP {}.", status.as_u16())),
+            });
+        }
+        Err(err) => {
+            return Ok(McpHttpTestResultDto {
+                ok: false,
+                tool_count: None,
+                latency_ms: started.elapsed().as_millis() as u64,
+                error: Some(err),
+            });
+        }
+    }
+
+    let list_body = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/list",
+        "params": {}
+    }))
+    .unwrap();
+    match local_http_post(
+        port,
+        &token,
+        "application/json, text/event-stream",
+        Bytes::from(list_body),
+    )
+    .await
+    {
+        Ok((status, _, bytes)) if status.is_success() => {
+            let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            let count = parsed
+                .get("result")
+                .and_then(|r| r.get("tools"))
+                .and_then(|t| t.as_array())
+                .map(|a| a.len());
+            Ok(McpHttpTestResultDto {
+                ok: count.is_some(),
+                tool_count: count,
+                latency_ms: started.elapsed().as_millis() as u64,
+                error: if count.is_some() {
+                    None
+                } else {
+                    Some("Unexpected tools/list response format.".into())
+                },
+            })
+        }
+        Ok((status, _, _)) => Ok(McpHttpTestResultDto {
+            ok: false,
+            tool_count: None,
+            latency_ms: started.elapsed().as_millis() as u64,
+            error: Some(format!("tools/list returned HTTP {}.", status.as_u16())),
+        }),
+        Err(err) => Ok(McpHttpTestResultDto {
+            ok: false,
+            tool_count: None,
+            latency_ms: started.elapsed().as_millis() as u64,
+            error: Some(err),
+        }),
+    }
+}
+
+pub fn shutdown_sync(app: &AppHandle) {
+    if let Some(state) = app.try_state::<Arc<McpHttpState>>() {
+        let _ = stop_http_inner(&state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    fn test_server_cfg(
+        port: u16,
+        token: &str,
+        allow_read: bool,
+        allow_write: bool,
+        allow_url_token: bool,
+        delete_flag: Arc<AtomicBool>,
+    ) -> HttpServerConfig {
+        let handler: Arc<dyn Fn(McpHttpWebEnvelope) -> McpHttpWebResponse + Send + Sync> =
+            Arc::new(|env| McpHttpWebResponse {
+                request_id: env.request_id,
+                status: 200,
+                content_type: "application/json; charset=utf-8".into(),
+                body: serde_json::to_string(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": { "tools": [{ "name": "plan_list_cycles" }], "deleteEnabled": env.delete_enabled }
+                }))
+                .unwrap(),
+            });
+        HttpServerConfig {
+            port,
+            auth: Arc::new(Mutex::new(HttpAuthAndPerms {
+                active: true,
+                token_hex: token.to_string(),
+                token_persisted: true,
+                allow_read,
+                allow_write,
+                allow_url_token,
+            })),
+            delete_authority: DeleteAuthority::Fixed(delete_flag),
+            dispatcher: HttpDispatcher::TestFn(handler),
+            rate_limiter: Arc::new(Mutex::new(HttpRateLimiter::new())),
+            last_request_ms: Arc::new(AtomicU64::new(0)),
+            header_read_timeout: Duration::from_millis(HEADER_READ_TIMEOUT_MS),
+            webview_timeout: Duration::from_millis(WEBVIEW_TIMEOUT_MS),
+        }
+    }
+
+    #[test]
+    fn host_and_browser_header_guards_match_streamable_http_contract() {
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "127.0.0.1:47821".parse().unwrap());
+        assert!(has_valid_http_host(&h, 47821));
+        assert!(!has_forbidden_http_mcp_headers(&h));
+
+        h.insert("sec-fetch-mode", "cors".parse().unwrap());
+        assert!(!has_forbidden_http_mcp_headers(&h));
+
+        let mut h_local = HeaderMap::new();
+        h_local.insert(http::header::HOST, "localhost:47821".parse().unwrap());
+        assert!(has_valid_http_host(&h_local, 47821));
+
+        let mut h_bad = HeaderMap::new();
+        h_bad.insert(http::header::HOST, "evil.example:47821".parse().unwrap());
+        assert!(!has_valid_http_host(&h_bad, 47821));
+
+        let mut h_origin = HeaderMap::new();
+        h_origin.insert("origin", "https://evil.example".parse().unwrap());
+        assert!(has_forbidden_http_mcp_headers(&h_origin));
+
+        let mut h_site = HeaderMap::new();
+        h_site.insert("sec-fetch-site", "cross-site".parse().unwrap());
+        assert!(has_forbidden_http_mcp_headers(&h_site));
+    }
+
+    #[test]
+    fn auth_enforces_header_and_opt_in_query_token() {
+        let token = "a".repeat(64);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::AUTHORIZATION,
+            format!("Bearer {token}").parse().unwrap(),
+        );
+        assert!(verify_http_auth(&headers, None, &token, false));
+        assert!(!verify_http_auth(&headers, None, &"c".repeat(64), false));
+
+        let empty = HeaderMap::new();
+        let query = format!("token={token}");
+        assert!(!verify_http_auth(&empty, Some(&query), &token, false));
+        assert!(verify_http_auth(&empty, Some(&query), &token, true));
+        let dup_query = format!("token={token}&token={token}");
+        assert!(!verify_http_auth(&empty, Some(&dup_query), &token, true));
+    }
+
+    #[test]
+    fn permission_gate_default_denies_unknown_write_and_delete_sub_ops() {
+        let read_call = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "plan_list_cycles", "arguments": {} }
+        });
+        assert!(check_jsonrpc_permissions(&read_call, true, false, false).is_none());
+        let read_blocked = check_jsonrpc_permissions(&read_call, false, false, false).unwrap();
+        assert_eq!(read_blocked["result"]["isError"], true);
+
+        let write_call = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "plan_create_task", "arguments": { "title": "X" } }
+        });
+        assert_eq!(
+            check_jsonrpc_permissions(&write_call, true, false, false).unwrap()["result"]["isError"],
+            true
+        );
+        assert!(check_jsonrpc_permissions(&write_call, true, true, false).is_none());
+
+        let del_call = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "plan_delete_task", "arguments": { "taskId": "t1", "confirm": true } }
+        });
+        assert_eq!(
+            check_jsonrpc_permissions(&del_call, true, true, false).unwrap()["result"]["isError"],
+            true
+        );
+        assert!(check_jsonrpc_permissions(&del_call, true, true, true).is_none());
+
+        let reset_call = json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "focus_update_day_plan", "arguments": { "action": "reset_auto", "confirm": true } }
+        });
+        assert_eq!(
+            check_jsonrpc_permissions(&reset_call, true, true, false).unwrap()["result"]["isError"],
+            true
+        );
+        assert!(check_jsonrpc_permissions(&reset_call, true, true, true).is_none());
+
+        let prompt_call = json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "prompts/get",
+            "params": { "name": "daily_plan" }
+        });
+        assert!(check_jsonrpc_permissions(&prompt_call, true, false, false).is_none());
+        assert_eq!(
+            check_jsonrpc_permissions(&prompt_call, false, true, true).unwrap()["error"]["code"],
+            -32000
+        );
+    }
+
+    #[test]
+    fn http_discovery_file_writes_private_and_cleans_only_if_owned() {
+        let dir = std::env::temp_dir().join(format!("myokr-http-disc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join(HTTP_DISCOVERY_FILENAME);
+        let tok = "f".repeat(64);
+        write_http_discovery_atomic(&path, 47821, &tok).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let parsed: HttpDiscoveryFile = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(parsed.port, 47821);
+        assert_eq!(parsed.token, tok);
+        assert_eq!(parsed.pid, std::process::id());
+
+        // Foreign PID file must not be removed.
+        let foreign = serde_json::to_vec(&HttpDiscoveryFile {
+            version: 1,
+            port: 47822,
+            pid: std::process::id() + 99999,
+            token: tok.clone(),
+        })
+        .unwrap();
+        fs::write(&path, foreign).unwrap();
+        cleanup_http_discovery_if_owned(&path);
+        assert!(path.exists());
+
+        // Own PID file is removed cleanly.
+        write_http_discovery_atomic(&path, 47821, &tok).unwrap();
+        cleanup_http_discovery_if_owned(&path);
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn webview_dispatch_enforces_rotation_and_delete_gate_live() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let delete_flag = Arc::new(AtomicBool::new(false));
+        let cfg = test_server_cfg(port, &"a".repeat(64), true, true, false, delete_flag.clone());
+        let auth = cfg.auth.clone();
+        let (tx, rx) = oneshot::channel();
+        tokio::spawn(run_public_accept_loop(listener, cfg, rx));
+
+        let send = |token: String, body: Value| async move {
+            local_http_post(
+                port,
+                &token,
+                "application/json, text/event-stream",
+                Bytes::from(serde_json::to_vec(&body).unwrap()),
+            )
+            .await
+            .unwrap()
+        };
+
+        let (st, _, _) = send(
+            "a".repeat(64),
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        // Delete blocked while delete_flag = false
+        let (st, _, bytes) = send(
+            "a".repeat(64),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "plan_delete_task", "arguments": { "taskId": "t1", "confirm": true } }
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["result"]["isError"], true);
+
+        // Enabling delete allows it through with deleteEnabled=true in envelope
+        delete_flag.store(true, Ordering::Relaxed);
+        let (st, _, bytes) = send(
+            "a".repeat(64),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "plan_delete_task", "arguments": { "taskId": "t1", "confirm": true } }
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["result"]["deleteEnabled"], true);
+
+        // Rotating token revokes old token instantly
+        auth.lock().unwrap().token_hex = "d".repeat(64);
+        let (old_st, _, _) = send(
+            "a".repeat(64),
+            json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {} }),
+        )
+        .await;
+        assert_eq!(old_st, StatusCode::UNAUTHORIZED);
+        let (new_st, _, _) = send(
+            "d".repeat(64),
+            json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list", "params": {} }),
+        )
+        .await;
+        assert_eq!(new_st, StatusCode::OK);
+
+        let _ = tx.send(());
+    }
+}

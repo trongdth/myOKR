@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import type { McpToolHost } from '../host';
 import {
   DELETE_ANNOTATIONS,
   ToolInputError,
@@ -15,7 +16,7 @@ import {
 const confidenceSchema = z.enum(['on_track', 'at_risk', 'off_track', 'not_set']);
 const promptTypeSchema = z.enum(['at_risk', 'mover', 'one_change', 'free']);
 
-export function registerWriteAnalyticsTools(server: McpServer): void {
+export function registerWriteAnalyticsTools(server: McpServer, host: McpToolHost): void {
   server.registerTool(
     'analytics_save_review_draft',
     {
@@ -52,7 +53,7 @@ export function registerWriteAnalyticsTools(server: McpServer): void {
       },
       annotations: WRITE_ANNOTATIONS,
     },
-    withWriteBridge('analytics_save_review_draft', (args) => {
+    withWriteBridge(host, 'analytics_save_review_draft', (args) => {
       if (args.prompts) {
         for (const p of args.prompts) {
           if (p.type === 'one_change' && p.answer.length > WRITE_CAPS.ONE_CHANGE_MAX) {
@@ -80,7 +81,7 @@ export function registerWriteAnalyticsTools(server: McpServer): void {
       },
       annotations: DELETE_ANNOTATIONS,
     },
-    withWriteBridge('analytics_delete_review_draft'),
+    withWriteBridge(host, 'analytics_delete_review_draft'),
   );
 
   server.registerTool(
@@ -96,7 +97,7 @@ export function registerWriteAnalyticsTools(server: McpServer): void {
       },
       annotations: WRITE_ANNOTATIONS,
     },
-    withWriteBridge('analytics_link_unlinked_tasks', (args) => {
+    withWriteBridge(host, 'analytics_link_unlinked_tasks', (args) => {
       const entries = Object.entries(args.assignments);
       if (entries.length === 0) {
         throw new ToolInputError('assignments must map at least one taskId to a keyResultId.');

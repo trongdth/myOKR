@@ -4,9 +4,9 @@
   "version": "0.3.2",
   "identifier": "com.trongdth.myokr",
   "build": {
-    "beforeDevCommand": "npm run mcp:sidecar:build && npm run dev",
+    "beforeDevCommand": "npm run mcp:stdio:build && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run mcp:sidecar:build && npm run build",
+    "beforeBuildCommand": "npm run mcp:stdio:build && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -29,7 +29,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "externalBin": ["binaries/myokr-mcp"],
+    "externalBin": ["binaries/myokr-mcp-stdio"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

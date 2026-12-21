@@ -83,6 +83,7 @@ pub struct McpRuntimeInfoDto {
     pub unavailable_reason: Option<String>,
     pub server_path: String,
     pub data_path: String,
+    pub default_http_port: u16,
     pub launch: Option<McpLaunchSpec>,
 }
 
@@ -160,7 +161,7 @@ impl RateLimiter {
 }
 
 #[cfg(target_os = "macos")]
-mod app_nap {
+pub(crate) mod app_nap {
     use objc2::rc::Retained;
     use objc2::runtime::ProtocolObject;
     use objc2_foundation::{ns_string, NSActivityOptions, NSObjectProtocol, NSProcessInfo};
@@ -209,7 +210,7 @@ mod app_nap {
 }
 
 #[cfg(not(target_os = "macos"))]
-mod app_nap {
+pub(crate) mod app_nap {
     pub struct Controller;
 
     impl Controller {
@@ -279,20 +280,20 @@ impl Default for McpBridgeState {
     }
 }
 
-fn now_epoch_ms() -> u64 {
+pub(crate) fn now_epoch_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
 }
 
-fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
+pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
     let mut buf = [0u8; N];
     getrandom::fill(&mut buf).map_err(|e| format!("CSPRNG error: {e}"))?;
     Ok(buf)
 }
 
-fn bytes_to_hex(bytes: &[u8]) -> String {
+pub(crate) fn bytes_to_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         use std::fmt::Write as _;
@@ -333,7 +334,7 @@ fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     out
 }
 
-fn constant_time_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+pub(crate) fn constant_time_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
     let mut diff = 0u8;
     for i in 0..32 {
         diff |= std::hint::black_box(a[i] ^ b[i]);
@@ -386,7 +387,7 @@ fn has_valid_host(headers: &HeaderMap, port: u16) -> bool {
     first.to_str().map(|s| s == expected).unwrap_or(false)
 }
 
-fn has_framing_smuggling_headers(headers: &HeaderMap) -> bool {
+pub(crate) fn has_framing_smuggling_headers(headers: &HeaderMap) -> bool {
     if headers.contains_key(http::header::TRANSFER_ENCODING) {
         return true;
     }
@@ -409,7 +410,7 @@ fn extract_nonce_from_query(query: Option<&str>) -> Option<String> {
     None
 }
 
-fn resolve_bridge_path(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn resolve_bridge_path(app: &AppHandle) -> Result<PathBuf, String> {
     if let Some(override_raw) = std::env::var_os("MYOKR_BRIDGE_PATH") {
         let trimmed = override_raw.to_string_lossy().trim().to_string();
         if !trimmed.is_empty() {
@@ -440,7 +441,16 @@ fn lock_path_for(bridge_path: &Path) -> PathBuf {
     bridge_path.with_file_name(name)
 }
 
-fn sidecar_path_for(current_exe: &Path) -> PathBuf {
+pub(crate) fn is_bridge_delete_enabled(state: &McpBridgeState) -> bool {
+    let inner = state.inner.lock().unwrap();
+    inner
+        .running
+        .as_ref()
+        .map(|r| r.auth.lock().unwrap().delete_enabled)
+        .unwrap_or(false)
+}
+
+pub(crate) fn sidecar_path_for(current_exe: &Path) -> PathBuf {
     let exe_dir = current_exe.parent().unwrap_or_else(|| Path::new(""));
     let base_dir = if exe_dir.ends_with("deps") {
         exe_dir.parent().unwrap_or(exe_dir)
@@ -448,14 +458,14 @@ fn sidecar_path_for(current_exe: &Path) -> PathBuf {
         exe_dir
     };
     let filename = if cfg!(windows) {
-        "myokr-mcp.exe"
+        "myokr-mcp-stdio.exe"
     } else {
-        "myokr-mcp"
+        "myokr-mcp-stdio"
     };
     base_dir.join(filename)
 }
 
-fn is_runnable_file(path: &Path) -> bool {
+pub(crate) fn is_runnable_file(path: &Path) -> bool {
     let Ok(metadata) = fs::metadata(path) else {
         return false;
     };
@@ -484,22 +494,22 @@ fn runtime_info_for(current_exe: &Path, data_dir: &Path) -> McpRuntimeInfoDto {
             unavailable_reason: Some("server_missing".into()),
             server_path: server_path_string,
             data_path: data_path_string,
+            default_http_port: crate::mcp_http::DEFAULT_MCP_HTTP_PORT,
             launch: None,
         };
     }
 
-    let mut env = HashMap::new();
-    env.insert("MYOKR_DATA_PATH".into(), data_path_string.clone());
     McpRuntimeInfoDto {
         platform: std::env::consts::OS.into(),
         available: true,
         unavailable_reason: None,
         server_path: server_path_string.clone(),
         data_path: data_path_string,
+        default_http_port: crate::mcp_http::DEFAULT_MCP_HTTP_PORT,
         launch: Some(McpLaunchSpec {
             command: server_path_string,
             args: Vec::new(),
-            env,
+            env: HashMap::new(),
         }),
     }
 }
@@ -581,15 +591,14 @@ fn acquire_exclusive_lock(lock_path: &Path) -> Result<File, String> {
     }
 }
 
-fn write_discovery_atomic(path: &Path, payload: &DiscoveryFile) -> Result<(), String> {
+pub(crate) fn write_private_json_atomic(path: &Path, bytes: &[u8], tmp_prefix: &str) -> Result<(), String> {
     let dir = path
         .parent()
-        .ok_or_else(|| "Invalid bridge runtime path".to_string())?;
+        .ok_or_else(|| "Invalid runtime file path".to_string())?;
     ensure_private_dir(dir)?;
 
-    let bytes = serde_json::to_vec_pretty(payload).map_err(|e| e.to_string())?;
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(".mcp-bridge.json.tmp.{}.{}", std::process::id(), seq);
+    let tmp_name = format!("{tmp_prefix}.{}.{}", std::process::id(), seq);
     let tmp_path = dir.join(tmp_name);
 
     #[cfg(unix)]
@@ -601,10 +610,10 @@ fn write_discovery_atomic(path: &Path, payload: &DiscoveryFile) -> Result<(), St
             .custom_flags(libc::O_NOFOLLOW)
             .mode(0o600)
             .open(&tmp_path)
-            .map_err(|e| format!("Failed to create temp bridge discovery file: {e}"))?;
-        f.write_all(&bytes)
+            .map_err(|e| format!("Failed to create temp runtime file: {e}"))?;
+        f.write_all(bytes)
             .and_then(|_| f.sync_all())
-            .map_err(|e| format!("Failed to write temp bridge discovery file: {e}"))?;
+            .map_err(|e| format!("Failed to write temp runtime file: {e}"))?;
         let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
     }
     #[cfg(not(unix))]
@@ -613,17 +622,22 @@ fn write_discovery_atomic(path: &Path, payload: &DiscoveryFile) -> Result<(), St
             .write(true)
             .create_new(true)
             .open(&tmp_path)
-            .map_err(|e| format!("Failed to create temp bridge discovery file: {e}"))?;
-        f.write_all(&bytes)
+            .map_err(|e| format!("Failed to create temp runtime file: {e}"))?;
+        f.write_all(bytes)
             .and_then(|_| f.sync_all())
-            .map_err(|e| format!("Failed to write temp bridge discovery file: {e}"))?;
+            .map_err(|e| format!("Failed to write temp runtime file: {e}"))?;
     }
 
     if let Err(e) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
-        return Err(format!("Failed to install bridge discovery file: {e}"));
+        return Err(format!("Failed to install runtime file: {e}"));
     }
     Ok(())
+}
+
+fn write_discovery_atomic(path: &Path, payload: &DiscoveryFile) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(payload).map_err(|e| e.to_string())?;
+    write_private_json_atomic(path, &bytes, ".mcp-bridge.json.tmp")
 }
 
 fn cleanup_discovery_if_owned(bridge_path: &Path, lock_path: &Path, expected_instance_id: &str) {
@@ -672,7 +686,7 @@ fn has_non_empty_array(val: Option<&Value>) -> bool {
     val.and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty())
 }
 
-fn requires_delete_permission(op: &str, params: &Value) -> bool {
+pub(crate) fn requires_delete_permission(op: &str, params: &Value) -> bool {
     if op.contains("_delete_") {
         return true;
     }
@@ -1084,6 +1098,13 @@ pub async fn mcp_bridge_start(
     app: AppHandle,
     state: State<'_, Arc<McpBridgeState>>,
 ) -> Result<BridgeStatusDto, String> {
+    start_bridge_for(&app, &state).await
+}
+
+pub(crate) async fn start_bridge_for(
+    app: &AppHandle,
+    state: &Arc<McpBridgeState>,
+) -> Result<BridgeStatusDto, String> {
     let bridge_path = resolve_bridge_path(&app)?;
     let lock_path = lock_path_for(&bridge_path);
 
@@ -1180,7 +1201,7 @@ pub fn mcp_bridge_stop(state: State<'_, Arc<McpBridgeState>>) -> Result<BridgeSt
     Ok(stop_bridge(&state))
 }
 
-fn stop_bridge(state: &McpBridgeState) -> BridgeStatusDto {
+pub(crate) fn stop_bridge(state: &McpBridgeState) -> BridgeStatusDto {
     let mut inner = state.inner.lock().unwrap();
     if let Some(mut running) = inner.running.take() {
         revoke_bridge_auth(&running);
@@ -1714,11 +1735,7 @@ mod tests {
             .expect("available runtime must have a launch spec");
         assert_eq!(launch.command, sidecar.to_string_lossy());
         assert!(launch.args.is_empty());
-        assert_eq!(
-            launch.env.get("MYOKR_DATA_PATH").map(String::as_str),
-            Some(info.data_path.as_str()),
-        );
-        assert_eq!(launch.env.len(), 1, "launch env must not carry tokens or unrelated secrets");
+        assert!(launch.env.is_empty(), "stdio proxy reads discovery file without env secrets");
 
         let json = serde_json::to_value(&info).unwrap();
         assert!(json.get("token").is_none());
@@ -2012,7 +2029,7 @@ mod tests {
 
         let err = rotate_bridge_token(&state).unwrap_err();
         assert!(
-            err.contains("install bridge discovery file"),
+            err.contains("install runtime file"),
             "expected the discovery rename to fail, got: {err}"
         );
 

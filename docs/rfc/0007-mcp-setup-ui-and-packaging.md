@@ -2,7 +2,7 @@
 
 ## 1. Status & goal
 
-**Status:** Built (Desktop-only; `mobile/` is out of scope; depends on [RFC 0005](./0005-local-mcp-server-readonly.md) and [RFC 0006](./0006-local-mcp-write-bridge.md))
+**Status:** Built, superseded by [RFC 0008](./0008-local-streamable-http-mcp-server.md) for zero-sidecar in-app HTTP execution and `myokr-mcp-stdio` proxy packaging (Desktop-only; `mobile/` is out of scope; depends on [RFC 0005](./0005-local-mcp-server-readonly.md) and [RFC 0006](./0006-local-mcp-write-bridge.md))
 
 This RFC adds a clean **AI & MCP** tab inside `Settings` so personal OKR users can connect Claude Desktop, Cursor, Google Antigravity or another MCP client without hunting for file paths. The TypeScript MCP server ships with the desktop app as a self-contained sidecar, so setup does not depend on the user's Node installation or shell `PATH`.
 
