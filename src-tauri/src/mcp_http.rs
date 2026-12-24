@@ -1324,6 +1324,8 @@ pub async fn mcp_http_rotate_token(
 async fn rotate_http_token(state: &McpHttpState) -> Result<McpHttpStatusDto, String> {
     let _turn = state.turn.lock().await;
     let (old, was_persisted) = ensure_token_loaded(state)?;
+    // A keychain that did not show its token at launch may still hold another one.
+    let hidden = if was_persisted { None } else { state.token_store.load().ok().flatten() };
     let fresh = bytes_to_hex(&random_bytes::<32>()?);
     let persisted = match state.token_store.save(&fresh) {
         Ok(()) => true,
@@ -1339,7 +1341,7 @@ async fn rotate_http_token(state: &McpHttpState) -> Result<McpHttpStatusDto, Str
     if let Some(running) = &inner.running {
         if let Err(err) = write_http_discovery_atomic(&running.discovery_path, running.port, &fresh) {
             if persisted {
-                let _ = state.token_store.save(&old);
+                let _ = state.token_store.save(hidden.as_ref().unwrap_or(&old));
             }
             return Err(err);
         }
@@ -1642,6 +1644,18 @@ mod tests {
         fn write_bridge_is_published(&self) -> bool {
             self.paths().bridge.exists()
         }
+
+        /// From now on myOKR can read its files but not write them, because it refuses
+        /// to go through a symlinked folder.
+        #[cfg(unix)]
+        fn refuse_file_writes(&self) {
+            fs::rename(&self.dir, self.moved_dir()).unwrap();
+            std::os::unix::fs::symlink(self.moved_dir(), &self.dir).unwrap();
+        }
+
+        fn moved_dir(&self) -> PathBuf {
+            self.dir.with_extension("moved")
+        }
     }
 
     impl Drop for Desktop {
@@ -1649,6 +1663,7 @@ mod tests {
             let _ = stop_http_inner(&self.http);
             let _ = mcp_bridge::stop_bridge(&self.bridge);
             let _ = fs::remove_dir_all(&self.dir);
+            let _ = fs::remove_dir_all(self.moved_dir());
         }
     }
 
@@ -1761,10 +1776,7 @@ mod tests {
         let desktop = Desktop::new();
         desktop.start(true, false).await.unwrap();
         let old = desktop.published_token();
-        // myOKR refuses to write through a symlinked folder; reading the file still works.
-        let moved = desktop.dir.with_extension("moved");
-        fs::rename(&desktop.dir, &moved).unwrap();
-        std::os::unix::fs::symlink(&moved, &desktop.dir).unwrap();
+        desktop.refuse_file_writes();
 
         let rotated = rotate_http_token(&desktop.http).await;
 
@@ -1772,7 +1784,23 @@ mod tests {
         assert_eq!(desktop.published_token(), old);
         assert_eq!(desktop.keychain.load(), Ok(Some(old.clone())), "the next launch would use another token");
         assert!(desktop.accepts(&old).await);
-        fs::remove_dir_all(&moved).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_rotation_leaves_a_saved_token_the_keychain_had_not_shown() {
+        let first = Desktop::new();
+        first.start(true, false).await.unwrap();
+        let saved = first.published_token();
+        first.keychain.refuses_reads.store(true, Ordering::Relaxed);
+        let denied = Desktop::with_keychain(first.keychain.clone());
+        denied.start(true, false).await.unwrap();
+        first.keychain.refuses_reads.store(false, Ordering::Relaxed);
+        denied.refuse_file_writes();
+
+        rotate_http_token(&denied.http).await.unwrap_err();
+
+        assert_eq!(first.keychain.load(), Ok(Some(saved)), "no client set up before would get in again");
     }
 
     #[tokio::test]
