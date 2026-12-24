@@ -219,9 +219,10 @@ export function buildHttpMcpSnippet(
     token: string;
     useUrlToken: boolean;
     format: McpConfigFormat;
+    platform: string | null;
   },
 ): McpGeneratedSnippet {
-  const { url, token, useUrlToken, format } = opts;
+  const { url, token, useUrlToken, format, platform } = opts;
   const endpointUrl = buildEndpointUrl(url, token, useUrlToken);
 
   if (presetId === 'claude-code') {
@@ -257,19 +258,28 @@ export function buildHttpMcpSnippet(
       caption: 'Add to ~/.codex/config.toml',
       language: 'toml',
       content: `[mcp_servers.myokr]\nurl = "${url}"\nbearer_token_env_var = "MYOKR_MCP_TOKEN"`,
-      secondaryCaption: 'Export token in your shell profile',
+      ...(platform === 'windows'
+        ? {
+            secondaryCaption: 'Run once to save the token, then open a new terminal',
+            secondaryContent: `setx MYOKR_MCP_TOKEN "${token}"`,
+          }
+        : {
+            secondaryCaption: 'Export token in your shell profile',
+            secondaryContent: `export MYOKR_MCP_TOKEN="${token}"`,
+          }),
       secondaryLanguage: 'sh',
-      secondaryContent: `export MYOKR_MCP_TOKEN="${token}"`,
     };
   }
 
   if (presetId === 'claude-desktop') {
+    // Claude Desktop on Windows breaks an argument with a space, so the whole header
+    // value is in env: https://github.com/geelen/mcp-remote#custom-headers
     const args = useUrlToken
       ? ['-y', 'mcp-remote', endpointUrl]
-      : ['-y', 'mcp-remote', url, '--header', 'Authorization:Bearer ${MYOKR_MCP_TOKEN}'];
+      : ['-y', 'mcp-remote', url, '--header', 'Authorization:${AUTH_HEADER}'];
     const serverDef = useUrlToken
       ? { command: 'npx', args }
-      : { command: 'npx', args, env: { MYOKR_MCP_TOKEN: token } };
+      : { command: 'npx', args, env: { AUTH_HEADER: `Bearer ${token}` } };
     return {
       caption:
         format === 'entry'

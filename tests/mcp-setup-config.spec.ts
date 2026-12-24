@@ -52,20 +52,20 @@ test.describe('MCP setup config builder', () => {
     const url = 'http://127.0.0.1:47821/mcp';
     const token = 'abc123token';
 
-    const ag = buildHttpMcpSnippet('antigravity', { url, token, useUrlToken: false, format: 'full' });
+    const ag = buildHttpMcpSnippet('antigravity', { url, token, useUrlToken: false, format: 'full', platform: 'macos' });
     const agJson = JSON.parse(ag.content) as {
       mcpServers: { myokr: { url: string; headers: Record<string, string> } };
     };
     expect(agJson.mcpServers.myokr.url).toBe(url);
     expect(agJson.mcpServers.myokr.headers.Authorization).toBe(`Bearer ${token}`);
 
-    const cursor = buildHttpMcpSnippet('cursor', { url, token, useUrlToken: false, format: 'full' });
+    const cursor = buildHttpMcpSnippet('cursor', { url, token, useUrlToken: false, format: 'full', platform: 'macos' });
     const cursorJson = JSON.parse(cursor.content) as {
       mcpServers: { myokr: { url: string; headers: Record<string, string> } };
     };
     expect(cursorJson.mcpServers.myokr.url).toBe(url);
 
-    const cc = buildHttpMcpSnippet('claude-code', { url, token, useUrlToken: false, format: 'full' });
+    const cc = buildHttpMcpSnippet('claude-code', { url, token, useUrlToken: false, format: 'full', platform: 'macos' });
     expect(cc.content).toContain(`claude mcp add --transport http myokr "${url}"`);
     expect(cc.content).toContain(`Authorization: Bearer ${token}`);
     const ccJson = JSON.parse(cc.secondaryContent!) as {
@@ -73,12 +73,12 @@ test.describe('MCP setup config builder', () => {
     };
     expect(ccJson.mcpServers.myokr.type).toBe('http');
 
-    const codex = buildHttpMcpSnippet('codex', { url, token, useUrlToken: false, format: 'full' });
+    const codex = buildHttpMcpSnippet('codex', { url, token, useUrlToken: false, format: 'full', platform: 'macos' });
     expect(codex.content).toContain('[mcp_servers.myokr]');
     expect(codex.content).toContain('bearer_token_env_var = "MYOKR_MCP_TOKEN"');
-    expect(codex.secondaryContent).toContain(`export MYOKR_MCP_TOKEN="${token}"`);
+    expect(codex.secondaryContent).toBe(`export MYOKR_MCP_TOKEN="${token}"`);
 
-    const genericUrlToken = buildHttpMcpSnippet('generic', { url, token, useUrlToken: true, format: 'full' });
+    const genericUrlToken = buildHttpMcpSnippet('generic', { url, token, useUrlToken: true, format: 'full', platform: 'macos' });
     const gJson = JSON.parse(genericUrlToken.content) as {
       mcpServers: { myokr: { url: string; headers?: Record<string, string> } };
     };

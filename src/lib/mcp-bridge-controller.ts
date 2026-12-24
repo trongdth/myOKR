@@ -208,7 +208,8 @@ export function mcpPermissions({ http, bridge, prefs }: McpBridgeSnapshot): McpP
   };
 }
 
-function errorMessage(err: unknown): string {
+/** The reason in a rejected call. Tauri rejects with a string, not an `Error`. */
+export function errorMessage(err: unknown): string {
   if (typeof err === 'string') return err;
   if (err instanceof Error) return err.message;
   try {

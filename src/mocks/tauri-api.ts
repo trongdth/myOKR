@@ -282,7 +282,16 @@ function installMockMcpHelpers(): void {
 
 installMockMcpHelpers();
 
+/** Tauri rejects with what the Rust command returned, which is never an `Error`. */
 export async function invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
+  try {
+    return await runCommand(cmd, args);
+  } catch (err) {
+    throw err instanceof Error ? err.message : err;
+  }
+}
+
+async function runCommand(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
   if (typeof window !== 'undefined') {
     if (!window.__tauriInvokes) {
       window.__tauriInvokes = [];

@@ -507,15 +507,48 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     ].join('\n'));
   });
 
-  test('copying says whether the token went along', async ({ page }) => {
+  test('on Windows, Codex gets a command that Windows has to save the token', async ({ page }) => {
+    await bootApp(page);
+    await page.evaluate(() => window.__setMockMcpRuntimeInfo!({ platform: 'windows' }));
+    await openMcpTab(page);
+    const { mcp } = controls(page);
+    await chooseClient(page, 'Codex CLI');
+
+    await mcp.getByRole('button', { name: 'Copy', exact: true }).click();
+
+    expect(await clipboard(page)).toMatch(/^setx MYOKR_MCP_TOKEN "[0-9a-f]{64}"$/);
+  });
+
+  test('Claude Desktop gets no argument with a space, which it breaks on Windows', async ({ page }) => {
     await bootApp(page);
     await openMcpTab(page);
     const { mcp } = controls(page);
-    const copied = async (button: string) => {
+    await chooseClient(page, 'Claude Desktop');
+    await mcp.getByRole('tab', { name: 'HTTP URL (recommended)' }).click();
+
+    await mcp.getByRole('button', { name: 'Copy config' }).click();
+
+    // As in the README of mcp-remote: https://github.com/geelen/mcp-remote
+    const { args, env } = JSON.parse(await clipboard(page)).mcpServers.myokr;
+    expect(args).toEqual(['-y', 'mcp-remote', 'http://127.0.0.1:47821/mcp', '--header', 'Authorization:${AUTH_HEADER}']);
+    expect(env.AUTH_HEADER).toMatch(/^Bearer [0-9a-f]{64}$/);
+  });
+
+  test('copying puts the token where the preview says, and tells whether there was one', async ({ page }) => {
+    await bootApp(page);
+    await openMcpTab(page);
+    const { mcp } = controls(page);
+    const help = mcp.locator('.mcp-copy-help');
+    await expect(help).toHaveText(
+      'Preview hides your real token. Copying puts it where the preview says <YOUR_TOKEN>.');
+    const copied = async (button: 'Copy config' | 'Copy') => {
+      await expect(help).not.toContainText('Copied');
+      const preview = await mcp.locator('.mcp-config-preview').nth(button === 'Copy' ? 1 : 0).textContent();
       await mcp.getByRole('button', { name: button, exact: true }).click();
       const holdsToken = /[0-9a-f]{64}/.test(await clipboard(page));
-      await expect(mcp.locator('.mcp-copy-help')).toHaveText(
+      await expect(help).toHaveText(
         holdsToken ? 'Copied with your active access token.' : 'Copied. It holds no access token.');
+      expect((await clipboard(page)).replace(/[0-9a-f]{64}/, '<YOUR_TOKEN>')).toBe(preview);
       return holdsToken;
     };
 
@@ -741,8 +774,14 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
 
     const mcp = page.locator('.mcp-settings');
     await mcp.getByRole('button', { name: 'Copy config' }).click();
-    await expect(mcp.locator('.mcp-copy-help')).toContainText('Clipboard is unavailable in this test.');
+    await expect(mcp.locator('.mcp-copy-help')).toHaveText('Could not copy: Clipboard is unavailable in this test.');
     await expect(mcp.getByRole('button', { name: 'Copied' })).toHaveCount(0);
+
+    await failCommand(page, 'mcp_http_get_token', 'No random numbers in this test.');
+    await mcp.getByRole('button', { name: 'Copy config' }).click();
+    await expect(mcp.locator('.mcp-copy-help')).toHaveText('Could not copy: No random numbers in this test.');
+    await mcp.getByRole('button', { name: 'Reveal' }).click();
+    await expect(mcp).toContainText('Could not read the access token: No random numbers in this test.');
 
     await page.evaluate(() => window.__setMockMcpRuntimeInfo!({ available: false, platform: 'windows' }));
     await page.locator('.settings-tabs .plan-tab', { hasText: 'Session defaults' }).click();

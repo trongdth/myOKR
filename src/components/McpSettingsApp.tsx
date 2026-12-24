@@ -13,6 +13,7 @@ import ConfirmModal from './ConfirmModal';
 import { Select } from './shared/Select';
 import { copyTextToClipboard } from '../lib/clipboard';
 import {
+  errorMessage,
   fetchHttpToken,
   mcpPermissions,
   refreshMcpBridgeStatus,
@@ -147,8 +148,9 @@ export default function McpSettingsApp() {
       token: TOKEN_PLACEHOLDER,
       useUrlToken: allowUrlToken,
       format: configFormat,
+      platform,
     });
-  }, [setupMode, launch, configFormat, preset.id, activeUrl, allowUrlToken]);
+  }, [setupMode, launch, configFormat, preset.id, activeUrl, allowUrlToken, platform]);
 
   const markCopied = (target: Exclude<CopyTarget, null>, holdsToken = false) => {
     if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
@@ -188,13 +190,14 @@ export default function McpSettingsApp() {
         token,
         useUrlToken: allowUrlToken,
         format: configFormat,
+        platform,
       });
       const text = (target === 'secondary' && realSnippet.secondaryContent) || realSnippet.content;
       await copyTextToClipboard(text);
       markCopied(target, text.includes(token));
     } catch (err) {
       setCopyTarget(null);
-      setCopyError(err instanceof Error ? err.message : 'Could not write to the clipboard.');
+      setCopyError(`Could not copy: ${errorMessage(err)}`);
     }
   };
 
@@ -208,7 +211,7 @@ export default function McpSettingsApp() {
       setRevealedToken(token);
       setTokenError(null);
     } catch (err) {
-      setTokenError(err instanceof Error ? err.message : 'Could not read the access token.');
+      setTokenError(`Could not read the access token: ${errorMessage(err)}`);
     }
   };
 
@@ -643,7 +646,7 @@ export default function McpSettingsApp() {
                     : copyTarget === 'url'
                       ? 'Copied endpoint URL.'
                       : setupMode === 'http'
-                        ? 'Preview hides your real token. Clicking Copy config inserts the active token automatically.'
+                        ? `Preview hides your real token. Copying puts it where the preview says ${TOKEN_PLACEHOLDER}.`
                         : 'Stdio proxy config contains no access token. Keep myOKR running (open or in the menu bar / tray) with Run local MCP server turned on.'}
               </p>
             </div>
