@@ -14,7 +14,7 @@ import { pickMonthCycle, resolveCurrentCycle, resolveTodayCycle } from './month-
 import { getExclusiveCycleForDate, getExclusiveCycleMondays } from './cycle-windows';
 import { addDaysStr, toLocalDateKey } from './pace';
 import { buildReflectPrompts, type ReviewInsightsInput } from './review-insights';
-import { WriteValidationError, resolveEntityId } from './mcp-write-validation';
+import { WriteValidationError, assertIdIsFree, resolveEntityId } from './mcp-write-validation';
 import {
   COMPLETION_MODE_HELPER,
   COMPLETION_MODE_META,
@@ -505,14 +505,7 @@ export async function createObjectiveInPlace(
     }
 
     const objs = listOf(d, 'objectives');
-    const existingIdx = objs.findIndex((o) => plainId(o) === objId);
-    if (existingIdx !== -1) {
-      const norm = normalizeObjective(objs[existingIdx], existingIdx);
-      if (norm) {
-        outObj = JSON.parse(JSON.stringify(norm));
-        return;
-      }
-    }
+    assertIdIsFree(objs, objId, plainId, 'Objective');
 
     const existingForCycle = storedObjectives(d).filter((o) => o.cycleId === resolvedCycleId);
     const order = Math.max(-1, ...existingForCycle.map((o) => o.order)) + 1;
@@ -657,14 +650,7 @@ export async function createKeyResultInPlace(
     }
 
     const krs = listOf(d, 'keyResults');
-    const existingIdx = krs.findIndex((k) => plainId(k) === krId);
-    if (existingIdx !== -1) {
-      const norm = normalizeKeyResult(krs[existingIdx], existingIdx);
-      if (norm) {
-        outKr = JSON.parse(JSON.stringify(norm));
-        return;
-      }
-    }
+    assertIdIsFree(krs, krId, plainId, 'Key result');
 
     let resolvedHabitId: string | undefined;
     if (input.habitId !== undefined) {

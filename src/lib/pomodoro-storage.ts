@@ -8,7 +8,7 @@ import {
   updateAutomergeDoc,
   updateAutomergeDocWithDeadline,
 } from './automerge-storage';
-import { WRITE_CAPS, WriteValidationError, resolveEntityId } from './mcp-write-validation';
+import { WRITE_CAPS, WriteValidationError, assertIdIsFree, resolveEntityId } from './mcp-write-validation';
 import {
   AMBIENT_PRESETS,
   DEFAULT_SETTINGS,
@@ -383,14 +383,7 @@ export async function createTaskInPlace(
 
   await updateAutomergeDocWithDeadline('Create task', (d) => {
     if (!Array.isArray(d.tasks)) d.tasks = [];
-    const existingIdx = d.tasks.findIndex((t) => plainId(t) === taskId);
-    if (existingIdx !== -1) {
-      const norm = normalizeTask(d.tasks[existingIdx], existingIdx);
-      if (norm) {
-        created = JSON.parse(JSON.stringify(norm));
-        return;
-      }
-    }
+    assertIdIsFree(d.tasks, taskId, plainId, 'Task');
 
     let resolvedKrId: string | undefined;
     if (input.keyResultId !== undefined) {
@@ -581,14 +574,13 @@ export async function updateTaskInPlace(
       if (patch.todoOps.add?.length) {
         for (const item of patch.todoOps.add) {
           const todoId = item.id?.trim() || generateId();
-          if (!todos.some((t) => plainId(t) === todoId)) {
-            todos.push(sanitizeForAutomerge({
-              id: todoId,
-              text: item.text,
-              completed: Boolean(item.completed),
-              createdAt: nowIso,
-            }));
-          }
+          assertIdIsFree(todos, todoId, plainId, 'Todo');
+          todos.push(sanitizeForAutomerge({
+            id: todoId,
+            text: item.text,
+            completed: Boolean(item.completed),
+            createdAt: nowIso,
+          }));
         }
       }
     }
@@ -620,13 +612,12 @@ export async function updateTaskInPlace(
       if (patch.commentOps.add?.length) {
         for (const item of patch.commentOps.add) {
           const cmId = item.id?.trim() || generateId();
-          if (!comments.some((c) => plainId(c) === cmId)) {
-            comments.push(sanitizeForAutomerge({
-              id: cmId,
-              text: item.text,
-              createdAt: nowIso,
-            }));
-          }
+          assertIdIsFree(comments, cmId, plainId, 'Comment');
+          comments.push(sanitizeForAutomerge({
+            id: cmId,
+            text: item.text,
+            createdAt: nowIso,
+          }));
         }
       }
     }

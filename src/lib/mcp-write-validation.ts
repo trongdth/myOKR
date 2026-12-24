@@ -93,6 +93,18 @@ export function resolveEntityId<T>(
   return null;
 }
 
+/** Refuses a new item whose ID is taken. Leaving it out would look as if it was created. */
+export function assertIdIsFree<T>(
+  items: readonly T[],
+  id: string,
+  getId: (item: T) => string,
+  kindLabel: string,
+): void {
+  if (items.some((item) => getId(item) === id)) {
+    throw new WriteValidationError(`${kindLabel} ID already exists: ${id}`, 'CONFLICT');
+  }
+}
+
 export function isValidCalendarDate(dateISO: string): boolean {
   return typeof dateISO === 'string' && dateISO.trim() === dateISO && parseIsoDateParts(dateISO) !== null;
 }

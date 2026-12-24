@@ -131,6 +131,23 @@ test.describe('In-app MCP engine', () => {
     expect([...tools.read].sort()).toEqual(names(true));
   });
 
+  // A receipt says only "ok", so nobody would notice that nothing was created.
+  test('an id that is already used is refused', async ({ page }) => {
+    const writes: Array<[string, Record<string, unknown>, string]> = [
+      ['focus_create_habit', { id: 'h-1', name: 'Stretch' }, 'h-1'],
+      ['plan_create_task', { id: 't-1', title: 'Call the bank' }, 't-1'],
+      ['plan_create_objective', { id: 'o-jan', cycleId: 'c-mar', title: 'Ship it' }, 'o-jan'],
+      ['plan_create_key_result', { id: 'k-old', objectiveId: 'o-mar', title: 'Ten calls', targetValue: 10 }, 'k-old'],
+      ['plan_update_task', { taskId: 't-1', todoOps: { add: [{ id: 't-1-todo', text: 'Find the number' }] } }, 't-1-todo'],
+      ['plan_update_task', { taskId: 't-1', commentOps: { add: [{ id: 't-1-comment', text: 'Closed today' }] } }, 't-1-comment'],
+    ];
+    for (const [name, args, id] of writes) {
+      const reply = await callTool(page, name, args, WRITE_ONLY);
+      expect.soft(reply.isError, `${name}: ${reply.text}`).toBe(true);
+      expect.soft(reply.text, name).toContain(`ID already exists: ${id}`);
+    }
+  });
+
   test('a write sent again with the same key runs once', async ({ page }) => {
     const create = { title: 'Call the bank', idempotencyKey: 'call-the-bank' };
     const first = await callTool(page, 'plan_create_task', create, WRITE_ONLY);

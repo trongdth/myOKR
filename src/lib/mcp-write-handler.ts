@@ -732,7 +732,7 @@ async function executeWriteOp(
       const name = assertBoundedString(rawParams.name, 'name', WRITE_CAPS.HABIT_NAME_MAX);
       const id = assertOptionalId(rawParams.id, 'id') ?? generateId();
       const habit = newHabit({ id, name });
-      await addHabit(habit, { deadlineEpochMs });
+      await addHabit(habit, { refuseUsedId: true, deadlineEpochMs });
       const latest = (await loadHabits()).find((h) => h.id === habit.id) ?? habit;
       return { habit: latest };
     }
