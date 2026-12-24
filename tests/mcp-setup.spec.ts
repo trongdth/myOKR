@@ -433,6 +433,33 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     await expect(mcp).toContainText('Your HTTP access token is temporary for this session', { timeout: 5_000 });
   });
 
+  test('Codex gets TOML for the stdio proxy, which is all its config file takes', async ({ page }) => {
+    await bootApp(page);
+    await page.evaluate(() => window.__setMockMcpRuntimeInfo!({
+      launch: {
+        command: 'C:\\Program Files\\myOKR\\myokr-mcp-stdio.exe',
+        args: [],
+        env: { MYOKR_MCP_HTTP_PATH: 'C:\\Users\\Mai "An"\\mcp-http.json' },
+      },
+    }));
+    await openMcpTab(page);
+    const { mcp } = controls(page);
+    await chooseClient(page, 'Claude Desktop');
+    await chooseClient(page, 'Codex CLI');
+
+    await mcp.getByRole('button', { name: 'Copy config' }).click();
+
+    // `codex mcp get myokr` (0.154.0) reads this back with both paths intact.
+    expect(await clipboard(page)).toBe([
+      '[mcp_servers.myokr]',
+      'command = "C:\\\\Program Files\\\\myOKR\\\\myokr-mcp-stdio.exe"',
+      'args = []',
+      '',
+      '[mcp_servers.myokr.env]',
+      'MYOKR_MCP_HTTP_PATH = "C:\\\\Users\\\\Mai \\"An\\"\\\\mcp-http.json"',
+    ].join('\n'));
+  });
+
   test('copying says whether the token went along', async ({ page }) => {
     await bootApp(page);
     await openMcpTab(page);

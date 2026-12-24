@@ -172,7 +172,32 @@ export function buildFullStdioConfig(launch: McpLaunchSpec): string {
   );
 }
 
-export function buildStdioMcpSnippet(launch: McpLaunchSpec, format: McpConfigFormat): McpGeneratedSnippet {
+/** Codex refuses to start if its config holds JSON. A JSON string is a valid TOML string. */
+function codexStdioConfig(launch: McpLaunchSpec): string {
+  const lines = [
+    '[mcp_servers.myokr]',
+    `command = ${JSON.stringify(launch.command)}`,
+    `args = ${JSON.stringify(launch.args)}`,
+  ];
+  const env = Object.entries(launch.env);
+  if (env.length > 0) {
+    lines.push('', '[mcp_servers.myokr.env]', ...env.map(([key, value]) => `${key} = ${JSON.stringify(value)}`));
+  }
+  return lines.join('\n');
+}
+
+export function buildStdioMcpSnippet(
+  presetId: McpSetupPresetId,
+  launch: McpLaunchSpec,
+  format: McpConfigFormat,
+): McpGeneratedSnippet {
+  if (presetId === 'codex') {
+    return {
+      caption: 'Add to ~/.codex/config.toml',
+      language: 'toml',
+      content: codexStdioConfig(launch),
+    };
+  }
   if (format === 'entry') {
     return {
       caption: 'Merge this entry inside mcpServers',

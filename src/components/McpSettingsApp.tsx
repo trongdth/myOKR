@@ -139,7 +139,7 @@ export default function McpSettingsApp() {
 
   const previewSnippet = useMemo(() => {
     if (setupMode === 'stdio') {
-      return launch ? buildStdioMcpSnippet(launch, configFormat) : null;
+      return launch ? buildStdioMcpSnippet(preset.id, launch, configFormat) : null;
     }
     return buildHttpMcpSnippet(preset.id, {
       url: activeUrl,
@@ -171,7 +171,7 @@ export default function McpSettingsApp() {
       }
       if (setupMode === 'stdio') {
         if (!launch) return;
-        const snippet = buildStdioMcpSnippet(launch, configFormat);
+        const snippet = buildStdioMcpSnippet(preset.id, launch, configFormat);
         await copyTextToClipboard(snippet.content);
         markCopied('config');
         return;
