@@ -45,6 +45,17 @@ export interface McpHttpStatus {
   serverError: string | null;
 }
 
+export interface McpPermissions {
+  allowRead: boolean;
+  allowWrite: boolean;
+  allowUrlToken: boolean;
+}
+
+/** The user's saved choices. Only a click changes them, never a status read from Rust. */
+export interface McpPrefs extends McpPermissions {
+  port: number;
+}
+
 export interface McpHttpTestResult {
   ok: boolean;
   toolCount: number | null;
@@ -61,7 +72,7 @@ export interface McpBridgeSnapshot {
   runtimeError: string | null;
   bridge: McpBridgeStatus | null;
   http: McpHttpStatus | null;
-  httpPortPref: number;
+  prefs: McpPrefs;
   httpTestResult: McpHttpTestResult | null;
   pending: McpBridgePending;
   httpPending: McpHttpPending;
@@ -129,7 +140,12 @@ const initialState: McpBridgeSnapshot = {
   runtimeError: null,
   bridge: null,
   http: null,
-  httpPortPref: DEFAULT_MCP_HTTP_PORT,
+  prefs: {
+    port: DEFAULT_MCP_HTTP_PORT,
+    allowRead: true,
+    allowWrite: false,
+    allowUrlToken: false,
+  },
   httpTestResult: null,
   pending: null,
   httpPending: null,
@@ -167,6 +183,26 @@ export function getMcpBridgeSnapshot(): McpBridgeSnapshot {
 
 export function useMcpBridgeController(): McpBridgeSnapshot {
   return useSyncExternalStore(subscribeMcpBridge, getMcpBridgeSnapshot);
+}
+
+/**
+ * What the permission switches show: what the running server enforces, or what
+ * the next start will ask for. Rust's status says nothing about the user's
+ * choices while the server is off.
+ */
+export function mcpPermissions({ http, bridge, prefs }: McpBridgeSnapshot): McpPermissions {
+  if (http?.running) {
+    return {
+      allowRead: http.allowRead,
+      allowWrite: http.allowWrite,
+      allowUrlToken: http.allowUrlToken,
+    };
+  }
+  return {
+    allowRead: prefs.allowRead,
+    allowWrite: prefs.allowWrite || bridge?.running === true,
+    allowUrlToken: prefs.allowUrlToken,
+  };
 }
 
 function errorMessage(err: unknown): string {
@@ -210,10 +246,12 @@ async function bestEffortHttpStatus(): Promise<McpHttpStatus | null> {
 async function initialize(): Promise<void> {
   clearLegacyDeletePreference();
   const wantedHttp = readBoolPref(MCP_HTTP_ENABLED_KEY, false);
-  const wantedWrite = readBoolPref(MCP_BRIDGE_ENABLED_KEY, false);
-  const wantedRead = readBoolPref(MCP_ALLOW_READ_KEY, true);
-  const wantedUrlToken = readBoolPref(MCP_ALLOW_URL_TOKEN_KEY, false);
-  const wantedPort = readPortPref();
+  const prefs: McpPrefs = {
+    port: readPortPref(),
+    allowRead: readBoolPref(MCP_ALLOW_READ_KEY, true),
+    allowWrite: readBoolPref(MCP_BRIDGE_ENABLED_KEY, false),
+    allowUrlToken: readBoolPref(MCP_ALLOW_URL_TOKEN_KEY, false),
+  };
 
   // Both Rust Channels must exist before either server can forward its first request.
   await Promise.all([ensureMcpBridgeHandler(), ensureMcpHttpHandler()]);
@@ -245,50 +283,22 @@ async function initialize(): Promise<void> {
 
   if (wantedHttp) {
     try {
-      http = await invoke<McpHttpStatus>('mcp_http_start', {
-        port: wantedPort,
-        allowRead: wantedRead,
-        allowWrite: wantedWrite,
-        allowUrlToken: wantedUrlToken,
-      });
-      bridge = await bestEffortBridgeStatus();
+      http = await invoke<McpHttpStatus>('mcp_http_start', { ...prefs });
       httpError = null;
-      statusError = null;
     } catch (err) {
       httpError = `Could not start the local MCP HTTP server: ${errorMessage(err)}`;
       if (!writeBoolPref(MCP_HTTP_ENABLED_KEY, false)) {
         warning = 'The MCP HTTP server is off, but myOKR could not update your saved preference.';
       }
-      http = await bestEffortHttpStatus();
-      bridge = await bestEffortBridgeStatus();
+      http = (await bestEffortHttpStatus()) ?? http;
     }
-  } else {
-    // Keep saved preferences reflected on the stopped status DTO for UI consistency.
-    if (http && !http.running) {
-      http = {
-        ...http,
-        port: wantedPort,
-        url: `http://127.0.0.1:${wantedPort}/mcp`,
-        allowRead: wantedRead,
-        allowWrite: wantedWrite,
-        allowUrlToken: wantedUrlToken,
-      };
-    }
-    if (wantedWrite) {
-      try {
-        bridge = await invoke<McpBridgeStatus>('mcp_bridge_start');
-        statusError = null;
-      } catch (err) {
-        error = `Could not start the local write bridge: ${errorMessage(err)}`;
-        if (!writeBoolPref(MCP_BRIDGE_ENABLED_KEY, false)) {
-          warning = 'The write bridge is off, but myOKR could not update your saved preference.';
-        }
-        const refreshed = await bestEffortBridgeStatus();
-        if (refreshed) {
-          bridge = refreshed;
-          statusError = null;
-        }
-      }
+    bridge = (await bestEffortBridgeStatus()) ?? bridge;
+  } else if (prefs.allowWrite) {
+    try {
+      bridge = await invoke<McpBridgeStatus>('mcp_bridge_start');
+    } catch (err) {
+      error = `Could not start the local write bridge: ${errorMessage(err)}`;
+      bridge = (await bestEffortBridgeStatus()) ?? bridge;
     }
   }
 
@@ -299,13 +309,13 @@ async function initialize(): Promise<void> {
     runtimeError,
     bridge,
     http,
-    httpPortPref: wantedPort,
+    prefs,
     httpTestResult: null,
     pending: null,
     httpPending: null,
     error,
     httpError,
-    statusError,
+    statusError: bridge ? null : statusError,
     warning,
     notice: null,
     statusStale: false,
@@ -358,12 +368,8 @@ export function setHttpPortPreference(port: number): boolean {
     return false;
   }
   const saved = writePortPref(port);
-  const nextHttp = snapshot.http && !snapshot.http.running
-    ? { ...snapshot.http, port, url: `http://127.0.0.1:${port}/mcp` }
-    : snapshot.http;
   update({
-    httpPortPref: port,
-    http: nextHttp,
+    prefs: { ...snapshot.prefs, port },
     httpError: null,
     httpTestResult: null,
     warning: saved ? null : 'Port updated for this session, but myOKR could not save it.',
@@ -375,10 +381,8 @@ export async function setHttpServerEnabled(enabled: boolean): Promise<boolean> {
   if (!snapshot.initialized) await initMcpBridgeController();
   if (snapshot.httpPending || snapshot.pending) return false;
 
-  const port = snapshot.httpPortPref;
-  const allowRead = snapshot.http?.allowRead ?? readBoolPref(MCP_ALLOW_READ_KEY, true);
-  const allowWrite = snapshot.http?.allowWrite ?? readBoolPref(MCP_BRIDGE_ENABLED_KEY, false);
-  const allowUrlToken = snapshot.http?.allowUrlToken ?? readBoolPref(MCP_ALLOW_URL_TOKEN_KEY, false);
+  const port = snapshot.prefs.port;
+  const permissions = mcpPermissions(snapshot);
 
   actionEpoch += 1;
   update({
@@ -392,7 +396,7 @@ export async function setHttpServerEnabled(enabled: boolean): Promise<boolean> {
 
   try {
     const http = enabled
-      ? await invoke<McpHttpStatus>('mcp_http_start', { port, allowRead, allowWrite, allowUrlToken })
+      ? await invoke<McpHttpStatus>('mcp_http_start', { port, ...permissions })
       : await invoke<McpHttpStatus>('mcp_http_stop');
     const bridge = await bestEffortBridgeStatus();
     const saved = writeBoolPref(MCP_HTTP_ENABLED_KEY, enabled);
@@ -419,35 +423,25 @@ export async function setHttpServerEnabled(enabled: boolean): Promise<boolean> {
   }
 }
 
-export async function setHttpPermissions(patch: {
-  allowRead?: boolean;
-  allowWrite?: boolean;
-  allowUrlToken?: boolean;
-}): Promise<boolean> {
+export async function setHttpPermissions(patch: Partial<McpPermissions>): Promise<boolean> {
   if (!snapshot.initialized) await initMcpBridgeController();
   if (snapshot.httpPending || snapshot.pending) return false;
 
-  const allowRead = patch.allowRead ?? snapshot.http?.allowRead ?? readBoolPref(MCP_ALLOW_READ_KEY, true);
-  const allowWrite = patch.allowWrite ?? snapshot.http?.allowWrite ?? readBoolPref(MCP_BRIDGE_ENABLED_KEY, false);
-  const allowUrlToken =
-    patch.allowUrlToken ?? snapshot.http?.allowUrlToken ?? readBoolPref(MCP_ALLOW_URL_TOKEN_KEY, false);
+  const permissions = { ...mcpPermissions(snapshot), ...patch };
 
   actionEpoch += 1;
   update({ httpPending: 'perms', httpError: null, error: null, notice: null, warning: null });
 
   try {
-    const http = await invoke<McpHttpStatus>('mcp_http_set_permissions', {
-      allowRead,
-      allowWrite,
-      allowUrlToken,
-    });
+    const http = await invoke<McpHttpStatus>('mcp_http_set_permissions', { ...permissions });
     const bridge = await bestEffortBridgeStatus();
-    const ok1 = writeBoolPref(MCP_ALLOW_READ_KEY, allowRead);
-    const ok2 = writeBoolPref(MCP_BRIDGE_ENABLED_KEY, allowWrite);
-    const ok3 = writeBoolPref(MCP_ALLOW_URL_TOKEN_KEY, allowUrlToken);
+    const ok1 = writeBoolPref(MCP_ALLOW_READ_KEY, permissions.allowRead);
+    const ok2 = writeBoolPref(MCP_BRIDGE_ENABLED_KEY, permissions.allowWrite);
+    const ok3 = writeBoolPref(MCP_ALLOW_URL_TOKEN_KEY, permissions.allowUrlToken);
     update({
       http,
       bridge,
+      prefs: { ...snapshot.prefs, ...permissions },
       httpPending: null,
       warning: ok1 && ok2 && ok3 ? null : 'The change applied, but myOKR could not save it for the next launch.',
     });
@@ -471,10 +465,13 @@ export async function setWriteBridgeEnabled(enabled: boolean): Promise<boolean> 
     return setHttpPermissions({ allowWrite: enabled });
   }
   if (snapshot.pending) return false;
+  const prefs = { ...snapshot.prefs, allowWrite: enabled };
   if (!!snapshot.bridge?.running === enabled) {
-    if (!writeBoolPref(MCP_BRIDGE_ENABLED_KEY, enabled)) {
-      update({ warning: 'myOKR could not save this preference for the next launch.' });
-    }
+    const saved = writeBoolPref(MCP_BRIDGE_ENABLED_KEY, enabled);
+    update({
+      prefs,
+      warning: saved ? null : 'myOKR could not save this preference for the next launch.',
+    });
     return true;
   }
 
@@ -487,10 +484,9 @@ export async function setWriteBridgeEnabled(enabled: boolean): Promise<boolean> 
       enabled ? 'mcp_bridge_start' : 'mcp_bridge_stop',
     );
     const saved = writeBoolPref(MCP_BRIDGE_ENABLED_KEY, enabled);
-    const nextHttp = snapshot.http ? { ...snapshot.http, allowWrite: enabled } : snapshot.http;
     update({
       bridge,
-      http: nextHttp,
+      prefs,
       pending: null,
       statusStale: false,
       statusError: null,

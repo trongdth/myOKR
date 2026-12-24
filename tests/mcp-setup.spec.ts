@@ -10,30 +10,26 @@ async function maybeCapture(page: Page, filename: string) {
   await page.screenshot({ path: path.join(SHOT_DIR, filename), fullPage: false });
 }
 
-async function bootApp(
-  page: Page,
-  opts: {
-    httpEnabled?: boolean;
-    bridgeEnabled?: boolean;
-    legacyDelete?: boolean;
-    statusFailures?: number;
-    runtimeFailures?: number;
-  } = {},
-) {
-  await page.addInitScript(({ httpEnabled, bridgeEnabled, legacyDelete, statusFailures, runtimeFailures }) => {
+interface BootOptions {
+  /** localStorage as the last session left it. Written once, so a reload sees what the app saved. */
+  saved?: Record<string, string>;
+  /** How many times each Tauri command fails before it works, from the first call of the launch. */
+  failures?: Record<string, number>;
+}
+
+async function bootApp(page: Page, opts: BootOptions = {}) {
+  await page.addInitScript(({ saved, failures }: BootOptions) => {
+    if (window.sessionStorage.getItem('booted')) return;
+    window.sessionStorage.setItem('booted', 'true');
     window.localStorage.setItem('myokr_walkthrough_state', '"seen"');
-    if (httpEnabled) window.localStorage.setItem('myokr_mcp_http_enabled', 'true');
-    if (bridgeEnabled) window.localStorage.setItem('myokr_mcp_bridge_enabled', 'true');
-    if (legacyDelete) window.localStorage.setItem('myokr_mcp_allow_delete', 'true');
-    const failures: Record<string, number> = {};
-    if (statusFailures) failures.mcp_bridge_status = statusFailures;
-    if (runtimeFailures) failures.mcp_get_runtime_info = runtimeFailures;
-    if (statusFailures || runtimeFailures) {
-      (window as unknown as { __mockMcpPrebootFailures?: Record<string, number> })
-        .__mockMcpPrebootFailures = failures;
-    }
+    for (const [key, value] of Object.entries(saved ?? {})) window.localStorage.setItem(key, value);
+    window.__mockMcpPrebootFailures = failures;
   }, opts);
   await page.goto('/');
+  await waitForApp(page);
+}
+
+async function waitForApp(page: Page) {
   await page.waitForLoadState('networkidle');
   await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10_000 });
   await page.waitForFunction(() => Boolean(window.__setMockMcpRuntimeInfo));
@@ -47,7 +43,152 @@ async function openMcpTab(page: Page) {
   await expect(page.locator('.mcp-settings')).toBeVisible();
 }
 
+function controls(page: Page) {
+  const mcp = page.locator('.mcp-settings');
+  return {
+    mcp,
+    run: mcp.getByRole('switch', { name: 'Run local MCP server' }),
+    reads: mcp.getByRole('switch', { name: 'Allow AI reads' }),
+    edits: mcp.getByRole('switch', { name: 'Allow AI edits (write bridge)' }),
+    deletes: mcp.getByRole('switch', { name: 'Allow AI to delete items' }),
+    port: mcp.getByLabel('Local port'),
+  };
+}
+
+const isOn = (on: boolean) => ['aria-checked', String(on)] as const;
+
+function savedPrefs(page: Page) {
+  return page.evaluate(() => ({
+    server: localStorage.getItem('myokr_mcp_http_enabled'),
+    reads: localStorage.getItem('myokr_mcp_allow_read'),
+    edits: localStorage.getItem('myokr_mcp_bridge_enabled'),
+  }));
+}
+
+/** What the app asked Rust to start the server with, most recent last. */
+function serverStarts(page: Page) {
+  return page.evaluate(() =>
+    (window.__tauriInvokeCalls ?? []).filter((c) => c.cmd === 'mcp_http_start').map((c) => c.args));
+}
+
 test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
+  test('a failed auto-start keeps the saved permissions and port for the next try', async ({ page }) => {
+    await bootApp(page, {
+      saved: {
+        myokr_mcp_http_enabled: 'true',
+        myokr_mcp_http_port: '50123',
+        myokr_mcp_allow_read: 'false',
+        myokr_mcp_bridge_enabled: 'true',
+      },
+      failures: { mcp_http_start: 1 },
+    });
+    await openMcpTab(page);
+    const { mcp, run, reads, edits, port } = controls(page);
+
+    await expect(mcp.getByRole('alert')).toContainText('Could not start the local MCP HTTP server');
+    await expect(port).toHaveValue('50123');
+    await expect(reads).toHaveAttribute(...isOn(false));
+    await expect(edits).toHaveAttribute(...isOn(true));
+
+    await run.click();
+    await expect(mcp).toContainText('Listening on http://127.0.0.1:50123/mcp');
+    expect((await serverStarts(page)).at(-1)).toEqual({
+      port: 50123,
+      allowRead: false,
+      allowWrite: true,
+      allowUrlToken: false,
+    });
+    expect(await savedPrefs(page)).toEqual({ server: 'true', reads: 'false', edits: 'true' });
+  });
+
+  test('choices saved for the write bridge carry over when the server starts', async ({ page }) => {
+    await bootApp(page, { saved: { myokr_mcp_bridge_enabled: 'true', myokr_mcp_allow_read: 'false' } });
+    await openMcpTab(page);
+    const { mcp, run, reads, edits } = controls(page);
+
+    // The tab polls Rust while the bridge runs. Rust only knows its own defaults here.
+    await page.evaluate(() => { window.__tauriInvokeCalls = []; });
+    await page.waitForFunction(() =>
+      (window.__tauriInvokeCalls ?? []).filter((c) => c.cmd === 'mcp_http_status').length >= 1);
+    await expect(reads).toHaveAttribute(...isOn(false));
+    await expect(edits).toHaveAttribute(...isOn(true));
+
+    await run.click();
+    await expect(mcp).toContainText('Listening on');
+    expect((await serverStarts(page)).at(-1)).toMatchObject({ allowRead: false, allowWrite: true });
+    await expect(reads).toHaveAttribute(...isOn(false));
+    await expect(edits).toHaveAttribute(...isOn(true));
+  });
+
+  test('changing reads leaves the saved edits choice alone', async ({ page }) => {
+    await bootApp(page, { saved: { myokr_mcp_bridge_enabled: 'true' } });
+    await openMcpTab(page);
+    const { reads, edits } = controls(page);
+
+    await reads.click();
+
+    await expect(reads).toHaveAttribute(...isOn(false));
+    await expect(edits).toHaveAttribute(...isOn(true));
+    expect(await savedPrefs(page)).toMatchObject({ reads: 'false', edits: 'true' });
+  });
+
+  test('edits turned off while the server is stopped stay off at the next start', async ({ page }) => {
+    await bootApp(page, { saved: { myokr_mcp_http_enabled: 'true', myokr_mcp_bridge_enabled: 'true' } });
+    await openMcpTab(page);
+    const { mcp, run, edits } = controls(page);
+    await run.click();
+    await expect(mcp).toContainText('Local MCP server stopped');
+    await expect(edits).toHaveAttribute(...isOn(true));
+
+    await edits.click();
+
+    await expect(edits).toHaveAttribute(...isOn(false));
+    await run.click();
+    await expect(mcp).toContainText('Listening on');
+    await expect(edits).toHaveAttribute(...isOn(false));
+    expect((await serverStarts(page)).at(-1)).toMatchObject({ allowWrite: false });
+
+    await page.reload();
+    await waitForApp(page);
+    await openMcpTab(page);
+    await expect(mcp).toContainText('Listening on');
+    await expect(edits).toHaveAttribute(...isOn(false));
+  });
+
+  test('edits turned on while the server is stopped open the write bridge and carry over to the next start', async ({ page }) => {
+    await bootApp(page);
+    await openMcpTab(page);
+    const { mcp, run, edits, deletes } = controls(page);
+
+    await edits.click();
+    await expect(edits).toHaveAttribute(...isOn(true));
+    // Only a running write bridge unlocks deletes.
+    await expect(deletes).toBeEnabled();
+    expect(await serverStarts(page)).toHaveLength(0);
+
+    await run.click();
+    await expect(mcp).toContainText('Listening on');
+    expect((await serverStarts(page)).at(-1)).toMatchObject({ allowWrite: true });
+  });
+
+  test('a write bridge that fails to auto-start keeps the saved edits choice', async ({ page }) => {
+    await bootApp(page, {
+      saved: { myokr_mcp_bridge_enabled: 'true' },
+      failures: { mcp_bridge_start: 1 },
+    });
+    await openMcpTab(page);
+    const { mcp, run, edits, deletes } = controls(page);
+
+    await expect(mcp.getByRole('alert')).toContainText('Could not start the local write bridge');
+    await expect(deletes).toBeDisabled();
+    expect(await savedPrefs(page)).toMatchObject({ edits: 'true' });
+
+    await run.click();
+    await expect(mcp).toContainText('Listening on');
+    await expect(edits).toHaveAttribute(...isOn(true));
+    await expect(deletes).toBeEnabled();
+  });
+
   test('defaults to HTTP URL mode, full valid JSON, masked token, and independent Read/Write/Delete switches', async ({ page }) => {
     await bootApp(page);
     await openMcpTab(page);
@@ -159,7 +300,13 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
   });
 
   test('auto-starts HTTP server, clears legacy delete key, resets delete on write restart, and rotates token live', async ({ page }) => {
-    await bootApp(page, { httpEnabled: true, bridgeEnabled: true, legacyDelete: true });
+    await bootApp(page, {
+      saved: {
+        myokr_mcp_http_enabled: 'true',
+        myokr_mcp_bridge_enabled: 'true',
+        myokr_mcp_allow_delete: 'true',
+      },
+    });
     expect(await page.evaluate(() => localStorage.getItem('myokr_mcp_allow_delete'))).toBeNull();
 
     await openMcpTab(page);

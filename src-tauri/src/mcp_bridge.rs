@@ -1098,14 +1098,13 @@ pub async fn mcp_bridge_start(
     app: AppHandle,
     state: State<'_, Arc<McpBridgeState>>,
 ) -> Result<BridgeStatusDto, String> {
-    start_bridge_for(&app, &state).await
+    start_bridge_at(resolve_bridge_path(&app)?, &state).await
 }
 
-pub(crate) async fn start_bridge_for(
-    app: &AppHandle,
+pub(crate) async fn start_bridge_at(
+    bridge_path: PathBuf,
     state: &Arc<McpBridgeState>,
 ) -> Result<BridgeStatusDto, String> {
-    let bridge_path = resolve_bridge_path(&app)?;
     let lock_path = lock_path_for(&bridge_path);
 
     {

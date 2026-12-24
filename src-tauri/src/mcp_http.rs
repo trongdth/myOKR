@@ -997,11 +997,39 @@ pub fn mcp_http_status(state: State<'_, Arc<McpHttpState>>) -> McpHttpStatusDto 
     status_from_inner(&inner)
 }
 
+/// Where this app instance publishes how to reach it.
+struct DiscoveryPaths {
+    http: PathBuf,
+    bridge: PathBuf,
+}
+
+impl DiscoveryPaths {
+    fn resolve(app: &AppHandle) -> Result<Self, String> {
+        Ok(Self {
+            http: resolve_http_discovery_path(app)?,
+            bridge: mcp_bridge::resolve_bridge_path(app)?,
+        })
+    }
+}
+
 #[tauri::command]
 pub async fn mcp_http_start(
     app: AppHandle,
     state: State<'_, Arc<McpHttpState>>,
     bridge_state: State<'_, Arc<McpBridgeState>>,
+    port: u16,
+    allow_read: bool,
+    allow_write: bool,
+    allow_url_token: bool,
+) -> Result<McpHttpStatusDto, String> {
+    let paths = DiscoveryPaths::resolve(&app)?;
+    start_http(&state, &bridge_state, paths, port, allow_read, allow_write, allow_url_token).await
+}
+
+async fn start_http(
+    state: &McpHttpState,
+    bridge_state: &Arc<McpBridgeState>,
+    paths: DiscoveryPaths,
     port: u16,
     allow_read: bool,
     allow_write: bool,
@@ -1015,8 +1043,8 @@ pub async fn mcp_http_start(
         }
     }
 
-    let (token_hex, token_persisted) = ensure_token_loaded(&state)?;
-    let discovery_path = resolve_http_discovery_path(&app)?;
+    let (token_hex, token_persisted) = ensure_token_loaded(state)?;
+    let discovery_path = paths.http;
 
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
@@ -1035,14 +1063,15 @@ pub async fn mcp_http_start(
         return Err(err);
     }
 
-    let mut started_bridge = false;
     if allow_write {
-        if let Err(err) = mcp_bridge::start_bridge_for(&app, &bridge_state).await {
+        if let Err(err) = mcp_bridge::start_bridge_at(paths.bridge, bridge_state).await {
             cleanup_http_discovery_if_owned(&discovery_path);
             state.inner.lock().unwrap().server_error = Some(err.clone());
             return Err(err);
         }
-        started_bridge = true;
+    } else {
+        // Edits off means off for every client, including one on the older write bridge.
+        mcp_bridge::stop_bridge(bridge_state);
     }
 
     let auth = Arc::new(Mutex::new(HttpAuthAndPerms {
@@ -1064,7 +1093,7 @@ pub async fn mcp_http_start(
     let cfg = HttpServerConfig {
         port,
         auth: auth.clone(),
-        delete_authority: DeleteAuthority::Bridge(bridge_state.inner().clone()),
+        delete_authority: DeleteAuthority::Bridge(bridge_state.clone()),
         dispatcher: HttpDispatcher::WebView {
             channel: state.channel.clone(),
             pending: state.pending.clone(),
@@ -1085,7 +1114,7 @@ pub async fn mcp_http_start(
     inner.server_error = None;
     inner.running = Some(RunningHttpServer {
         port,
-        started_bridge,
+        started_bridge: allow_write,
         discovery_path,
         shutdown_tx: Some(shutdown_tx),
         auth,
@@ -1138,7 +1167,7 @@ pub async fn mcp_http_set_permissions(
     let is_running = state.inner.lock().unwrap().running.is_some();
     if is_running {
         if allow_write {
-            mcp_bridge::start_bridge_for(&app, &bridge_state).await?;
+            mcp_bridge::start_bridge_at(mcp_bridge::resolve_bridge_path(&app)?, &bridge_state).await?;
         } else {
             let _ = mcp_bridge::stop_bridge(&bridge_state);
         }
@@ -1340,6 +1369,69 @@ mod tests {
             header_read_timeout: Duration::from_millis(HEADER_READ_TIMEOUT_MS),
             webview_timeout: Duration::from_millis(WEBVIEW_TIMEOUT_MS),
         }
+    }
+
+    /// The app's MCP state with its own token and discovery files, and a free port.
+    struct Desktop {
+        http: Arc<McpHttpState>,
+        bridge: Arc<McpBridgeState>,
+        dir: PathBuf,
+        port: u16,
+    }
+
+    impl Desktop {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let http = Arc::new(McpHttpState::default());
+            http.inner.lock().unwrap().token_hex = Some("d".repeat(64));
+            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            Self {
+                http,
+                bridge: Arc::new(McpBridgeState::default()),
+                dir: std::env::temp_dir().join(format!(
+                    "myokr-desktop-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                )),
+                port: free.local_addr().unwrap().port(),
+            }
+        }
+
+        fn paths(&self) -> DiscoveryPaths {
+            DiscoveryPaths {
+                http: self.dir.join(HTTP_DISCOVERY_FILENAME),
+                bridge: self.dir.join("mcp-bridge.json"),
+            }
+        }
+
+        async fn start(&self, allow_read: bool, allow_write: bool) -> Result<McpHttpStatusDto, String> {
+            start_http(&self.http, &self.bridge, self.paths(), self.port, allow_read, allow_write, false).await
+        }
+
+        /// The Node CLI finds the write bridge through this file.
+        fn write_bridge_is_published(&self) -> bool {
+            self.paths().bridge.exists()
+        }
+    }
+
+    impl Drop for Desktop {
+        fn drop(&mut self) {
+            let _ = stop_http_inner(&self.http);
+            let _ = mcp_bridge::stop_bridge(&self.bridge);
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn starting_with_edits_off_closes_a_write_bridge_that_was_already_open() {
+        let desktop = Desktop::new();
+        mcp_bridge::start_bridge_at(desktop.paths().bridge, &desktop.bridge).await.unwrap();
+        assert!(desktop.write_bridge_is_published());
+
+        let status = desktop.start(true, false).await.unwrap();
+
+        assert!(status.running && !status.allow_write);
+        assert!(!desktop.write_bridge_is_published(), "the write bridge still accepts edits");
     }
 
     #[test]

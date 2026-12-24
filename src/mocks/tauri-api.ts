@@ -129,6 +129,21 @@ function currentBridgeStatus() {
   };
 }
 
+// Same as Rust: a bridge that already runs keeps its port and its delete choice.
+function startMockBridge(): void {
+  if (mockBridgeState.running) return;
+  mockBridgeState.running = true;
+  mockBridgeState.port = mockBridgeState.port ?? 45900;
+  mockBridgeState.deleteEnabled = false;
+  mockBridgeState.lastRequestEpochMs = 0;
+}
+
+function stopMockBridge(): void {
+  mockBridgeState.running = false;
+  mockBridgeState.port = null;
+  mockBridgeState.deleteEnabled = false;
+}
+
 function currentHttpStatus() {
   return {
     running: mockHttpState.running,
@@ -271,17 +286,11 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     return undefined;
   }
   if (cmd === 'mcp_bridge_start') {
-    if (mockBridgeState.running) return currentBridgeStatus();
-    mockBridgeState.running = true;
-    mockBridgeState.port = mockBridgeState.port ?? 45900;
-    mockBridgeState.deleteEnabled = false;
-    mockBridgeState.lastRequestEpochMs = 0;
+    startMockBridge();
     return currentBridgeStatus();
   }
   if (cmd === 'mcp_bridge_stop') {
-    mockBridgeState.running = false;
-    mockBridgeState.port = null;
-    mockBridgeState.deleteEnabled = false;
+    stopMockBridge();
     return currentBridgeStatus();
   }
   if (cmd === 'mcp_bridge_status') {
@@ -320,30 +329,20 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     if (port < 1024 || port > 65535) {
       throw new Error('Port must be between 1024 and 65535.');
     }
+    if (mockHttpState.running) return currentHttpStatus();
     mockHttpState.running = true;
     mockHttpState.port = port;
     mockHttpState.allowRead = args?.allowRead !== false;
     mockHttpState.allowWrite = args?.allowWrite === true;
     mockHttpState.allowUrlToken = args?.allowUrlToken === true;
     mockHttpState.lastRequestEpochMs = 0;
-    if (mockHttpState.allowWrite) {
-      mockBridgeState.running = true;
-      mockBridgeState.port = mockBridgeState.port ?? 45900;
-      mockBridgeState.deleteEnabled = false;
-    } else {
-      mockBridgeState.running = false;
-      mockBridgeState.port = null;
-      mockBridgeState.deleteEnabled = false;
-    }
+    if (mockHttpState.allowWrite) startMockBridge();
+    else stopMockBridge();
     return currentHttpStatus();
   }
   if (cmd === 'mcp_http_stop') {
+    if (mockHttpState.running && mockHttpState.allowWrite) stopMockBridge();
     mockHttpState.running = false;
-    if (mockHttpState.allowWrite) {
-      mockBridgeState.running = false;
-      mockBridgeState.port = null;
-      mockBridgeState.deleteEnabled = false;
-    }
     return currentHttpStatus();
   }
   if (cmd === 'mcp_http_set_permissions') {
@@ -351,15 +350,8 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     mockHttpState.allowWrite = args?.allowWrite === true;
     mockHttpState.allowUrlToken = args?.allowUrlToken === true;
     if (mockHttpState.running) {
-      if (mockHttpState.allowWrite) {
-        mockBridgeState.running = true;
-        mockBridgeState.port = mockBridgeState.port ?? 45900;
-        mockBridgeState.deleteEnabled = false;
-      } else {
-        mockBridgeState.running = false;
-        mockBridgeState.port = null;
-        mockBridgeState.deleteEnabled = false;
-      }
+      if (mockHttpState.allowWrite) startMockBridge();
+      else stopMockBridge();
     }
     return currentHttpStatus();
   }

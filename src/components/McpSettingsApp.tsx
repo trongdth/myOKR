@@ -13,8 +13,8 @@ import ConfirmModal from './ConfirmModal';
 import { Select } from './shared/Select';
 import { copyTextToClipboard } from '../lib/clipboard';
 import {
-  DEFAULT_MCP_HTTP_PORT,
   fetchHttpToken,
+  mcpPermissions,
   refreshMcpBridgeStatus,
   refreshMcpRuntimeInfo,
   rotateHttpToken,
@@ -70,7 +70,7 @@ export default function McpSettingsApp() {
   const [setupMode, setSetupMode] = useState<McpSetupMode>('http');
   const [presetId, setPresetId] = useState<McpSetupPresetId>('antigravity');
   const [configFormat, setConfigFormat] = useState<McpConfigFormat>('full');
-  const [portDraft, setPortDraft] = useState<string>(String(state.httpPortPref || DEFAULT_MCP_HTTP_PORT));
+  const [portDraft, setPortDraft] = useState<string>(String(state.prefs.port));
   const [revealedToken, setRevealedToken] = useState<string | null>(null);
   const [tokenError, setTokenError] = useState<string | null>(null);
   const [copyTarget, setCopyTarget] = useState<CopyTarget>(null);
@@ -86,11 +86,9 @@ export default function McpSettingsApp() {
 
   const httpRunning = state.http?.running === true;
   const bridgeRunning = state.bridge?.running === true;
-  const allowRead = state.http?.allowRead ?? true;
-  const allowWrite = httpRunning ? state.http?.allowWrite === true : bridgeRunning || (state.http?.allowWrite ?? false);
-  const allowUrlToken = state.http?.allowUrlToken === true;
-  const activePort = state.http?.port ?? state.httpPortPref ?? DEFAULT_MCP_HTTP_PORT;
-  const activeUrl = state.http?.url ?? `http://127.0.0.1:${activePort}/mcp`;
+  const { allowRead, allowWrite, allowUrlToken } = mcpPermissions(state);
+  const activePort = state.http?.running ? state.http.port : state.prefs.port;
+  const activeUrl = `http://127.0.0.1:${activePort}/mcp`;
   const lastActivityMs = Math.max(
     state.http?.lastRequestEpochMs ?? 0,
     state.bridge?.lastRequestEpochMs ?? 0,
@@ -227,7 +225,7 @@ export default function McpSettingsApp() {
       setPortDraft(String(activePort));
       return;
     }
-    if (parsed !== state.httpPortPref) {
+    if (parsed !== state.prefs.port) {
       setHttpPortPreference(parsed);
     }
   };
