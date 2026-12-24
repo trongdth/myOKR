@@ -1618,11 +1618,12 @@ mod tests {
 
     /// Plays the WebView: gets each envelope as the JSON that crosses the IPC
     /// channel, and answers through the command the WebView invokes.
-    fn webview_dispatcher(
+    fn connect_webview(
         app: &tauri::App<tauri::test::MockRuntime>,
+        state: Arc<McpHttpState>,
         answer: impl Fn(Value) -> Value + Send + Sync + 'static,
-    ) -> HttpDispatcher {
-        app.manage(Arc::new(McpHttpState::default()));
+    ) {
+        app.manage(state);
         let handle = app.handle().clone();
         let channel = Channel::new(move |message| {
             let InvokeResponseBody::Json(envelope) = message else {
@@ -1633,22 +1634,46 @@ mod tests {
             Ok(())
         });
         mcp_http_webview_ready(app.state(), channel);
-        let state = app.state::<Arc<McpHttpState>>();
+    }
+
+    fn webview_dispatcher(
+        app: &tauri::App<tauri::test::MockRuntime>,
+        answer: impl Fn(Value) -> Value + Send + Sync + 'static,
+    ) -> HttpDispatcher {
+        let state = Arc::new(McpHttpState::default());
+        connect_webview(app, state.clone(), answer);
         HttpDispatcher::WebView {
             channel: state.channel.clone(),
             pending: state.pending.clone(),
         }
     }
 
-    /// Runs the proxy that ships inside the app, as Claude Desktop would.
-    fn run_bundled_proxy(discovery: &Path, line: &Value) -> Value {
-        let proxy = mcp_bridge::sidecar_path_for(&std::env::current_exe().unwrap());
-        let mut child = Command::new(&proxy)
-            .env("MYOKR_MCP_HTTP_PATH", discovery)
+    /// The engine's answer to any request: which method it was asked for.
+    fn echo_method(envelope: Value) -> Value {
+        let request: Value = serde_json::from_str(envelope["body"].as_str().unwrap()).unwrap();
+        let reply = json!({ "jsonrpc": "2.0", "id": request["id"], "result": { "heard": request["method"] } });
+        json!({
+            "requestId": envelope["requestId"],
+            "status": 200,
+            "contentType": "application/json",
+            "body": reply.to_string(),
+        })
+    }
+
+    /// Starts the bundled proxy from a copied config, as Claude Desktop would, on a
+    /// machine whose home folder is `home`.
+    fn run_proxy(launch: &mcp_bridge::McpLaunchSpec, home: &Path, line: &Value) -> Value {
+        let mut child = Command::new(&launch.command)
+            .args(&launch.args)
+            .env_remove("MYOKR_MCP_HTTP_PATH")
+            .env("HOME", home)
+            .env("LOCALAPPDATA", home)
+            .env("XDG_DATA_HOME", home)
+            .envs(&launch.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .unwrap_or_else(|e| panic!("{e}: build {} with `npm run mcp:stdio:build`", proxy.display()));
+            .unwrap();
         writeln!(child.stdin.take().unwrap(), "{line}").unwrap();
         let mut out = String::new();
         child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
@@ -1845,37 +1870,31 @@ mod tests {
         assert_eq!((status, &reply["error"]["code"]), (400, &json!(-32600)));
     }
 
+    /// The whole path of a Claude Desktop request except the engine itself: copied
+    /// config, bundled proxy, real server, IPC channel, and back. A dev app publishes
+    /// itself where the proxy does not look by default.
     #[tokio::test]
-    async fn the_bundled_proxy_reaches_the_webview_through_the_real_server_and_channel() {
+    async fn a_config_copied_from_a_dev_app_reaches_that_app() {
         let app = tauri::test::mock_app();
-        let token = "c".repeat(64);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let mut cfg = test_server_cfg(port, &token, true, false, false, Arc::default());
-        cfg.dispatcher = webview_dispatcher(&app, |envelope| {
-            let request: Value = serde_json::from_str(envelope["body"].as_str().unwrap()).unwrap();
-            let reply = json!({ "jsonrpc": "2.0", "id": request["id"], "result": { "heard": request["method"] } });
-            json!({
-                "requestId": envelope["requestId"],
-                "status": 200,
-                "contentType": "application/json",
-                "body": reply.to_string(),
-            })
-        });
-        let (_tx, rx) = oneshot::channel();
-        tokio::spawn(run_public_accept_loop(listener, cfg, rx));
-        let dir = std::env::temp_dir().join(format!("myokr-http-proxy-{}", std::process::id()));
-        let discovery = dir.join(HTTP_DISCOVERY_FILENAME);
-        write_http_discovery_atomic(&discovery, port, &token).unwrap();
+        let desktop = Desktop::new();
+        connect_webview(&app, desktop.http.clone(), echo_method);
+        desktop.start(true, false).await.unwrap();
+        let home = desktop.dir.clone();
+        let info = mcp_bridge::runtime_info_for(
+            &std::env::current_exe().unwrap(),
+            &home,
+            &desktop.paths().http,
+            &home.join("com.trongdth.myokr.bridge").join(HTTP_DISCOVERY_FILENAME),
+        );
+        let launch = info.launch.expect("build the proxy with `npm run mcp:stdio:build`");
 
         let reply = tokio::task::spawn_blocking(move || {
-            run_bundled_proxy(&discovery, &json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list" }))
+            run_proxy(&launch, &home, &json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list" }))
         })
         .await
         .unwrap();
 
         assert_eq!(reply, json!({ "jsonrpc": "2.0", "id": 9, "result": { "heard": "tools/list" } }));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

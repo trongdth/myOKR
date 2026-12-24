@@ -410,6 +410,9 @@ pub(crate) fn extract_nonce_from_query(query: Option<&str>) -> Option<String> {
     None
 }
 
+/// Where `myokr-mcp-stdio` looks unless MYOKR_MCP_HTTP_PATH tells it otherwise.
+const RELEASE_RUNTIME_DIR: &str = "com.trongdth.myokr.bridge";
+
 pub(crate) fn resolve_bridge_path(app: &AppHandle) -> Result<PathBuf, String> {
     if let Some(override_raw) = std::env::var_os("MYOKR_BRIDGE_PATH") {
         let trimmed = override_raw.to_string_lossy().trim().to_string();
@@ -422,14 +425,18 @@ pub(crate) fn resolve_bridge_path(app: &AppHandle) -> Result<PathBuf, String> {
         }
     }
 
-    let app_local_data = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
-    let parent = app_local_data.parent().unwrap_or(&app_local_data);
     let dir_name = if cfg!(debug_assertions) {
         "com.trongdth.myokr.dev.bridge"
     } else {
-        "com.trongdth.myokr.bridge"
+        RELEASE_RUNTIME_DIR
     };
-    Ok(parent.join(dir_name).join("mcp-bridge.json"))
+    Ok(runtime_root(app)?.join(dir_name).join("mcp-bridge.json"))
+}
+
+/// The folder that holds each build's runtime directory.
+fn runtime_root(app: &AppHandle) -> Result<PathBuf, String> {
+    let app_local_data = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    Ok(app_local_data.parent().unwrap_or(&app_local_data).to_path_buf())
 }
 
 fn lock_path_for(bridge_path: &Path) -> PathBuf {
@@ -482,7 +489,12 @@ pub(crate) fn is_runnable_file(path: &Path) -> bool {
     true
 }
 
-fn runtime_info_for(current_exe: &Path, data_dir: &Path) -> McpRuntimeInfoDto {
+pub(crate) fn runtime_info_for(
+    current_exe: &Path,
+    data_dir: &Path,
+    http_discovery: &Path,
+    proxy_default: &Path,
+) -> McpRuntimeInfoDto {
     let server_path = sidecar_path_for(current_exe);
     let server_path_string = server_path.to_string_lossy().into_owned();
     let data_path_string = data_dir.join(AUTOMERGE_FILENAME).to_string_lossy().into_owned();
@@ -499,6 +511,12 @@ fn runtime_info_for(current_exe: &Path, data_dir: &Path) -> McpRuntimeInfoDto {
         };
     }
 
+    // A dev build, or one started with its own path, publishes itself elsewhere.
+    let mut env = HashMap::new();
+    if http_discovery != proxy_default {
+        env.insert("MYOKR_MCP_HTTP_PATH".into(), http_discovery.to_string_lossy().into_owned());
+    }
+
     McpRuntimeInfoDto {
         platform: std::env::consts::OS.into(),
         available: true,
@@ -509,7 +527,7 @@ fn runtime_info_for(current_exe: &Path, data_dir: &Path) -> McpRuntimeInfoDto {
         launch: Some(McpLaunchSpec {
             command: server_path_string,
             args: Vec::new(),
-            env: HashMap::new(),
+            env,
         }),
     }
 }
@@ -522,7 +540,9 @@ pub fn mcp_get_runtime_info(app: AppHandle) -> Result<McpRuntimeInfoDto, String>
         .map_err(|e| format!("Failed to resolve myOKR app data directory: {e}"))?;
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("Failed to resolve the myOKR executable path: {e}"))?;
-    Ok(runtime_info_for(&current_exe, &data_dir))
+    let http_discovery = crate::mcp_http::resolve_http_discovery_path(&app)?;
+    let proxy_default = runtime_root(&app)?.join(RELEASE_RUNTIME_DIR).join("mcp-http.json");
+    Ok(runtime_info_for(&current_exe, &data_dir, &http_discovery, &proxy_default))
 }
 
 fn ensure_private_dir(dir: &Path) -> Result<(), String> {
@@ -1722,7 +1742,8 @@ mod tests {
             fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o755)).unwrap();
         }
 
-        let info = runtime_info_for(&exe, &data_dir);
+        let release = Path::new("/home/me/com.trongdth.myokr.bridge/mcp-http.json");
+        let info = runtime_info_for(&exe, &data_dir, release, release);
         assert!(info.available, "a runnable sibling sidecar must be available");
         assert!(!info.platform.is_empty());
         assert_eq!(info.unavailable_reason, None);
@@ -1734,7 +1755,7 @@ mod tests {
             .expect("available runtime must have a launch spec");
         assert_eq!(launch.command, sidecar.to_string_lossy());
         assert!(launch.args.is_empty());
-        assert!(launch.env.is_empty(), "stdio proxy reads discovery file without env secrets");
+        assert!(launch.env.is_empty(), "a release config needs nothing but the command");
 
         let json = serde_json::to_value(&info).unwrap();
         assert!(json.get("token").is_none());
@@ -1750,7 +1771,7 @@ mod tests {
         let data_dir = root.join("appdata");
         fs::create_dir_all(exe.parent().unwrap()).unwrap();
 
-        let info = runtime_info_for(&exe, &data_dir);
+        let info = runtime_info_for(&exe, &data_dir, &exe, &exe);
         assert!(!info.available);
         assert_eq!(info.unavailable_reason.as_deref(), Some("server_missing"));
         assert!(info.launch.is_none());
