@@ -1773,17 +1773,18 @@ Decided in the Settings-revamp grilling session (2026-11-17); desktop only
   - **Switches**, in this order: `Run local MCP server`, `Allow AI reads`,
     `Allow AI edits (write bridge)`, `Allow AI to delete items`. They show what
     the running server enforces, or the saved choice for its next start. Only a
-    click changes a saved choice. After a failed action the switch shows what is
-    really in effect, with the reason in an alert. Delete is usable only while
-    the write bridge runs, and resets to off on every bridge start or app
-    launch. The port can change only while the server is stopped.
+    click changes a saved permission. After a failed action the switch shows
+    what is really in effect, with the reason in an alert; a server that cannot
+    start at launch is off, and stays off until it is turned on again. Delete is
+    usable only while the write bridge runs, and resets to off on every bridge
+    start or app launch. The port can change only while the server is stopped.
   - **Client setup** has two modes, `HTTP URL (recommended)` and `Stdio proxy
     (Claude Desktop)`, and six presets: Google Antigravity, Cursor, Claude Code,
-    Codex CLI, Claude Desktop (switches to stdio) and Generic MCP JSON. The
-    preview always shows `<YOUR_TOKEN>`; only copying inserts the real token.
-    `Copy config` is the tab's one solid primary CTA, and nothing here ever
-    writes another app's files. No config location is shown until the platform
-    is known.
+    Codex CLI, Claude Desktop (switches to stdio) and Generic MCP JSON. HTTP
+    previews show `<YOUR_TOKEN>`, and only copying inserts the real token; the
+    stdio config holds none. `Copy config` is the tab's one solid primary CTA,
+    and nothing here ever writes another app's files. Claude Desktop's config
+    location differs per platform, so it is not shown until that is known.
   - **Access token** stays hidden until `Reveal`. `Rotate token` works with the
     server on or off, asks first in a non-danger `ConfirmModal`, and says
     `Token rotated` only when it was.

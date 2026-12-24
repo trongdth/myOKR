@@ -363,7 +363,7 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     await expect(mcp.locator('.mcp-config-preview')).toContainText('/MacOS/myokr-mcp-stdio');
   });
 
-  test('no config location is suggested until the platform is known', async ({ page }) => {
+  test('Claude Desktop gets no config location until the platform is known', async ({ page }) => {
     await bootApp(page, { failures: { mcp_get_runtime_info: 99 } });
     await openMcpTab(page);
     const { mcp } = controls(page);

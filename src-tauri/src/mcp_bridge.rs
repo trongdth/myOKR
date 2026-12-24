@@ -541,7 +541,9 @@ pub fn mcp_get_runtime_info(app: AppHandle) -> Result<McpRuntimeInfoDto, String>
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("Failed to resolve the myOKR executable path: {e}"))?;
     let http_discovery = crate::mcp_http::resolve_http_discovery_path(&app)?;
-    let proxy_default = runtime_root(&app)?.join(RELEASE_RUNTIME_DIR).join("mcp-http.json");
+    let proxy_default = runtime_root(&app)?
+        .join(RELEASE_RUNTIME_DIR)
+        .join(crate::mcp_http::HTTP_DISCOVERY_FILENAME);
     Ok(runtime_info_for(&current_exe, &data_dir, &http_discovery, &proxy_default))
 }
 

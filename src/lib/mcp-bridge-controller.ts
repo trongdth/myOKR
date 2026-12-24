@@ -34,7 +34,6 @@ export interface McpBridgeStatus {
 export interface McpHttpStatus {
   running: boolean;
   port: number;
-  url: string;
   allowRead: boolean;
   allowWrite: boolean;
   allowUrlToken: boolean;
@@ -187,8 +186,8 @@ export function useMcpBridgeController(): McpBridgeSnapshot {
 
 /**
  * What the permission switches show: what the running server enforces, or what
- * the next start will ask for. Rust's status says nothing about the user's
- * choices while the server is off.
+ * the next start will ask for. While the server is off, Rust's status only has
+ * its own defaults or what the last run used.
  */
 export function mcpPermissions({ http, bridge, prefs }: McpBridgeSnapshot): McpPermissions {
   if (http?.running) {

@@ -154,7 +154,6 @@ function currentHttpStatus() {
   return {
     running: mockHttpState.running,
     port: mockHttpState.port,
-    url: `http://127.0.0.1:${mockHttpState.port}/mcp`,
     allowRead: mockHttpState.allowRead,
     allowWrite: mockHttpState.allowWrite,
     allowUrlToken: mockHttpState.allowUrlToken,

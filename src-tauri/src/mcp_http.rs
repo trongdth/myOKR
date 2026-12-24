@@ -39,7 +39,7 @@ const RATE_WINDOW_SECS: u64 = 60;
 const MAX_HTTP_CALLS_PER_MIN: usize = 120;
 const MAX_BATCH_CALLS: usize = 100; // the MCP SDK's own limit
 const HTTP_TOKEN_KEYCHAIN_KEY: &str = "mcp_http_token";
-const HTTP_DISCOVERY_FILENAME: &str = "mcp-http.json";
+pub(crate) const HTTP_DISCOVERY_FILENAME: &str = "mcp-http.json";
 const HELLO_PATH: &str = "/v1/hello";
 /// Ends every answer that leaves the outcome of a request open.
 const CHECK_BEFORE_RETRY: &str =
@@ -66,7 +66,6 @@ pub(crate) const READ_TOOLS: &[&str] = &[
 pub struct McpHttpStatusDto {
     pub running: bool,
     pub port: u16,
-    pub url: String,
     pub allow_read: bool,
     pub allow_write: bool,
     pub allow_url_token: bool,
@@ -345,7 +344,6 @@ fn status_from_inner(inner: &HttpInner) -> McpHttpStatusDto {
     McpHttpStatusDto {
         running,
         port,
-        url: format!("http://127.0.0.1:{port}/mcp"),
         allow_read,
         allow_write,
         allow_url_token,
@@ -1273,7 +1271,8 @@ pub fn mcp_http_rotate_token(state: State<'_, Arc<McpHttpState>>) -> Result<McpH
 }
 
 /// Replaces the token in the keychain, the discovery file and the running server,
-/// or in none of them. The two that can fail come first.
+/// or in none of them. The two that can fail come first. Should the keychain then
+/// refuse to take the old token back, the next launch uses the new one.
 fn rotate_http_token(state: &McpHttpState) -> Result<McpHttpStatusDto, String> {
     let (old, was_persisted) = ensure_token_loaded(state)?;
     let fresh = bytes_to_hex(&random_bytes::<32>()?);

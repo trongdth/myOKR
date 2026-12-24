@@ -4,7 +4,7 @@
 
 **Status:** Built, superseded by [RFC 0008](./0008-local-streamable-http-mcp-server.md) for zero-sidecar in-app HTTP execution and `myokr-mcp-stdio` proxy packaging (Desktop-only; `mobile/` is out of scope; depends on [RFC 0005](./0005-local-mcp-server-readonly.md) and [RFC 0006](./0006-local-mcp-write-bridge.md))
 
-> The Bun-compiled sidecar described below no longer exists, and neither do its scripts. Those parts are kept as history. RFC 0008 describes what ships today, how it is built and how the saved choices work.
+> Parts of this RFC are history. The Bun-compiled sidecar and its scripts no longer exist, and the access token now lives in the OS keychain, where Settings can reveal, copy and rotate it at any time. RFC 0008 describes what ships today, how it is built and how the saved choices work.
 
 This RFC adds a clean **AI & MCP** tab inside `Settings` so personal OKR users can connect Claude Desktop, Cursor, Google Antigravity or another MCP client without hunting for file paths. The TypeScript MCP server ships with the desktop app as a self-contained sidecar, so setup does not depend on the user's Node installation or shell `PATH`.
 
