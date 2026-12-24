@@ -971,8 +971,7 @@ async fn forward_to_webview(
     {
         let mut pending = cfg.pending.lock().unwrap();
         // Prune stale timed-out entries defensively.
-        let stale_cutoff = Instant::now() - Duration::from_secs(60);
-        pending.retain(|_, entry| entry.created_at > stale_cutoff);
+        pending.retain(|_, entry| entry.created_at.elapsed() < Duration::from_secs(60));
         pending.insert(
             request_id.clone(),
             PendingRequest {

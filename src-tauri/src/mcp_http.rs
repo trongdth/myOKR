@@ -2502,6 +2502,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn two_writes_at_once_at_the_older_bridge_each_get_their_own_answer() {
+        let app = tauri::test::mock_app();
+        let desktop = Desktop::new();
+        app.manage(desktop.bridge.clone());
+        let (received, mut envelopes) = tokio::sync::mpsc::unbounded_channel();
+        let webview = Channel::new(move |message| {
+            received.send(message.deserialize::<Value>().unwrap()).unwrap();
+            Ok(())
+        });
+        mcp_bridge::mcp_webview_ready(app.state(), webview);
+        desktop.start(true, true).await.unwrap();
+        let create = |title: &'static str| {
+            let (port, token) = desktop.published_write_bridge();
+            let write = json!({ "op": "plan_create_task", "params": { "title": title } });
+            tokio::spawn(async move { finish(begin(port, "/v1/write", &token, &write).await).await.1 })
+        };
+        let first = create("Call Mai");
+        let first_envelope = envelopes.recv().await.unwrap();
+        let second = create("Water the plants");
+        let second_envelope = envelopes.recv().await.unwrap();
+
+        for envelope in [second_envelope, first_envelope] {
+            let result = json!({ "requestId": envelope["requestId"], "ok": true, "data": envelope["params"] });
+            mcp_bridge::mcp_write_response(app.state(), serde_json::from_value(result).unwrap());
+        }
+
+        assert_eq!(first.await.unwrap()["data"], json!({ "title": "Call Mai" }));
+        assert_eq!(second.await.unwrap()["data"], json!({ "title": "Water the plants" }));
+    }
+
+    #[tokio::test]
     async fn a_write_cut_off_at_the_older_bridge_is_not_reported_as_undone() {
         let app = tauri::test::mock_app();
         let desktop = Desktop::new();
