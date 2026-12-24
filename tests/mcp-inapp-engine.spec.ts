@@ -136,6 +136,7 @@ test.describe('In-app MCP engine', () => {
     const writes: Array<[string, Record<string, unknown>, string]> = [
       ['focus_create_habit', { id: 'h-1', name: 'Stretch' }, 'h-1'],
       ['plan_create_task', { id: 't-1', title: 'Call the bank' }, 't-1'],
+      ['plan_create_task', { title: 'Call the bank', todos: [{ id: 'twice', text: 'Find it' }, { id: 'twice', text: 'Call' }] }, 'twice'],
       ['plan_create_objective', { id: 'o-jan', cycleId: 'c-mar', title: 'Ship it' }, 'o-jan'],
       ['plan_create_key_result', { id: 'k-old', objectiveId: 'o-mar', title: 'Ten calls', targetValue: 10 }, 'k-old'],
       ['plan_update_task', { taskId: 't-1', todoOps: { add: [{ id: 't-1-todo', text: 'Find the number' }] } }, 't-1-todo'],

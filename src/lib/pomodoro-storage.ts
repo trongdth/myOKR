@@ -395,18 +395,18 @@ export async function createTaskInPlace(
       resolvedKrId = foundKr;
     }
 
-    const todos: TodoItem[] | undefined = input.todos?.map((td) => ({
-      id: td.id?.trim() || generateId(),
-      text: td.text,
-      completed: Boolean(td.completed),
-      createdAt: nowIso,
-    }));
+    const todos: TodoItem[] = [];
+    for (const td of input.todos ?? []) {
+      const todoId = td.id?.trim() || generateId();
+      assertIdIsFree(todos, todoId, plainId, 'Todo');
+      todos.push({ id: todoId, text: td.text, completed: Boolean(td.completed), createdAt: nowIso });
+    }
 
     const task: PomodoroTask = {
       id: taskId,
       title: input.title,
       ...(input.notes !== undefined ? { description: input.notes } : {}),
-      ...(todos && todos.length > 0 ? { todos } : {}),
+      ...(todos.length > 0 ? { todos } : {}),
       estimatedPomodoros: input.estimatedPomodoros ?? 1,
       completedPomodoros: 0,
       isCompleted: false,
