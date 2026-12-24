@@ -1690,6 +1690,20 @@ mod tests {
         }
     }
 
+    /// Settings read these fields by name. The stand-in for this server in the UI's tests
+    /// is held to the same sample.
+    #[tokio::test]
+    async fn the_status_looks_the_way_the_shared_sample_says() {
+        let desktop = Desktop::new();
+        let mut sample: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/mcp-http-status.json")).unwrap();
+        sample["port"] = json!(desktop.port);
+
+        let status = desktop.start(true, true).await.unwrap();
+
+        assert_eq!(serde_json::to_value(status).unwrap(), sample);
+    }
+
     #[tokio::test]
     async fn starting_with_edits_off_closes_a_write_bridge_that_was_already_open() {
         let desktop = Desktop::new();
@@ -2328,23 +2342,23 @@ mod tests {
             assert!(refusal.contains("Turn on Allow AI reads"), "{tool}: {refusal}");
         }
         for tool in &tools["write"] {
-            let result = desktop.use_tool(tool).await;
-            if tool.contains("_delete_") {
-                let refusal = result.expect_err(tool);
-                assert!(refusal.contains("Turn on Allow AI to delete items"), "{tool}: {refusal}");
-            } else {
-                result.expect(tool);
-            }
+            desktop.use_tool(tool).await.expect(tool);
+        }
+        for tool in &tools["delete"] {
+            let refusal = desktop.use_tool(tool).await.expect_err(tool);
+            assert!(refusal.contains("Turn on Allow AI to delete items"), "{tool}: {refusal}");
         }
 
         mcp_bridge::apply_delete_enabled(&desktop.bridge, true).unwrap();
-        desktop.use_tool("plan_delete_task").await.unwrap();
+        for tool in &tools["delete"] {
+            desktop.use_tool(tool).await.expect(tool);
+        }
 
         desktop.set_permissions(true, false).await;
         for tool in &tools["read"] {
             desktop.use_tool(tool).await.expect(tool);
         }
-        for tool in tools["write"].iter().chain(&["a_tool_rust_does_not_know"]) {
+        for tool in [&tools["write"][..], &tools["delete"], &["a_tool_rust_does_not_know"]].concat() {
             let refusal = desktop.use_tool(tool).await.expect_err(tool);
             assert!(refusal.contains("Turn on Allow AI edits"), "{tool}: {refusal}");
         }
@@ -2501,6 +2515,46 @@ mod tests {
         assert_eq!((status, &reply["code"]), (503, &json!("BRIDGE_STOPPED")));
     }
 
+    /// Both servers go by the one switch in Settings.
+    #[tokio::test]
+    async fn a_delete_still_arriving_when_deletes_are_turned_off_does_not_run() {
+        let app = tauri::test::mock_app();
+        let desktop = Desktop::new();
+        let ran = Arc::new(AtomicBool::new(false));
+        let (flag, bridge_flag) = (ran.clone(), ran.clone());
+        connect_webview(&app, desktop.http.clone(), move |envelope| {
+            flag.store(true, Ordering::Relaxed);
+            echo_method(envelope)
+        });
+        app.manage(desktop.bridge.clone());
+        let webview = Channel::new(move |_| {
+            bridge_flag.store(true, Ordering::Relaxed);
+            Ok(())
+        });
+        mcp_bridge::mcp_webview_ready(app.state(), webview);
+        desktop.start(true, true).await.unwrap();
+        mcp_bridge::apply_delete_enabled(&desktop.bridge, true).unwrap();
+        let task = json!({ "taskId": "t1", "confirm": true });
+        let call = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "plan_delete_task", "arguments": task }
+        });
+        let write = json!({ "op": "plan_delete_task", "params": task });
+        let (port, token) = desktop.published_write_bridge();
+        let half_sent = desktop.begin(&call).await;
+        let half_sent_to_bridge = begin(port, "/v1/write", &token, &write).await;
+
+        mcp_bridge::apply_delete_enabled(&desktop.bridge, false).unwrap();
+
+        let (status, reply) = finish(half_sent).await;
+        let (bridge_status, refusal) = finish(half_sent_to_bridge).await;
+        assert!(!ran.load(Ordering::Relaxed), "a delete ran after deletes were turned off");
+        assert_eq!((status, &reply["result"]["isError"]), (200, &json!(true)), "{reply}");
+        assert_eq!((bridge_status, &refusal["code"]), (403, &json!("DELETE_DISABLED")));
+    }
+
     #[tokio::test]
     async fn two_writes_at_once_at_the_older_bridge_each_get_their_own_answer() {
         let app = tauri::test::mock_app();
@@ -2576,6 +2630,39 @@ mod tests {
 
         let forgotten = tokio::time::timeout(Duration::from_secs(5), until(|| waiting() == 0));
         assert!(forgotten.await.is_ok(), "it stays in memory until the server stops");
+    }
+
+    /// Clients number their requests alike, and the engine may finish a later one first.
+    #[tokio::test]
+    async fn clients_that_use_the_same_id_each_get_their_own_answer() {
+        let app = tauri::test::mock_app();
+        let desktop = Desktop::new();
+        app.manage(desktop.http.clone());
+        let (received, mut envelopes) = tokio::sync::mpsc::unbounded_channel();
+        mcp_http_webview_ready(
+            app.state(),
+            Channel::new(move |message| {
+                received.send(message.deserialize::<Value>().unwrap()).unwrap();
+                Ok(())
+            }),
+        );
+        desktop.start(true, true).await.unwrap();
+        let ask = |method: &'static str| {
+            let (port, token) = (desktop.port, desktop.published_token());
+            let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method });
+            tokio::spawn(async move { call(port, &token, &body).await.1 })
+        };
+        let first = ask("tools/list");
+        let first_envelope = envelopes.recv().await.unwrap();
+        let second = ask("prompts/list");
+        let second_envelope = envelopes.recv().await.unwrap();
+
+        for envelope in [second_envelope, first_envelope] {
+            mcp_http_response(app.state(), serde_json::from_value(echo_method(envelope)).unwrap());
+        }
+
+        assert_eq!(first.await.unwrap()["result"], json!({ "heard": "tools/list" }));
+        assert_eq!(second.await.unwrap()["result"], json!({ "heard": "prompts/list" }));
     }
 
     #[tokio::test]
@@ -2746,12 +2833,12 @@ mod tests {
         assert_eq!(status_after(61).await, 200);
     }
 
-    /// One call frees up in a second and 20 more in half a minute, but the batch needs
+    /// One call frees up in ten seconds and 20 more in half a minute, but the batch needs
     /// room for 100.
     #[tokio::test]
     async fn a_refused_batch_is_told_to_wait_until_all_of_it_fits() {
         let ago = |seconds| Instant::now() - Duration::from_secs(seconds);
-        let spent = [vec![ago(59)], vec![ago(30); 20]].concat();
+        let spent = [vec![ago(50)], vec![ago(30); 20]].concat();
         let (port, token, _server) =
             serve(|cfg| cfg.rate_limiter.lock().unwrap().calls = spent.into()).await;
         let body = pings(100).to_string();
@@ -2766,7 +2853,7 @@ mod tests {
 
         let wait: u64 = head.lines().find_map(|l| l.strip_prefix("retry-after: ")).unwrap().parse().unwrap();
         assert_eq!(status, 429);
-        assert!((29..=31).contains(&wait), "{wait}");
+        assert!((21..=30).contains(&wait), "{wait}");
     }
 
     #[tokio::test]
@@ -2847,7 +2934,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn webview_dispatch_enforces_rotation_and_delete_gate_live() {
+    async fn a_new_token_and_the_delete_switch_count_from_the_next_request() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let delete_flag = Arc::new(AtomicBool::new(false));

@@ -53,7 +53,7 @@ async function seedStoredTexts(page: Page) {
       d.cycles = [cycle('c-jan', 0), cycle('c-feb', 1), cycle('c-mar', 2), cycle('c-apr', 3), cycle('c-jun', 5)];
       d.objectives = [objective('o-jan', 'c-jan'), objective('o-empty', 'c-jan'), objective('o-mar', 'c-mar')];
       d.keyResults = [keyResult('k-manual', 'manual'), keyResult('k-derived', 'focus_pomodoros'), keyResult('k-old', 'manual')];
-      d.tasks = [task('t-1'), task('t-old')];
+      d.tasks = [task('t-1'), task('t-old'), { ...task('t-focused'), completedPomodoros: 1 }];
       d.habits = [habit('h-1'), habit('h-old')];
       d.reviews = [review('r-apr', 'c-apr', '2026-04-06', '2026-04-12'), review('r-draft', 'c-jan', '2026-01-12', '2026-01-18')];
     });
@@ -121,14 +121,16 @@ test.describe('In-app MCP engine', () => {
       deleteEnabled: false,
     }));
     const { result } = JSON.parse(listed.body) as {
-      result: { tools: Array<{ name: string; annotations: { readOnlyHint: boolean } }> };
+      result: { tools: Array<{ name: string; annotations: { readOnlyHint: boolean; destructiveHint: boolean } }> };
     };
-    const names = (readOnly: boolean) =>
-      result.tools.filter((t) => t.annotations.readOnlyHint === readOnly).map((t) => t.name).sort();
-    expect(writes.map(([name]) => name).sort()).toEqual(names(false));
+    const names = (readOnlyHint: boolean, destructiveHint: boolean) => result.tools
+      .filter((t) => t.annotations.readOnlyHint === readOnlyHint && t.annotations.destructiveHint === destructiveHint)
+      .map((t) => t.name).sort();
     // Rust's own test tries exactly these against its switches.
-    expect([...tools.write].sort()).toEqual(names(false));
-    expect([...tools.read].sort()).toEqual(names(true));
+    expect([...tools.read].sort()).toEqual(names(true, false));
+    expect([...tools.write].sort()).toEqual(names(false, false));
+    expect([...tools.delete].sort()).toEqual(names(false, true));
+    expect(writes.map(([name]) => name).sort()).toEqual([...tools.write, ...tools.delete].sort());
   });
 
   // A receipt says only "ok", so nobody would notice that nothing was created.
@@ -150,11 +152,11 @@ test.describe('In-app MCP engine', () => {
   });
 
   test('a write sent again with the same key runs once', async ({ page }) => {
-    const create = { title: 'Call the bank', idempotencyKey: 'call-the-bank' };
-    const first = await callTool(page, 'plan_create_task', create, WRITE_ONLY);
-    const again = await callTool(page, 'plan_create_task', create, WRITE_ONLY);
-    expect(first.text).toMatch(/^{"ok":true,"id":".+"}$/);
-    expect(again.text).toBe(first.text);
+    const create = { id: 't-bank', title: 'Call the bank', idempotencyKey: 'call-the-bank' };
+    for (const attempt of ['first', 'again']) {
+      const reply = await callTool(page, 'plan_create_task', create, WRITE_ONLY);
+      expect(reply.text, attempt).toBe('{"ok":true,"id":"t-bank"}');
+    }
   });
 
   // Its client was told by then that it timed out.
@@ -222,6 +224,8 @@ test.describe('In-app MCP engine', () => {
       ['plan_delete_cycle', { cycleId: 'c-mar', confirm: true }, 'cycle "c-mar" because it contains objectives'],
       ['plan_delete_cycle', { cycleId: 'c-apr', confirm: true }, 'cycle "c-apr" because weekly reviews reference it'],
       ['plan_clone_cycle', { sourceCycleId: 'c-jan', targetMonth: 2, targetYear: 2026 }, 'already has goals in cycle "c-mar"'],
+      ['plan_delete_objective', { objectiveId: 'o-jan', confirm: true }, 'Objective "o-jan" still has 3 key result(s)'],
+      ['plan_delete_task', { taskId: 't-focused', confirm: true }, 'task "t-focused" because it has logged Pomodoro focus history'],
       [
         'analytics_save_review_draft',
         { weekStart: '2026-01-12', entries: [{ keyResultId: 'k-derived', currentValue: 4 }] },

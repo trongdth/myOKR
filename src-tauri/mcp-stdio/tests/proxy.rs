@@ -100,7 +100,7 @@ fn squatter(answer: String) -> (u16, Arc<Mutex<Vec<u8>>>) {
 }
 
 fn listen_and_answer(stream: &mut TcpStream, log: &Mutex<Vec<u8>>, answer: &str) {
-    stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let mut buf = [0u8; 8192];
     while let Ok(n) = stream.read(&mut buf) {
         if n == 0 {

@@ -1,0 +1,12 @@
+{
+  "running": true,
+  "port": 47821,
+  "allowRead": true,
+  "allowWrite": true,
+  "allowUrlToken": false,
+  "tokenConfigured": true,
+  "tokenPersisted": true,
+  "lastRequestEpochMs": 0,
+  "sidecarAvailable": true,
+  "serverError": null
+}

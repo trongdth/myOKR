@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import statusSample from './fixtures/mcp-http-status.json' with { type: 'json' };
 
 const SHOT_DIR = process.env.MCP_HTTP_SHOT_DIR;
 
@@ -411,6 +412,38 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
       expect((await savedPrefs(page))[key]).toBe('false');
     });
   }
+
+  test('edits that could not be turned on are still off at the next start', async ({ page }) => {
+    await bootApp(page, { saved: { myokr_mcp_http_enabled: 'true' } });
+    await openMcpTab(page);
+    const { mcp, run, edits } = controls(page);
+    await failCommand(page, 'mcp_http_set_permissions', 'It would not start.');
+    await edits.click();
+    await expect(mcp.getByRole('alert')).toContainText('It would not start.');
+
+    for (const on of [false, true]) {
+      await run.click();
+      await expect(run).toHaveAttribute(...isOn(on));
+      await expect(edits).toHaveAttribute(...isOn(false));
+    }
+
+    expect((await serverStarts(page)).at(-1)).toMatchObject({ allowWrite: false });
+  });
+
+  // Rust's own test holds its status to the same sample.
+  test('the stand-in for the server reports its status the way Rust does', async ({ page }) => {
+    await bootApp(page, { saved: { myokr_mcp_http_enabled: 'true', myokr_mcp_bridge_enabled: 'true' } });
+    const { run } = controls(page);
+    await openMcpTab(page);
+    await expect(run).toHaveAttribute(...isOn(true));
+
+    const status = await page.evaluate(async () => {
+      const { invoke } = await import('/src/mocks/tauri-api.ts');
+      return invoke('mcp_http_status');
+    });
+
+    expect(status).toEqual(statusSample);
+  });
 
   test('a delete switch that fails stays off and says why', async ({ page }) => {
     await bootApp(page, { saved: { myokr_mcp_http_enabled: 'true', myokr_mcp_bridge_enabled: 'true' } });
