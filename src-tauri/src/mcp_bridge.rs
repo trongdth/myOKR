@@ -1293,7 +1293,7 @@ fn status_for_state(state: &McpBridgeState) -> BridgeStatusDto {
     status_from_inner(&inner)
 }
 
-fn apply_delete_enabled(
+pub(crate) fn apply_delete_enabled(
     state: &McpBridgeState,
     enabled: bool,
 ) -> Result<BridgeStatusDto, String> {
@@ -1718,10 +1718,11 @@ mod tests {
     }
 
     fn runtime_test_root(label: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "myokr-runtime-info-{label}-{}-{}",
             std::process::id(),
-            now_epoch_ms(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
         ));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();

@@ -123,6 +123,10 @@ fn a_program_squatting_on_the_port_gets_neither_the_token_nor_the_request() {
     let heard = String::from_utf8_lossy(&heard.lock().unwrap()).into_owned();
     assert!(!heard.contains(TOKEN), "the squatter received the access token:\n{heard}");
     assert!(!heard.contains("private task title"), "the squatter received the request:\n{heard}");
+    // myOKR answers anyone who asks, so a question that repeats could be asked in advance.
+    let questions: Vec<&str> = heard.lines().filter(|line| line.starts_with("GET /v1/hello?nonce=")).collect();
+    assert_eq!(questions.len(), 2, "it tries once more after reading the discovery file again");
+    assert_ne!(questions[0], questions[1]);
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0]["id"], 1);
     assert!(replies[0]["error"]["message"].as_str().unwrap().contains("nothing was sent"));
@@ -151,8 +155,8 @@ enum Answer {
     Chunked(Value),
     Accepted,
     Unauthorized,
-    /// An HTTP failure with the JSON-RPC error body myOKR sends, which cannot know the id.
-    Failed(u16, &'static str),
+    /// An HTTP failure with the body myOKR sends, which cannot know the id.
+    Failed(u16, Value),
     HangUp,
 }
 
@@ -210,9 +214,8 @@ fn fake_app(
                     Answer::Unauthorized => {
                         write!(out, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{{}}").unwrap()
                     }
-                    Answer::Failed(status, message) => {
-                        let error = json!({ "code": -32000, "message": message });
-                        let v = json!({ "jsonrpc": "2.0", "error": error, "id": null }).to_string();
+                    Answer::Failed(status, v) => {
+                        let v = v.to_string();
                         write!(out, "HTTP/1.1 {status} Failed\r\nContent-Length: {}\r\n\r\n{v}", v.len()).unwrap()
                     }
                     Answer::HangUp => {}
@@ -405,7 +408,13 @@ fn a_peer_that_answers_one_byte_at_a_time_cannot_hold_the_proxy() {
 #[test]
 fn a_failure_myokr_reports_without_an_id_reaches_the_request_that_waits_for_it() {
     let shared = token(TOKEN);
-    let (port, _) = fake_app(shared.clone(), shared, |_| Answer::Failed(504, "Timed out waiting for myOKR."));
+    let (port, _) = fake_app(shared.clone(), shared, |req| {
+        if req.message.is_array() {
+            let error = json!({ "code": -32600, "message": "Too many calls." });
+            return Answer::Failed(400, json!({ "jsonrpc": "2.0", "error": error, "id": null }));
+        }
+        Answer::Failed(429, json!({ "error": "Rate limit exceeded." }))
+    });
     let discovery = Discovery::new(port, TOKEN);
 
     let replies = run_proxy(
@@ -416,22 +425,37 @@ fn a_failure_myokr_reports_without_an_id_reaches_the_request_that_waits_for_it()
         ],
     );
 
-    let failed = |id: u32| {
-        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "Timed out waiting for myOKR." } })
+    let failed = |id: u32, code: i32, message: &str| {
+        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
     };
-    assert_eq!(replies, [failed(5), json!([failed(6), failed(7)])]);
+    assert_eq!(
+        replies,
+        [
+            failed(5, -32000, "Rate limit exceeded."),
+            json!([failed(6, -32600, "Too many calls."), failed(7, -32600, "Too many calls.")]),
+        ]
+    );
 }
 
 #[test]
-fn a_batch_sent_while_myokr_is_closed_answers_every_id() {
+fn while_myokr_is_closed_whoever_waits_gets_an_answer_and_nobody_else() {
     let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let discovery = Discovery::new(closed, TOKEN);
 
-    let replies = run_proxy(&discovery.file, &[json!([create_task_call(1), create_task_call(2)])]);
+    let replies = run_proxy(
+        &discovery.file,
+        &[
+            json!([create_task_call(1), create_task_call(2)]).to_string(),
+            json!([{ "jsonrpc": "2.0", "method": "notifications/initialized" }]).to_string(),
+            json!({ "jsonrpc": "2.0", "id": 3, "result": {} }).to_string(),
+            "not JSON".to_string(),
+        ],
+    );
 
-    assert_eq!(replies.len(), 1, "a batch gets one answer line");
+    assert_eq!(replies.len(), 2, "one line for the batch, one for what is not JSON: {replies:?}");
     assert_eq!((&replies[0][0]["id"], &replies[0][1]["id"]), (&json!(1), &json!(2)));
     assert!(replies[0][0]["error"]["message"].as_str().unwrap().contains("Open myOKR"));
+    assert_eq!(replies[1]["id"], Value::Null);
 }
 
 #[test]

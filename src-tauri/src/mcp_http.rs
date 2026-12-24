@@ -34,6 +34,8 @@ const HEADER_READ_TIMEOUT_MS: u64 = 500;
 const BODY_READ_TIMEOUT_MS: u64 = 1_000;
 const WEBVIEW_DEADLINE_MS: u64 = 12_000;
 const WEBVIEW_TIMEOUT_MS: u64 = 15_000;
+// Otherwise a write could start after its client was told that it timed out.
+const _: () = assert!(WEBVIEW_DEADLINE_MS < WEBVIEW_TIMEOUT_MS);
 const MAX_CONCURRENT_CONNS: usize = 32;
 const RATE_WINDOW_SECS: u64 = 60;
 const MAX_HTTP_CALLS_PER_MIN: usize = 120;
@@ -1186,11 +1188,15 @@ pub fn mcp_http_stop(
     state: State<'_, Arc<McpHttpState>>,
     bridge_state: State<'_, Arc<McpBridgeState>>,
 ) -> Result<McpHttpStatusDto, String> {
-    let (status, should_stop_bridge) = stop_http_inner(&state);
+    Ok(stop_http(&state, &bridge_state))
+}
+
+fn stop_http(state: &McpHttpState, bridge_state: &McpBridgeState) -> McpHttpStatusDto {
+    let (status, should_stop_bridge) = stop_http_inner(state);
     if should_stop_bridge {
-        let _ = mcp_bridge::stop_bridge(&bridge_state);
+        mcp_bridge::stop_bridge(bridge_state);
     }
-    Ok(status)
+    status
 }
 
 fn stop_http_inner(state: &McpHttpState) -> (McpHttpStatusDto, bool) {
@@ -1307,6 +1313,10 @@ fn rotate_http_token(state: &McpHttpState) -> Result<McpHttpStatusDto, String> {
 pub async fn mcp_http_test_connection(
     state: State<'_, Arc<McpHttpState>>,
 ) -> Result<McpHttpTestResultDto, String> {
+    test_connection(&state).await
+}
+
+async fn test_connection(state: &McpHttpState) -> Result<McpHttpTestResultDto, String> {
     let (port, token) = {
         let inner = state.inner.lock().unwrap();
         let Some(running) = &inner.running else {
@@ -1463,7 +1473,7 @@ mod tests {
     }
 
     /// A keychain in memory that can be told to refuse every save.
-    #[derive(Clone)]
+    #[derive(Clone, Default)]
     struct FakeKeychain {
         saved: Arc<Mutex<Option<String>>>,
         fails: Arc<AtomicBool>,
@@ -1494,9 +1504,19 @@ mod tests {
 
     impl Desktop {
         fn new() -> Self {
+            Self::with_keychain(FakeKeychain::default())
+        }
+
+        fn with_keychain(keychain: FakeKeychain) -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
-            let keychain = FakeKeychain { saved: Arc::default(), fails: Arc::default() };
-            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let ports = || {
+                // The OS gives out only higher ports by itself, so no other test gets this one.
+                let n = u64::from(std::process::id()) * 64 + NEXT.fetch_add(1, Ordering::Relaxed);
+                20_000 + (n % 12_000) as u16
+            };
+            // Listening here to find out could keep the port taken for a moment: a process
+            // that another test starts gets a copy of the socket.
+            let is_free = |port: &u16| std::net::TcpStream::connect(("127.0.0.1", *port)).is_err();
             Self {
                 http: Arc::new(McpHttpState::with_token_store(Box::new(keychain.clone()))),
                 keychain,
@@ -1506,7 +1526,7 @@ mod tests {
                     std::process::id(),
                     NEXT.fetch_add(1, Ordering::Relaxed)
                 )),
-                port: free.local_addr().unwrap().port(),
+                port: std::iter::repeat_with(ports).find(is_free).unwrap(),
             }
         }
 
@@ -1539,10 +1559,25 @@ mod tests {
                 body.len()
             );
             stream.write_all(head.as_bytes()).await.unwrap();
-            while status_from_inner(&self.http.inner.lock().unwrap()).last_request_epoch_ms == 0 {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
+            let waiting = async {
+                while status_from_inner(&self.http.inner.lock().unwrap()).last_request_epoch_ms == 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("the server never read the head");
             (stream, rest.to_string())
+        }
+
+        /// What one tool call comes back with: why it was refused, or `Ok` if it ran.
+        async fn use_tool(&self, name: &str) -> Result<(), String> {
+            let params = json!({ "name": name, "arguments": {} });
+            let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+            let (_, reply) = call(self.port, &self.published_token(), &body).await;
+            if reply["result"]["isError"] == true {
+                return Err(reply["result"]["content"][0]["text"].as_str().unwrap().to_string());
+            }
+            assert_eq!(reply["result"], json!({ "heard": "tools/call" }));
+            Ok(())
         }
 
         /// The token the stdio proxy will use, from the file it reads.
@@ -1879,16 +1914,15 @@ mod tests {
     /// tests assert the same value, so neither side can change it on its own.
     #[tokio::test]
     async fn hello_proves_the_server_holds_the_token_on_a_connection_that_stays_open() {
-        let token = "0123456789abcdef".repeat(4);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        // The proof covers the port the server believes it is on, so pin that one.
-        let cfg = test_server_cfg(47821, &token, true, false, false, Arc::default());
-        let last_request_ms = cfg.last_request_ms.clone();
-        let (_tx, rx) = oneshot::channel();
-        tokio::spawn(run_public_accept_loop(listener, cfg, rx));
+        let last_request_ms = Arc::new(AtomicU64::new(0));
+        let (port, token, _server) = serve(|cfg| {
+            // The proof covers the port the server believes it is on, so pin that one.
+            cfg.port = 47821;
+            cfg.last_request_ms = last_request_ms.clone();
+        })
+        .await;
 
-        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         stream
             .write_all(b"GET /v1/hello?nonce=00112233445566778899aabbccddeeff HTTP/1.1\r\nHost: 127.0.0.1:47821\r\n\r\n")
             .await
@@ -1924,15 +1958,9 @@ mod tests {
         for sample in serde_json::from_str::<Vec<Value>>(WIRE_SAMPLES).unwrap() {
             let (name, expected, reply) = (&sample["name"], &sample["envelope"], sample["reply"].clone());
             let app = tauri::test::mock_app();
-            let token = "e".repeat(64);
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let delete_flag = Arc::new(AtomicBool::new(expected["deleteEnabled"] == true));
-            let mut cfg =
-                test_server_cfg(port, &token, expected["readEnabled"] == true, true, false, delete_flag);
             let received = Arc::new(Mutex::new(Value::Null));
             let (log, answer) = (received.clone(), reply.clone());
-            cfg.dispatcher = webview_dispatcher(&app, move |mut envelope| {
+            let dispatcher = webview_dispatcher(&app, move |mut envelope| {
                 let fields = envelope.as_object_mut().unwrap();
                 let mut answer = answer.clone();
                 answer["requestId"] = fields.remove("requestId").unwrap();
@@ -1940,8 +1968,14 @@ mod tests {
                 *log.lock().unwrap() = envelope;
                 answer
             });
-            let (_tx, rx) = oneshot::channel();
-            tokio::spawn(run_public_accept_loop(listener, cfg, rx));
+            let (port, token, _server) = serve(|cfg| {
+                cfg.dispatcher = dispatcher;
+                cfg.delete_authority =
+                    DeleteAuthority::Fixed(Arc::new(AtomicBool::new(expected["deleteEnabled"] == true)));
+                let mut auth = cfg.auth.lock().unwrap();
+                (auth.allow_read, auth.allow_write) = (expected["readEnabled"] == true, true);
+            })
+            .await;
 
             let body = expected["body"].as_str().unwrap();
             let protocol = expected["protocolVersion"]
@@ -1955,13 +1989,30 @@ mod tests {
             );
             let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             stream.write_all(request.as_bytes()).await.unwrap();
-            let (status, _, body) = read_raw_response(&mut stream).await;
+            let (status, head, body) = read_raw_response(&mut stream).await;
 
             assert_eq!(&*received.lock().unwrap(), expected, "{name}");
             assert_eq!(status, reply["status"], "{name}");
             let expected_body = serde_json::from_str(reply["body"].as_str().unwrap());
             assert_eq!(body, expected_body.unwrap_or(Value::Null), "{name}");
+            if !body.is_null() {
+                let content_type = head.lines().find_map(|line| line.strip_prefix("content-type: "));
+                assert_eq!(content_type, reply["contentType"].as_str(), "{name}");
+            }
         }
+    }
+
+    /// Runs a server on a free port until the last field is dropped. It answers every
+    /// read at once and allows nothing else, unless `adjust` changes that.
+    async fn serve(adjust: impl FnOnce(&mut HttpServerConfig)) -> (u16, String, oneshot::Sender<()>) {
+        let token = "0123456789abcdef".repeat(4);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut cfg = test_server_cfg(port, &token, true, false, false, Arc::default());
+        adjust(&mut cfg);
+        let (stop, stopped) = oneshot::channel();
+        tokio::spawn(run_public_accept_loop(listener, cfg, stopped));
+        (port, token, stop)
     }
 
     /// Sends one body to a running server and returns (HTTP status, reply).
@@ -1975,18 +2026,13 @@ mod tests {
     #[tokio::test]
     async fn a_batch_holding_a_blocked_call_runs_nothing_and_answers_every_id() {
         let app = tauri::test::mock_app();
-        let token = "f".repeat(64);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let mut cfg = test_server_cfg(port, &token, true, false, false, Arc::default());
         let ran = Arc::new(Mutex::new(Vec::new()));
         let log = ran.clone();
-        cfg.dispatcher = webview_dispatcher(&app, move |envelope| {
+        let dispatcher = webview_dispatcher(&app, move |envelope| {
             log.lock().unwrap().push(envelope["body"].clone());
             json!({ "requestId": envelope["requestId"], "status": 200, "contentType": "application/json", "body": "{}" })
         });
-        let (_tx, rx) = oneshot::channel();
-        tokio::spawn(run_public_accept_loop(listener, cfg, rx));
+        let (port, token, _server) = serve(|cfg| cfg.dispatcher = dispatcher).await;
 
         let (status, reply) = call(
             port,
@@ -2025,6 +2071,89 @@ mod tests {
         (status, reply)
     }
 
+    /// Every tool the engine calls read-only. Its spec compares this file with `tools/list`.
+    const READ_TOOL_NAMES: &str = include_str!("../../tests/fixtures/mcp-read-tools.json");
+
+    #[tokio::test]
+    async fn the_running_server_allows_what_the_switches_show_and_nothing_else() {
+        let app = tauri::test::mock_app();
+        let desktop = Desktop::new();
+        connect_webview(&app, desktop.http.clone(), echo_method);
+        let read_tools: Vec<&str> = serde_json::from_str(READ_TOOL_NAMES).unwrap();
+
+        desktop.start(false, true).await.unwrap();
+        for tool in &read_tools {
+            let refusal = desktop.use_tool(tool).await.expect_err(tool);
+            assert!(refusal.contains("Turn on Allow AI reads"), "{tool}: {refusal}");
+        }
+        desktop.use_tool("plan_create_task").await.unwrap();
+        let refusal = desktop.use_tool("plan_delete_task").await.unwrap_err();
+        assert!(refusal.contains("Turn on Allow AI to delete items"), "{refusal}");
+
+        mcp_bridge::apply_delete_enabled(&desktop.bridge, true).unwrap();
+        desktop.use_tool("plan_delete_task").await.unwrap();
+
+        desktop.set_permissions(true, false).await;
+        for tool in &read_tools {
+            desktop.use_tool(tool).await.expect(tool);
+        }
+        for tool in ["plan_create_task", "plan_delete_task"] {
+            let refusal = desktop.use_tool(tool).await.expect_err(tool);
+            assert!(refusal.contains("Turn on Allow AI edits"), "{tool}: {refusal}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_token_in_the_url_works_only_while_settings_allow_it() {
+        let desktop = Desktop::new();
+        desktop.start(true, false).await.unwrap();
+        let token = desktop.published_token();
+        let ping = pings(1).to_string();
+        let accepted = || async {
+            let mut stream = TcpStream::connect(("127.0.0.1", desktop.port)).await.unwrap();
+            let request = format!(
+                "POST /mcp?token={token} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: {}\r\n\r\n{ping}",
+                desktop.port,
+                ping.len()
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            read_raw_response(&mut stream).await.0 != 401
+        };
+        let allow = |allowed: bool| {
+            set_http_permissions(&desktop.http, &desktop.bridge, desktop.paths().bridge, true, false, allowed)
+        };
+
+        assert!(!accepted().await);
+        allow(true).await.unwrap();
+        assert!(accepted().await);
+        allow(false).await.unwrap();
+        assert!(!accepted().await);
+    }
+
+    #[tokio::test]
+    async fn test_connection_reports_what_the_engine_really_answered() {
+        let app = tauri::test::mock_app();
+        let desktop = Desktop::new();
+        let result = || async { test_connection(&desktop.http).await.unwrap() };
+        assert_eq!(result().await.error.unwrap(), "Local MCP server is not running.");
+
+        desktop.start(true, false).await.unwrap();
+        let without_webview = result().await;
+        assert_eq!(without_webview.error.unwrap(), "Initialize returned HTTP 503.");
+
+        connect_webview(&app, desktop.http.clone(), echo_method);
+        let without_tools = result().await;
+        assert_eq!((without_tools.ok, without_tools.tool_count), (false, None));
+
+        connect_webview(&app, desktop.http.clone(), |envelope| {
+            let mut answer = echo_method(envelope);
+            answer["body"] = json!({ "jsonrpc": "2.0", "id": 1, "result": { "tools": [{}, {}] } }).to_string().into();
+            answer
+        });
+        let working = result().await;
+        assert_eq!((working.ok, working.tool_count, working.error), (true, Some(2), None));
+    }
+
     #[tokio::test]
     async fn a_write_still_arriving_when_the_server_stops_does_not_run() {
         let app = tauri::test::mock_app();
@@ -2038,7 +2167,7 @@ mod tests {
         desktop.start(true, true).await.unwrap();
         let half_sent = desktop.begin(&create_task(1)).await;
 
-        stop_http_inner(&desktop.http);
+        stop_http(&desktop.http, &desktop.bridge);
 
         let (status, reply) = finish(half_sent).await;
         assert!(!ran.load(Ordering::Relaxed), "the write ran after the user pressed Stop");
@@ -2087,7 +2216,7 @@ mod tests {
         let client = tokio::spawn(async move { call(port, &token, &create_task(1)).await });
         let envelope = envelopes.recv().await.unwrap();
 
-        stop_http_inner(&desktop.http);
+        stop_http(&desktop.http, &desktop.bridge);
 
         let (_, reply) = client.await.unwrap();
         let message = reply["error"]["message"].as_str().unwrap();
@@ -2096,16 +2225,43 @@ mod tests {
         mcp_http_response(app.state(), serde_json::from_value(echo_method(envelope)).unwrap());
     }
 
-    /// A server that answers every read at once, until its last field is dropped.
-    async fn answering_server(header_read_timeout: Duration) -> (u16, String, oneshot::Sender<()>) {
-        let token = "b".repeat(64);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let mut cfg = test_server_cfg(port, &token, true, false, false, Arc::default());
-        cfg.header_read_timeout = header_read_timeout;
-        let (stop, stopped) = oneshot::channel();
-        tokio::spawn(run_public_accept_loop(listener, cfg, stopped));
-        (port, token, stop)
+    #[tokio::test]
+    async fn a_write_the_webview_never_answers_is_not_reported_as_undone() {
+        let app = tauri::test::mock_app();
+        let state = Arc::new(McpHttpState::default());
+        app.manage(state.clone());
+        mcp_http_webview_ready(app.state(), Channel::new(|_| Ok(())));
+        let (port, token, _server) = serve(|cfg| {
+            cfg.auth.lock().unwrap().allow_write = true;
+            cfg.webview_timeout = Duration::from_millis(50);
+            cfg.dispatcher =
+                HttpDispatcher::WebView { channel: state.channel.clone(), pending: state.pending.clone() };
+        })
+        .await;
+
+        let (status, reply) = call(port, &token, &create_task(1)).await;
+
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert_eq!(status, 504);
+        assert!(message.contains("check myOKR to verify whether it applied before retrying"), "{message}");
+        assert!(state.pending.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_page_behind_another_host_name_and_a_body_over_256_kb_are_turned_away() {
+        let (port, token, _server) = serve(|_| {}).await;
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let request = format!(
+            "POST /mcp HTTP/1.1\r\nHost: evil.example:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: 2\r\n\r\n{{}}"
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        assert_eq!(read_raw_response(&mut stream).await.0, 403);
+
+        // The quotes around the text make up the rest of the 262,144 bytes.
+        let biggest = Value::String("x".repeat(262_142));
+        assert_eq!(call(port, &token, &biggest).await.0, 200);
+        let too_big = Value::String("x".repeat(262_143));
+        assert_eq!(call(port, &token, &too_big).await.0, 413);
     }
 
     fn pings(calls: usize) -> Value {
@@ -2115,7 +2271,7 @@ mod tests {
     #[tokio::test]
     async fn a_33rd_connection_is_turned_away_until_another_one_closes() {
         // Silent connections stay open for the whole test.
-        let (port, token, _server) = answering_server(Duration::from_secs(60)).await;
+        let (port, token, _server) = serve(|cfg| cfg.header_read_timeout = Duration::from_secs(60)).await;
         let ping = || {
             let body = Bytes::from(pings(1).to_string());
             local_http_post(port, &token, "application/json, text/event-stream", body)
@@ -2138,20 +2294,32 @@ mod tests {
 
     #[tokio::test]
     async fn a_minute_allows_120_calls_counting_each_one_in_a_batch() {
-        let (port, token, _server) = answering_server(Duration::from_secs(1)).await;
+        let (port, token, _server) = serve(|_| {}).await;
         assert_eq!(call(port, &token, &pings(100)).await.0, 200);
         assert_eq!(call(port, &token, &pings(20)).await.0, 200);
         let (status, reply) = call(port, &token, &json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).await;
         assert_eq!((status, &reply["error"]), (429, &json!("Rate limit exceeded.")));
 
-        let (port, token, _server) = answering_server(Duration::from_secs(1)).await;
+        let (port, token, _server) = serve(|_| {}).await;
         assert_eq!(call(port, &token, &pings(100)).await.0, 200);
         assert_eq!(call(port, &token, &pings(21)).await.0, 429);
     }
 
     #[tokio::test]
+    async fn calls_stop_counting_after_a_minute() {
+        let status_after = |seconds: u64| async move {
+            let spent = vec![Instant::now() - Duration::from_secs(seconds); 120];
+            let (port, token, _server) =
+                serve(|cfg| cfg.rate_limiter.lock().unwrap().calls = spent.into()).await;
+            call(port, &token, &pings(1)).await.0
+        };
+        assert_eq!(status_after(30).await, 429);
+        assert_eq!(status_after(61).await, 200);
+    }
+
+    #[tokio::test]
     async fn callers_without_the_token_cannot_use_up_the_120_calls() {
-        let (port, token, _server) = answering_server(Duration::from_secs(1)).await;
+        let (port, token, _server) = serve(|_| {}).await;
 
         for _ in 0..121 {
             assert_eq!(call(port, &"0".repeat(64), &pings(1)).await.0, 401);
@@ -2162,7 +2330,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_batch_larger_than_the_engine_takes_is_refused_as_invalid_not_as_too_soon() {
-        let (port, token, _server) = answering_server(Duration::from_secs(1)).await;
+        let (port, token, _server) = serve(|_| {}).await;
 
         let (status, reply) = call(port, &token, &pings(101)).await;
 
@@ -2198,12 +2366,8 @@ mod tests {
 
     #[tokio::test]
     async fn hello_needs_a_nonce_and_keeps_the_front_door_guards() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let cfg = test_server_cfg(port, &"a".repeat(64), true, false, false, Arc::default());
-        let auth = cfg.auth.clone();
-        let (_tx, rx) = oneshot::channel();
-        tokio::spawn(run_public_accept_loop(listener, cfg, rx));
+        let mut running = None;
+        let (port, _, _server) = serve(|cfg| running = Some(cfg.auth.clone())).await;
 
         let hello = |query: &'static str, extra: &'static str| async move {
             let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
@@ -2217,7 +2381,7 @@ mod tests {
         assert_eq!(hello("", "").await, 400);
         assert_eq!(hello("?nonce=not-hex-not-hex-not-hex", "").await, 400);
         assert_eq!(hello(nonce, "Origin: https://evil.example\r\n").await, 403);
-        auth.lock().unwrap().active = false;
+        running.unwrap().lock().unwrap().active = false;
         assert_eq!(hello(nonce, "").await, 503);
     }
 
