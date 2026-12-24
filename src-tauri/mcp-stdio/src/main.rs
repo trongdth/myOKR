@@ -262,11 +262,12 @@ fn from_hex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// What myOKR signs to prove it holds the access token. The port is part of the
-/// message so a program on another port cannot pass our challenge on to myOKR.
-fn hello_mac(token: &str, port: u16, nonce: &str) -> Hmac<Sha256> {
+/// What myOKR signs to prove it holds the access token. Its port and our address
+/// name this one connection, so another program cannot pass our challenge on to
+/// myOKR over a connection of its own.
+fn hello_mac(token: &str, port: u16, client: SocketAddr, nonce: &str) -> Hmac<Sha256> {
     let mut mac = Hmac::<Sha256>::new_from_slice(token.as_bytes()).expect("HMAC takes any key size");
-    mac.update(format!("myokr-http-hello:{port}:{nonce}").as_bytes());
+    mac.update(format!("myokr-http-hello:{port}:{client}:{nonce}").as_bytes());
     mac
 }
 
@@ -305,6 +306,7 @@ fn answers_hello(conn: &mut BufReader<DeadlineStream>, disc: &DiscoveryFile) -> 
         disc.port
     );
     conn.get_mut().stream.write_all(request.as_bytes())?;
+    let client = conn.get_ref().stream.local_addr()?;
 
     let head = read_response_head(conn)?;
     let len = head.content_length.unwrap_or(0);
@@ -316,7 +318,8 @@ fn answers_hello(conn: &mut BufReader<DeadlineStream>, disc: &DiscoveryFile) -> 
     let proof = serde_json::from_slice::<Value>(&body)
         .ok()
         .and_then(|v| from_hex(v.get("hmac")?.as_str()?));
-    Ok(proof.is_some_and(|p| hello_mac(&disc.token, disc.port, &nonce).verify_slice(&p).is_ok()))
+    let expected = hello_mac(&disc.token, disc.port, client, &nonce);
+    Ok(proof.is_some_and(|p| expected.verify_slice(&p).is_ok()))
 }
 
 fn send_to_app(disc: &DiscoveryFile, payload: &[u8]) -> Result<HttpResponse, SendError> {
@@ -522,15 +525,16 @@ mod tests {
         assert_eq!(parsed["error"]["message"], SERVER_UNAVAILABLE_MSG);
     }
 
-    /// Computed with `openssl dgst -sha256 -hmac`, and asserted by the app's server
-    /// tests too, so neither side can change what is signed on its own.
+    /// Computed with `openssl dgst -sha256 -hmac`. A test of the app sends a request
+    /// through this proxy, so neither side can change what is signed on its own.
     #[test]
     fn hello_proof_matches_the_value_the_app_signs() {
         let token = "0123456789abcdef".repeat(4);
-        let mac = hello_mac(&token, 47821, "00112233445566778899aabbccddeeff");
+        let client = "127.0.0.1:54321".parse().unwrap();
+        let mac = hello_mac(&token, 47821, client, "00112233445566778899aabbccddeeff");
         assert_eq!(
             to_hex(&mac.finalize().into_bytes()),
-            "21420211787cd2e77ee0260668328792920bda9c4a00f347814612aa70829266"
+            "390e587549374240f31bca7107bfc0c620fb116ce24442bf43b089e6b7501ab2"
         );
     }
 }

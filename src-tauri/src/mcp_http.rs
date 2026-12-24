@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -750,16 +751,21 @@ fn is_hello<B>(req: &Request<B>) -> bool {
 }
 
 /// Proves to a caller that this server holds the access token, before the caller
-/// sends it. Signing the port keeps a program on another port from passing a
-/// proxy's challenge on to us. `myokr-mcp-stdio` checks the same message.
-fn hello_response(query: Option<&str>, token: &str, port: u16) -> Response<Full<Bytes>> {
+/// sends it. Signing both ends of the connection keeps another program from passing
+/// a proxy's challenge on to us. `myokr-mcp-stdio` checks the same message.
+fn hello_response(
+    query: Option<&str>,
+    token: &str,
+    port: u16,
+    client: SocketAddr,
+) -> Response<Full<Bytes>> {
     let Some(nonce) = extract_nonce_from_query(query) else {
         return json_response(
             StatusCode::BAD_REQUEST,
             json!({ "error": "Missing or invalid hex nonce (16..128 hex chars)." }),
         );
     };
-    let message = format!("myokr-http-hello:{port}:{nonce}");
+    let message = format!("myokr-http-hello:{port}:{client}:{nonce}");
     let proof = hmac_sha256(token.as_bytes(), message.as_bytes());
     json_response(
         StatusCode::OK,
@@ -770,6 +776,7 @@ fn hello_response(query: Option<&str>, token: &str, port: u16) -> Response<Full<
 async fn handle_public_http_request(
     req: Request<Incoming>,
     cfg: HttpServerConfig,
+    client: SocketAddr,
 ) -> Response<Full<Bytes>> {
     if has_forbidden_http_mcp_headers(req.headers()) {
         return json_response(
@@ -800,7 +807,7 @@ async fn handle_public_http_request(
 
     let uri_query = req.uri().query().map(str::to_string);
     if is_hello(&req) {
-        return hello_response(uri_query.as_deref(), &expected_token, cfg.port);
+        return hello_response(uri_query.as_deref(), &expected_token, cfg.port, client);
     }
     if !verify_http_auth(
         req.headers(),
@@ -984,7 +991,7 @@ async fn run_public_accept_loop(
                 break;
             }
             accept_res = listener.accept() => {
-                let Ok((stream, _peer)) = accept_res else {
+                let Ok((stream, client)) = accept_res else {
                     break;
                 };
                 let Ok(permit) = conn_sem.clone().try_acquire_owned() else {
@@ -1003,7 +1010,7 @@ async fn run_public_accept_loop(
                             // After a proof the proxy sends its request on this same
                             // connection. Everything else is one request per connection.
                             let is_hello = is_hello(&req);
-                            let mut resp = handle_public_http_request(req, c).await;
+                            let mut resp = handle_public_http_request(req, c, client).await;
                             if !(is_hello && resp.status() == StatusCode::OK) {
                                 resp.headers_mut().insert(
                                     http::header::CONNECTION,
@@ -1914,8 +1921,6 @@ mod tests {
         (status, head, serde_json::from_slice(&body).unwrap_or(Value::Null))
     }
 
-    /// The proof was computed with `openssl dgst -sha256 -hmac`; the stdio proxy's
-    /// tests assert the same value, so neither side can change it on its own.
     #[tokio::test]
     async fn hello_proves_the_server_holds_the_token_on_a_connection_that_stays_open() {
         let last_request_ms = Arc::new(AtomicU64::new(0));
@@ -1933,13 +1938,11 @@ mod tests {
             .unwrap();
         let (status, _, body) = read_raw_response(&mut stream).await;
         assert_eq!(status, 200);
-        assert_eq!(
-            body,
-            json!({
-                "version": 1,
-                "hmac": "21420211787cd2e77ee0260668328792920bda9c4a00f347814612aa70829266"
-            })
-        );
+        // Both ends of this one connection and the question.
+        let client = stream.local_addr().unwrap();
+        let signed = format!("myokr-http-hello:47821:{client}:00112233445566778899aabbccddeeff");
+        let hmac = bytes_to_hex(&hmac_sha256(token.as_bytes(), signed.as_bytes()));
+        assert_eq!(body, json!({ "version": 1, "hmac": hmac }));
         assert_eq!(last_request_ms.load(Ordering::Relaxed), 0, "a hello is not client activity");
 
         let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;

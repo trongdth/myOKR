@@ -4,7 +4,7 @@
 use std::fmt::Display;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -138,9 +138,10 @@ fn token(value: &str) -> Token {
     Arc::new(Mutex::new(value.to_string()))
 }
 
-fn proof(token: &str, port: u16, nonce: &str) -> String {
+/// What myOKR on `port` answers when `client` sends it `nonce`.
+fn proof(token: &str, port: u16, client: SocketAddr, nonce: &str) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(token.as_bytes()).unwrap();
-    mac.update(format!("myokr-http-hello:{port}:{nonce}").as_bytes());
+    mac.update(format!("myokr-http-hello:{port}:{client}:{nonce}").as_bytes());
     mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -180,14 +181,10 @@ fn fake_app(
             let mut out = stream.unwrap();
             let mut input = BufReader::new(out.try_clone().unwrap());
             while let Some((request_line, authorization, body)) = read_request(&mut input) {
-                if let Some(nonce) = request_line
-                    .strip_prefix("GET /v1/hello?nonce=")
-                    .and_then(|rest| rest.strip_suffix(" HTTP/1.1"))
-                {
+                if let Some(nonce) = nonce_of(&request_line) {
                     seen.lock().unwrap().push((connection, "hello".to_string()));
-                    let hmac = proof(&signs_with.lock().unwrap(), port, nonce);
-                    let body = json!({ "version": 1, "hmac": hmac }).to_string();
-                    write!(out, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                    let client = out.peer_addr().unwrap();
+                    send_proof(&mut out, &proof(&signs_with.lock().unwrap(), port, client, nonce));
                     continue;
                 }
                 let message: Value = serde_json::from_slice(&body).unwrap();
@@ -227,7 +224,8 @@ fn fake_app(
     (port, log)
 }
 
-fn read_request(input: &mut BufReader<TcpStream>) -> Option<(String, String, Vec<u8>)> {
+/// The request line, the Authorization header and the length of the body to come.
+fn read_head(input: &mut BufReader<TcpStream>) -> Option<(String, String, usize)> {
     let mut request_line = String::new();
     if input.read_line(&mut request_line).ok()? == 0 {
         return None;
@@ -240,12 +238,26 @@ fn read_request(input: &mut BufReader<TcpStream>) -> Option<(String, String, Vec
             Some(("Authorization", v)) => authorization = v.to_string(),
             Some(("Content-Length", v)) => len = v.parse().unwrap(),
             Some(_) => {}
-            None => break,
+            None => return Some((request_line.trim_end().to_string(), authorization, len)),
         }
     }
+}
+
+fn read_request(input: &mut BufReader<TcpStream>) -> Option<(String, String, Vec<u8>)> {
+    let (request_line, authorization, len) = read_head(input)?;
     let mut body = vec![0u8; len];
     input.read_exact(&mut body).ok()?;
-    Some((request_line.trim_end().to_string(), authorization, body))
+    Some((request_line, authorization, body))
+}
+
+/// The nonce in a request that asks for a proof.
+fn nonce_of(request_line: &str) -> Option<&str> {
+    request_line.strip_prefix("GET /v1/hello?nonce=")?.strip_suffix(" HTTP/1.1")
+}
+
+fn send_proof(out: &mut TcpStream, hmac: &str) {
+    let body = json!({ "version": 1, "hmac": hmac }).to_string();
+    let _ = write!(out, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
 }
 
 #[test]
@@ -293,9 +305,9 @@ fn a_verified_app_gets_each_request_on_the_connection_it_proved_itself_on() {
     );
 }
 
-#[test]
-fn a_proof_made_for_another_port_is_refused() {
-    // The squatter passes our challenge on to the real app, which signs for its own port.
+/// A squatter passes the proxy's question on to the real app and hands back the
+/// answer, which was signed for `asked_as(squatter's port, proxy's address)`.
+fn relay_a_proof(asked_as: fn(u16, SocketAddr) -> (u16, SocketAddr)) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let heard = Arc::new(Mutex::new(String::new()));
@@ -307,9 +319,8 @@ fn a_proof_made_for_another_port_is_refused() {
             while let Some((request_line, authorization, body)) = read_request(&mut input) {
                 let mut log = log.lock().unwrap();
                 log.push_str(&format!("{request_line} {authorization} {}\n", String::from_utf8_lossy(&body)));
-                let nonce = request_line.trim_start_matches("GET /v1/hello?nonce=").trim_end_matches(" HTTP/1.1");
-                let relayed = json!({ "version": 1, "hmac": proof(TOKEN, port.wrapping_add(1), nonce) }).to_string();
-                let _ = write!(out, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{relayed}", relayed.len());
+                let (app_port, client) = asked_as(port, out.peer_addr().unwrap());
+                send_proof(&mut out, &proof(TOKEN, app_port, client, nonce_of(&request_line).unwrap_or("")));
             }
         }
     });
@@ -321,6 +332,18 @@ fn a_proof_made_for_another_port_is_refused() {
     assert!(heard.contains("GET /v1/hello"), "the squatter was never asked for a proof");
     assert!(!heard.contains(TOKEN), "the squatter received the access token:\n{heard}");
     assert!(replies[0]["error"]["message"].as_str().unwrap().contains("nothing was sent"));
+}
+
+#[test]
+fn a_proof_relayed_from_myokr_on_another_port_is_refused() {
+    relay_a_proof(|port, proxy| (port.wrapping_add(1), proxy));
+}
+
+/// myOKR can start on the port while a squatter still holds the proxy's connection.
+/// It then answers the squatter, whose own connection has another address.
+#[test]
+fn a_proof_relayed_from_myokr_on_the_same_port_is_refused() {
+    relay_a_proof(|port, proxy| (port, SocketAddr::new(proxy.ip(), proxy.port().wrapping_add(1))));
 }
 
 #[test]
