@@ -41,6 +41,9 @@ const MAX_BATCH_CALLS: usize = 100; // the MCP SDK's own limit
 const HTTP_TOKEN_KEYCHAIN_KEY: &str = "mcp_http_token";
 const HTTP_DISCOVERY_FILENAME: &str = "mcp-http.json";
 const HELLO_PATH: &str = "/v1/hello";
+/// Ends every answer that leaves the outcome of a request open.
+const CHECK_BEFORE_RETRY: &str =
+    "If this was a write, check myOKR to verify whether it applied before retrying.";
 
 /// Complete allowlist of read-only MCP tools (must match mcp-server/src/tools/*).
 /// Any `tools/call` name NOT in this list is treated as a write/mutation tool
@@ -385,6 +388,13 @@ fn unauthorized_response() -> Response<Full<Bytes>> {
         .unwrap()
 }
 
+fn stopped_response() -> Response<Full<Bytes>> {
+    json_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        json!({ "error": "Local MCP server is stopped." }),
+    )
+}
+
 fn rate_limited_response(retry_after_secs: u64) -> Response<Full<Bytes>> {
     let bytes = serde_json::to_vec(&json!({ "error": "Rate limit exceeded." }))
         .unwrap_or_else(|_| b"{}".to_vec());
@@ -645,14 +655,14 @@ async fn dispatch_to_engine(
                     pending.lock().unwrap().remove(&req_id);
                     return Err((
                         StatusCode::BAD_GATEWAY,
-                        "myOKR WebView MCP engine dropped the request.".to_string(),
+                        format!("myOKR stopped its MCP server before this request finished. {CHECK_BEFORE_RETRY}"),
                     ));
                 }
                 Err(_) => {
                     pending.lock().unwrap().remove(&req_id);
                     return Err((
                         StatusCode::GATEWAY_TIMEOUT,
-                        "Timed out waiting for myOKR WebView MCP engine. If this was a write, check myOKR to verify whether it applied before retrying.".to_string(),
+                        format!("Timed out waiting for myOKR WebView MCP engine. {CHECK_BEFORE_RETRY}"),
                     ));
                 }
             };
@@ -776,21 +786,12 @@ async fn handle_public_http_request(
         );
     }
 
-    let (active, expected_token, allow_read, allow_write, allow_url_token) = {
+    let (active, expected_token, allow_url_token) = {
         let auth = cfg.auth.lock().unwrap();
-        (
-            auth.active,
-            auth.token_hex.clone(),
-            auth.allow_read,
-            auth.allow_write,
-            auth.allow_url_token,
-        )
+        (auth.active, auth.token_hex.clone(), auth.allow_url_token)
     };
     if !active {
-        return json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({ "error": "Local MCP server is stopped." }),
-        );
+        return stopped_response();
     }
 
     let uri_query = req.uri().query().map(str::to_string);
@@ -909,6 +910,14 @@ async fn handle_public_http_request(
         return rate_limited_response(retry_after);
     }
 
+    // The user may have changed Settings while the body was on its way.
+    let (active, allow_read, allow_write) = {
+        let auth = cfg.auth.lock().unwrap();
+        (auth.active, auth.allow_read, auth.allow_write)
+    };
+    if !active {
+        return stopped_response();
+    }
     let delete_enabled = allow_write && cfg.delete_authority.is_enabled();
     if let Some(blocked_jsonrpc) =
         check_jsonrpc_permissions(&parsed, allow_read, allow_write, delete_enabled)
@@ -1216,12 +1225,24 @@ pub async fn mcp_http_set_permissions(
     allow_write: bool,
     allow_url_token: bool,
 ) -> Result<McpHttpStatusDto, String> {
+    let bridge_path = mcp_bridge::resolve_bridge_path(&app)?;
+    set_http_permissions(&state, &bridge_state, bridge_path, allow_read, allow_write, allow_url_token).await
+}
+
+async fn set_http_permissions(
+    state: &McpHttpState,
+    bridge_state: &Arc<McpBridgeState>,
+    bridge_path: PathBuf,
+    allow_read: bool,
+    allow_write: bool,
+    allow_url_token: bool,
+) -> Result<McpHttpStatusDto, String> {
     let is_running = state.inner.lock().unwrap().running.is_some();
     if is_running {
         if allow_write {
-            mcp_bridge::start_bridge_at(mcp_bridge::resolve_bridge_path(&app)?, &bridge_state).await?;
+            mcp_bridge::start_bridge_at(bridge_path, bridge_state).await?;
         } else {
-            let _ = mcp_bridge::stop_bridge(&bridge_state);
+            mcp_bridge::stop_bridge(bridge_state);
         }
     }
 
@@ -1442,7 +1463,7 @@ mod tests {
         }
     }
 
-    /// A keychain in memory. `None` is a machine that has no keychain at all.
+    /// A keychain in memory that can be told to refuse every save.
     #[derive(Clone)]
     struct FakeKeychain {
         saved: Arc<Mutex<Option<String>>>,
@@ -1499,6 +1520,30 @@ mod tests {
 
         async fn start(&self, allow_read: bool, allow_write: bool) -> Result<McpHttpStatusDto, String> {
             start_http(&self.http, &self.bridge, self.paths(), self.port, allow_read, allow_write, false).await
+        }
+
+        async fn set_permissions(&self, allow_read: bool, allow_write: bool) -> McpHttpStatusDto {
+            let bridge = self.paths().bridge;
+            set_http_permissions(&self.http, &self.bridge, bridge, allow_read, allow_write, false).await.unwrap()
+        }
+
+        /// Sends all but the end of a request and returns once the server is waiting
+        /// for the rest, which `finish` sends.
+        async fn begin(&self, body: &Value) -> (TcpStream, String) {
+            let body = body.to_string();
+            let (sent, rest) = body.split_at(body.len() / 2);
+            let mut stream = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
+            let head = format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{sent}",
+                self.port,
+                self.published_token(),
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).await.unwrap();
+            while status_from_inner(&self.http.inner.lock().unwrap()).last_request_epoch_ms == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            (stream, rest.to_string())
         }
 
         /// The token the stdio proxy will use, from the file it reads.
@@ -1970,35 +2015,157 @@ mod tests {
         assert!(ran.lock().unwrap().is_empty(), "part of a refused batch ran");
     }
 
+    fn create_task(id: u32) -> Value {
+        let params = json!({ "name": "plan_create_task", "arguments": { "title": "Call Mai" } });
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params })
+    }
+
+    async fn finish((mut stream, rest): (TcpStream, String)) -> (u16, Value) {
+        stream.write_all(rest.as_bytes()).await.unwrap();
+        let (status, _, reply) = read_raw_response(&mut stream).await;
+        (status, reply)
+    }
+
     #[tokio::test]
-    async fn every_call_in_a_batch_counts_toward_the_120_calls_a_minute() {
+    async fn a_write_still_arriving_when_the_server_stops_does_not_run() {
+        let app = tauri::test::mock_app();
+        let desktop = Desktop::new();
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        connect_webview(&app, desktop.http.clone(), move |envelope| {
+            flag.store(true, Ordering::Relaxed);
+            echo_method(envelope)
+        });
+        desktop.start(true, true).await.unwrap();
+        let half_sent = desktop.begin(&create_task(1)).await;
+
+        stop_http_inner(&desktop.http);
+
+        let (status, reply) = finish(half_sent).await;
+        assert!(!ran.load(Ordering::Relaxed), "the write ran after the user pressed Stop");
+        assert_eq!((status, &reply["error"]), (503, &json!("Local MCP server is stopped.")));
+    }
+
+    #[tokio::test]
+    async fn turning_edits_off_closes_the_write_bridge_and_blocks_a_write_still_arriving() {
+        let app = tauri::test::mock_app();
+        let desktop = Desktop::new();
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        connect_webview(&app, desktop.http.clone(), move |envelope| {
+            flag.store(true, Ordering::Relaxed);
+            echo_method(envelope)
+        });
+        desktop.start(true, false).await.unwrap();
+        assert!(desktop.set_permissions(true, true).await.allow_write);
+        assert!(desktop.write_bridge_is_published());
+        let half_sent = desktop.begin(&create_task(1)).await;
+
+        assert!(!desktop.set_permissions(true, false).await.allow_write);
+
+        let (status, reply) = finish(half_sent).await;
+        assert!(!desktop.write_bridge_is_published());
+        assert!(!ran.load(Ordering::Relaxed), "the write ran after edits were turned off");
+        assert_eq!((status, &reply["result"]["isError"]), (200, &json!(true)), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn a_write_cut_off_by_stopping_the_server_is_not_reported_as_undone() {
+        let app = tauri::test::mock_app();
+        let desktop = Desktop::new();
+        app.manage(desktop.http.clone());
+        // A WebView that has the write and is still working on it.
+        let (received, mut envelopes) = tokio::sync::mpsc::unbounded_channel();
+        mcp_http_webview_ready(
+            app.state(),
+            Channel::new(move |message| {
+                received.send(message.deserialize::<Value>().unwrap()).unwrap();
+                Ok(())
+            }),
+        );
+        desktop.start(true, true).await.unwrap();
+        let (port, token) = (desktop.port, desktop.published_token());
+        let client = tokio::spawn(async move { call(port, &token, &create_task(1)).await });
+        let envelope = envelopes.recv().await.unwrap();
+
+        stop_http_inner(&desktop.http);
+
+        let (_, reply) = client.await.unwrap();
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.contains("check myOKR to verify whether it applied before retrying"), "{message}");
+        // The write still finishes. Nobody is left to hear about it.
+        mcp_http_response(app.state(), serde_json::from_value(echo_method(envelope)).unwrap());
+    }
+
+    /// A server that answers every read at once, until its last field is dropped.
+    async fn answering_server(header_read_timeout: Duration) -> (u16, String, oneshot::Sender<()>) {
         let token = "b".repeat(64);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let cfg = test_server_cfg(port, &token, true, false, false, Arc::default());
-        let (_tx, rx) = oneshot::channel();
-        tokio::spawn(run_public_accept_loop(listener, cfg, rx));
-        let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
-        let batch = |calls: usize| Value::Array(vec![ping.clone(); calls]);
+        let mut cfg = test_server_cfg(port, &token, true, false, false, Arc::default());
+        cfg.header_read_timeout = header_read_timeout;
+        let (stop, stopped) = oneshot::channel();
+        tokio::spawn(run_public_accept_loop(listener, cfg, stopped));
+        (port, token, stop)
+    }
 
-        assert_eq!(call(port, &token, &batch(100)).await.0, 200);
-        assert_eq!(call(port, &token, &batch(19)).await.0, 200);
-        assert_eq!(call(port, &token, &batch(2)).await.0, 429, "calls 120 and 121");
-        let (status, reply) = call(port, &token, &ping).await;
+    fn pings(calls: usize) -> Value {
+        vec![json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }); calls].into()
+    }
+
+    #[tokio::test]
+    async fn a_33rd_connection_is_turned_away_until_another_one_closes() {
+        // Silent connections stay open for the whole test.
+        let (port, token, _server) = answering_server(Duration::from_secs(60)).await;
+        let ping = || {
+            let body = Bytes::from(pings(1).to_string());
+            local_http_post(port, &token, "application/json, text/event-stream", body)
+        };
+        let mut open = Vec::new();
+        for _ in 0..32 {
+            open.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+        }
+
+        assert!(ping().await.is_err());
+
+        open.pop();
+        let served = async {
+            while ping().await.is_err() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), served).await.expect("a closed connection kept its place");
+    }
+
+    #[tokio::test]
+    async fn a_minute_allows_120_calls_counting_each_one_in_a_batch() {
+        let (port, token, _server) = answering_server(Duration::from_secs(1)).await;
+        assert_eq!(call(port, &token, &pings(100)).await.0, 200);
+        assert_eq!(call(port, &token, &pings(20)).await.0, 200);
+        let (status, reply) = call(port, &token, &json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).await;
         assert_eq!((status, &reply["error"]), (429, &json!("Rate limit exceeded.")));
+
+        let (port, token, _server) = answering_server(Duration::from_secs(1)).await;
+        assert_eq!(call(port, &token, &pings(100)).await.0, 200);
+        assert_eq!(call(port, &token, &pings(21)).await.0, 429);
+    }
+
+    #[tokio::test]
+    async fn callers_without_the_token_cannot_use_up_the_120_calls() {
+        let (port, token, _server) = answering_server(Duration::from_secs(1)).await;
+
+        for _ in 0..121 {
+            assert_eq!(call(port, &"0".repeat(64), &pings(1)).await.0, 401);
+        }
+
+        assert_eq!(call(port, &token, &pings(1)).await.0, 200);
     }
 
     #[tokio::test]
     async fn a_batch_larger_than_the_engine_takes_is_refused_as_invalid_not_as_too_soon() {
-        let token = "b".repeat(64);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let cfg = test_server_cfg(port, &token, true, false, false, Arc::default());
-        let (_tx, rx) = oneshot::channel();
-        tokio::spawn(run_public_accept_loop(listener, cfg, rx));
-        let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+        let (port, token, _server) = answering_server(Duration::from_secs(1)).await;
 
-        let (status, reply) = call(port, &token, &Value::Array(vec![ping; 101])).await;
+        let (status, reply) = call(port, &token, &pings(101)).await;
 
         assert_eq!((status, &reply["error"]["code"]), (400, &json!(-32600)));
     }
