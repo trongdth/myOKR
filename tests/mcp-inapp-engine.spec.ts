@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import wireSamples from './fixtures/mcp-http-wire.json' with { type: 'json' };
+import readTools from './fixtures/mcp-read-tools.json' with { type: 'json' };
 
 // Thursday. Its week ends on Sunday 1 February, so February is already the Day plan's cycle.
 const NOW = Date.UTC(2026, 0, 29, 9, 0, 0);
@@ -59,25 +60,21 @@ async function seedStoredTexts(page: Page) {
   }, STORED);
 }
 
-/** Calls one tool through the channel the engine registered with Rust. */
-async function callTool(
-  page: Page,
-  name: string,
-  args: Record<string, unknown>,
-  permissions: { readEnabled: boolean; deleteEnabled: boolean },
-) {
-  const reply = await page.evaluate(
-    ({ name, args, permissions }) => window.__dispatchMockMcpHttpRequest!({
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-      ...permissions,
-    }),
-    { name, args, permissions },
-  );
+interface Permissions { readEnabled?: boolean; deleteEnabled: boolean }
+
+/** Sends one `tools/call` through the channel the engine registered with Rust. */
+async function send(page: Page, params: string, permissions: Permissions) {
+  const body = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":${params}}`;
+  const reply = await page.evaluate((sent) => window.__dispatchMockMcpHttpRequest!(sent), { body, ...permissions });
   const { result } = JSON.parse(reply.body) as { result: { isError?: boolean; content: Array<{ text: string }> } };
   return { raw: reply.body, isError: result.isError === true, text: result.content[0].text };
 }
 
+const callTool = (page: Page, name: string, args: Record<string, unknown>, permissions: Permissions) =>
+  send(page, JSON.stringify({ name, arguments: args }), permissions);
+
 const WRITE_ONLY = { readEnabled: false, deleteEnabled: true };
+const READ_ONLY = { readEnabled: true, deleteEnabled: false };
 
 test.describe('In-app MCP engine', () => {
   test.beforeEach(async ({ page }) => {
@@ -126,8 +123,45 @@ test.describe('In-app MCP engine', () => {
     const { result } = JSON.parse(listed.body) as {
       result: { tools: Array<{ name: string; annotations: { readOnlyHint: boolean } }> };
     };
-    const writeTools = result.tools.filter((t) => !t.annotations.readOnlyHint).map((t) => t.name);
-    expect(writes.map(([name]) => name).sort()).toEqual(writeTools.sort());
+    const names = (readOnly: boolean) =>
+      result.tools.filter((t) => t.annotations.readOnlyHint === readOnly).map((t) => t.name).sort();
+    expect(writes.map(([name]) => name).sort()).toEqual(names(false));
+    // Rust refuses exactly these while reads are off.
+    expect([...readTools].sort()).toEqual(names(true));
+  });
+
+  test('with reads off, no read gets through, even one that Rust cannot recognise', async ({ page }) => {
+    const needed: Record<string, Record<string, unknown>> = {
+      plan_get_task: { taskId: 't-1' },
+      analytics_get_week_review_context: { weekStart: '2026-01-12' },
+    };
+    for (const name of readTools) {
+      const call = JSON.stringify({ name, arguments: needed[name] ?? {} });
+      // The MCP SDK finds the name of this call on the prototype. Rust finds none.
+      for (const params of [call, `{"__proto__":${call}}`]) {
+        expect.soft(await send(page, params, READ_ONLY), params).toMatchObject({ isError: false });
+
+        const refused = await send(page, params, WRITE_ONLY);
+        expect.soft(refused.text, params).toContain('Turn on Allow AI reads');
+        expect.soft(refused.isError, params).toBe(true);
+        expect.soft(refused.raw, params).not.toContain(STORED);
+      }
+    }
+  });
+
+  test('with reads on, a write shows its result and the Day plan is the one on screen', async ({ page }) => {
+    const updated = await callTool(page, 'plan_update_task', { taskId: 't-1', estimatedPomodoros: 3 }, READ_ONLY);
+    expect(updated.text).toContain(`${STORED} task`);
+
+    const dayPlan = await callTool(page, 'focus_get_day_plan', {}, READ_ONLY);
+    expect(JSON.parse(dayPlan.text)).toMatchObject({ source: 'live_bridge', today: '2026-01-29' });
+  });
+
+  test('a request that does not say whether reads are on counts as reads off', async ({ page }) => {
+    const silent = { deleteEnabled: false };
+    const updated = await callTool(page, 'plan_update_task', { taskId: 't-1', estimatedPomodoros: 3 }, silent);
+    expect(updated.text).toBe('{"ok":true,"id":"t-1"}');
+    expect((await callTool(page, 'plan_get_task', { taskId: 't-1' }, silent)).isError).toBe(true);
   });
 
   test('a refused write explains itself without naming what myOKR stores', async ({ page }) => {

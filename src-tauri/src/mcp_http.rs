@@ -528,10 +528,14 @@ fn evaluate_single_jsonrpc_permission(
     match method {
         "tools/call" => {
             let params = obj.get("params");
-            let tool_name = params
-                .and_then(|p| p.get("name"))
-                .and_then(|n| n.as_str())
-                .unwrap_or("");
+            let Some(tool_name) = params.and_then(|p| p.get("name")).and_then(Value::as_str) else {
+                // The engine may find a name where this parser sees none, so do not guess.
+                return Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32602, "message": "A tools/call needs the name of a tool." }
+                }));
+            };
             if is_read_tool(tool_name) {
                 if !allow_read {
                     return Some(tool_error_jsonrpc(
@@ -2101,6 +2105,24 @@ mod tests {
             let refusal = desktop.use_tool(tool).await.expect_err(tool);
             assert!(refusal.contains("Turn on Allow AI edits"), "{tool}: {refusal}");
         }
+    }
+
+    /// The engine's JSON-RPC library finds this tool's name on the prototype.
+    #[tokio::test]
+    async fn a_tool_call_whose_name_is_hidden_never_reaches_the_engine() {
+        let app = tauri::test::mock_app();
+        let desktop = Desktop::new();
+        connect_webview(&app, desktop.http.clone(), echo_method);
+        desktop.start(false, true).await.unwrap();
+        let params = json!({ "__proto__": { "name": "focus_get_day_plan", "arguments": {} } });
+        let hidden = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+        let token = desktop.published_token();
+
+        let (_, alone) = call(desktop.port, &token, &hidden).await;
+        let (_, batch) = call(desktop.port, &token, &json!([hidden])).await;
+
+        assert_eq!((&alone["id"], &alone["error"]["code"]), (&json!(1), &json!(-32602)), "{alone}");
+        assert_eq!(batch, json!([alone]));
     }
 
     #[tokio::test]

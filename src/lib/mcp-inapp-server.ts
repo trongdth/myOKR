@@ -105,8 +105,19 @@ export async function handleInAppMcpRequest(
   }
 
   const engine = await loadMcpEngine();
+  // Rust refuses reads as well, but by its own reading of the request. This goes by
+  // what a tool really asks for.
+  const assertReadsAllowed = () => {
+    if (envelope.readEnabled !== true) {
+      throw new engine.McpHostError(
+        'Read access is disabled in myOKR Settings. Turn on Allow AI reads to view data.',
+        { status: 403, code: 'READ_DISABLED' },
+      );
+    }
+  };
   const host: McpToolHost = {
     async loadState() {
+      assertReadsAllowed();
       const doc = await getAutomergeDoc();
       return {
         exists: true,
@@ -117,6 +128,7 @@ export async function handleInAppMcpRequest(
     },
 
     async readLiveFocus() {
+      assertReadsAllowed();
       const res = await executeBridgeEnvelopeInMemory({
         requestId: `${envelope.requestId}:focus`,
         deadlineEpochMs: envelope.deadlineEpochMs,
