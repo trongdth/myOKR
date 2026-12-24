@@ -67,7 +67,12 @@ jobs:
 
   # The local MCP server, its permission gates and the write bridge.
   rust:
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-latest]
+
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
 
     steps:
@@ -75,6 +80,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Tauri system libraries
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
@@ -99,7 +105,13 @@ jobs:
         run: npm run mcp:stdio:build
 
       - name: Run the desktop app's Rust tests
+        if: runner.os != 'Windows'
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+      # The tests need the links and file permissions of Unix.
+      - name: Check that the desktop app compiles
+        if: runner.os == 'Windows'
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml
 
   e2e:
     runs-on: ubuntu-22.04
