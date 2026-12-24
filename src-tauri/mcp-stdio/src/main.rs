@@ -11,7 +11,6 @@ use serde_json::{json, Value};
 use sha2::Sha256;
 
 const MAX_REQUEST_BYTES: usize = 262_144; // what the app accepts: 256 KB
-const MAX_STDIN_LINE_BYTES: usize = 4 * 1024 * 1024; // enough to find the ids in what it does not
 const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
 const MAX_HTTP_HEAD_BYTES: u64 = 16 * 1024;
 const MAX_HELLO_BYTES: usize = 1024;
@@ -351,27 +350,6 @@ fn send_to_app(disc: &DiscoveryFile, payload: &[u8]) -> Result<HttpResponse, Sen
     read_response(&mut conn).map_err(|_| SendError::Unanswered)
 }
 
-fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result<Option<String>> {
-    let mut buf = Vec::new();
-    let mut limited = reader.take((max_bytes + 1) as u64);
-    let n = limited.read_until(b'\n', &mut buf)?;
-    if n == 0 {
-        return Ok(None);
-    }
-    if buf.len() > max_bytes {
-        // Drain rest of oversized line so framing doesn't desync.
-        let mut sink = Vec::new();
-        let _ = reader.read_until(b'\n', &mut sink);
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "JSON-RPC line exceeded 4 MB limit.",
-        ));
-    }
-    let s = String::from_utf8(buf)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Input line must be UTF-8."))?;
-    Ok(Some(s))
-}
-
 fn write_jsonrpc_line<W: Write>(writer: &mut W, payload: &Value) -> io::Result<()> {
     let text = serde_json::to_string(payload)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -382,12 +360,12 @@ fn write_jsonrpc_line<W: Write>(writer: &mut W, payload: &Value) -> io::Result<(
 
 /// Answers every request in `line`. A client matches answers by id, so a failure
 /// without the right one leaves it waiting until its own timeout.
-fn write_failure<W: Write>(writer: &mut W, line: &str, code: i64, message: &str) -> io::Result<()> {
+fn write_failure<W: Write>(writer: &mut W, line: &[u8], code: i64, message: &str) -> io::Result<()> {
     let failed = |id: &Value| {
         json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
     };
     let waiting = |msg: &Value| msg.get("method").and(msg.get("id")).map(failed);
-    let answer = match serde_json::from_str::<Value>(line) {
+    let answer = match serde_json::from_slice::<Value>(line) {
         Ok(Value::Array(batch)) => Some(batch.iter().filter_map(waiting).collect::<Vec<_>>())
             .filter(|answers| !answers.is_empty())
             .map(Value::Array),
@@ -449,28 +427,19 @@ fn run_proxy_loop<R: BufRead, W: Write>(
     disc_path: &PathBuf,
 ) -> io::Result<()> {
     let mut cached: Option<DiscoveryFile> = None;
-    loop {
-        let line = match read_bounded_line(reader, MAX_STDIN_LINE_BYTES) {
-            Ok(Some(l)) => l,
-            Ok(None) => break,
-            Err(err) => {
-                eprintln!("[myokr-mcp-stdio] stdin error: {err}");
-                continue;
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line)? > 0 {
+        let request = line.trim_ascii();
+        if request.len() > MAX_REQUEST_BYTES {
+            write_failure(writer, request, -32600, TOO_LARGE_MSG)?;
+        } else if !request.is_empty() {
+            match forward_line(disc_path, &mut cached, request) {
+                Ok(Some(val)) => write_jsonrpc_line(writer, &val)?,
+                Ok(None) => {}
+                Err((code, msg)) => write_failure(writer, request, code, &msg)?,
             }
-        };
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
         }
-        if trimmed.len() > MAX_REQUEST_BYTES {
-            write_failure(writer, trimmed, -32600, TOO_LARGE_MSG)?;
-            continue;
-        }
-        match forward_line(disc_path, &mut cached, trimmed.as_bytes()) {
-            Ok(Some(val)) => write_jsonrpc_line(writer, &val)?,
-            Ok(None) => {}
-            Err((code, msg)) => write_failure(writer, trimmed, code, &msg)?,
-        }
+        line.clear();
     }
     Ok(())
 }

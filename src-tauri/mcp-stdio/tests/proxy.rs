@@ -401,15 +401,23 @@ fn a_token_rotated_between_the_proof_and_the_request_is_retried_once() {
 
 #[test]
 fn a_request_the_app_may_have_run_is_not_sent_twice() {
-    let shared = token(TOKEN);
-    let (port, log) = fake_app(shared.clone(), shared, |_| Answer::HangUp);
-    let discovery = Discovery::new(port, TOKEN);
+    // It hangs up, or says that it stopped or ran out of time in the middle.
+    let answers: [fn() -> Answer; 3] = [
+        || Answer::HangUp,
+        || Answer::Failed(502, json!({ "error": "Check myOKR before trying again." })),
+        || Answer::Failed(504, json!({ "error": "Check myOKR before trying again." })),
+    ];
+    for answer in answers {
+        let shared = token(TOKEN);
+        let (port, log) = fake_app(shared.clone(), shared, move |_| answer());
+        let discovery = Discovery::new(port, TOKEN);
 
-    let replies = run_proxy(&discovery.file, &[create_task_call(1)]);
+        let replies = run_proxy(&discovery.file, &[create_task_call(1)]);
 
-    let calls = log.lock().unwrap().iter().filter(|(_, what)| what == "tools/call").count();
-    assert_eq!(calls, 1, "the task could have been created twice");
-    assert!(replies[0]["error"]["message"].as_str().unwrap().contains("before trying again"));
+        let calls = log.lock().unwrap().iter().filter(|(_, what)| what == "tools/call").count();
+        assert_eq!(calls, 1, "the task could have been created twice");
+        assert!(replies[0]["error"]["message"].as_str().unwrap().contains("before trying again"));
+    }
 }
 
 #[test]
@@ -548,13 +556,21 @@ fn a_request_too_big_for_myokr_is_refused_by_its_id_and_the_next_one_still_runs(
     let (port, _) = fake_app(shared.clone(), shared, |req| Answer::Json(result(&req.message)));
     let discovery = Discovery::new(port, TOKEN);
     // The id comes last, where the MCP SDK puts it.
-    let title = "x".repeat(262_144);
-    let too_big = format!(r#"{{"method":"tools/call","params":{{"title":"{title}"}},"jsonrpc":"2.0","id":1}}"#);
+    let request = |id: u32, size: usize| {
+        let start = r#"{"method":"tools/call","params":{"title":""#;
+        let end = format!(r#""}},"jsonrpc":"2.0","id":{id}}}"#);
+        format!("{start}{}{end}", "x".repeat(size - start.len() - end.len()))
+    };
 
-    let replies = run_proxy(&discovery.file, &[too_big, create_task_call(2).to_string()]);
+    let replies = run_proxy(
+        &discovery.file,
+        &[request(1, 262_145), request(2, 4 << 20), request(3, 5 << 20), request(4, 262_144)],
+    );
 
-    assert_eq!(replies.len(), 2);
-    assert_eq!(replies[0]["id"], 1);
-    assert!(replies[0]["error"]["message"].as_str().unwrap().contains("256 KB"));
-    assert_eq!(replies[1], result(&create_task_call(2)));
+    assert_eq!(replies.len(), 4, "{replies:?}");
+    for (reply, id) in replies.iter().zip(1..=3) {
+        assert_eq!(reply["id"], id);
+        assert!(reply["error"]["message"].as_str().unwrap().contains("256 KB"));
+    }
+    assert_eq!(replies[3], result(&create_task_call(4)));
 }
