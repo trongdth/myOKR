@@ -206,6 +206,7 @@ struct HttpInner {
 }
 
 pub struct McpHttpState {
+    token_store: Box<dyn TokenStore>,
     inner: Mutex<HttpInner>,
     channel: Arc<Mutex<Option<Channel<McpHttpWebEnvelope>>>>,
     pending: Arc<Mutex<HashMap<String, oneshot::Sender<McpHttpWebResponse>>>>,
@@ -214,7 +215,14 @@ pub struct McpHttpState {
 
 impl Default for McpHttpState {
     fn default() -> Self {
+        Self::with_token_store(Box::new(Keychain))
+    }
+}
+
+impl McpHttpState {
+    fn with_token_store(token_store: Box<dyn TokenStore>) -> Self {
         Self {
+            token_store,
             inner: Mutex::new(HttpInner {
                 port_pref: DEFAULT_MCP_HTTP_PORT,
                 allow_read_pref: true,
@@ -240,28 +248,36 @@ fn validate_port(port: u16) -> Result<u16, String> {
     Ok(port)
 }
 
-fn load_or_create_persistent_token() -> Result<(String, bool), String> {
-    if let Ok(entry) = keyring::Entry::new("myokr", HTTP_TOKEN_KEYCHAIN_KEY) {
-        if let Ok(existing) = entry.get_password() {
-            let trimmed = existing.trim();
-            if trimmed.len() >= 32 {
-                return Ok((trimmed.to_string(), true));
-            }
+/// Where the access token outlives the app. The OS keychain, except in tests.
+trait TokenStore: Send + Sync {
+    fn load(&self) -> Option<String>;
+    fn save(&self, token: &str) -> Result<(), String>;
+}
+
+struct Keychain;
+
+impl TokenStore for Keychain {
+    fn load(&self) -> Option<String> {
+        keyring::Entry::new("myokr", HTTP_TOKEN_KEYCHAIN_KEY).ok()?.get_password().ok()
+    }
+
+    fn save(&self, token: &str) -> Result<(), String> {
+        keyring::Entry::new("myokr", HTTP_TOKEN_KEYCHAIN_KEY)
+            .and_then(|entry| entry.set_password(token))
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn load_or_create_persistent_token(store: &dyn TokenStore) -> Result<(String, bool), String> {
+    if let Some(existing) = store.load() {
+        let trimmed = existing.trim();
+        if trimmed.len() >= 32 {
+            return Ok((trimmed.to_string(), true));
         }
     }
     let fresh = bytes_to_hex(&random_bytes::<32>()?);
-    let persisted = match keyring::Entry::new("myokr", HTTP_TOKEN_KEYCHAIN_KEY) {
-        Ok(entry) => entry.set_password(&fresh).is_ok(),
-        Err(_) => false,
-    };
+    let persisted = store.save(&fresh).is_ok();
     Ok((fresh, persisted))
-}
-
-fn save_persistent_token(token: &str) -> bool {
-    match keyring::Entry::new("myokr", HTTP_TOKEN_KEYCHAIN_KEY) {
-        Ok(entry) => entry.set_password(token).is_ok(),
-        Err(_) => false,
-    }
 }
 
 pub(crate) fn resolve_http_discovery_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -1002,7 +1018,7 @@ fn ensure_token_loaded(state: &McpHttpState) -> Result<(String, bool), String> {
             return Ok((tok.clone(), inner.token_persisted));
         }
     }
-    let (tok, persisted) = load_or_create_persistent_token()?;
+    let (tok, persisted) = load_or_create_persistent_token(&*state.token_store)?;
     let mut inner = state.inner.lock().unwrap();
     if let Some(existing) = &inner.token_hex {
         return Ok((existing.clone(), inner.token_persisted));
@@ -1232,19 +1248,38 @@ pub fn mcp_http_get_token(state: State<'_, Arc<McpHttpState>>) -> Result<String,
 
 #[tauri::command]
 pub fn mcp_http_rotate_token(state: State<'_, Arc<McpHttpState>>) -> Result<McpHttpStatusDto, String> {
+    rotate_http_token(&state)
+}
+
+/// Replaces the token in the keychain, the discovery file and the running server,
+/// or in none of them. The two that can fail come first.
+fn rotate_http_token(state: &McpHttpState) -> Result<McpHttpStatusDto, String> {
+    let (old, was_persisted) = ensure_token_loaded(state)?;
     let fresh = bytes_to_hex(&random_bytes::<32>()?);
-    let persisted = save_persistent_token(&fresh);
-    let mut inner = state.inner.lock().unwrap();
-    inner.token_hex = Some(fresh.clone());
-    inner.token_persisted = persisted;
-    if let Some(running) = &inner.running {
-        {
-            let mut auth = running.auth.lock().unwrap();
-            auth.token_hex = fresh.clone();
-            auth.token_persisted = persisted;
+    let persisted = match state.token_store.save(&fresh) {
+        Ok(()) => true,
+        // The keychain still holds the old token and would bring it back at the next launch.
+        Err(err) if was_persisted => {
+            return Err(format!("The OS keychain did not save the new token: {err}"));
         }
-        let _ = write_http_discovery_atomic(&running.discovery_path, running.port, &fresh);
+        // No keychain on this machine, so no token outlives the session anyway.
+        Err(_) => false,
+    };
+
+    let mut inner = state.inner.lock().unwrap();
+    if let Some(running) = &inner.running {
+        if let Err(err) = write_http_discovery_atomic(&running.discovery_path, running.port, &fresh) {
+            if persisted {
+                let _ = state.token_store.save(&old);
+            }
+            return Err(err);
+        }
+        let mut auth = running.auth.lock().unwrap();
+        auth.token_hex = fresh.clone();
+        auth.token_persisted = persisted;
     }
+    inner.token_hex = Some(fresh);
+    inner.token_persisted = persisted;
     Ok(status_from_inner(&inner))
 }
 
@@ -1407,8 +1442,30 @@ mod tests {
         }
     }
 
-    /// The app's MCP state with its own token and discovery files, and a free port.
+    /// A keychain in memory. `None` is a machine that has no keychain at all.
+    #[derive(Clone)]
+    struct FakeKeychain {
+        saved: Arc<Mutex<Option<String>>>,
+        fails: Arc<AtomicBool>,
+    }
+
+    impl TokenStore for FakeKeychain {
+        fn load(&self) -> Option<String> {
+            self.saved.lock().unwrap().clone()
+        }
+
+        fn save(&self, token: &str) -> Result<(), String> {
+            if self.fails.load(Ordering::Relaxed) {
+                return Err("The keychain is locked.".into());
+            }
+            *self.saved.lock().unwrap() = Some(token.to_string());
+            Ok(())
+        }
+    }
+
+    /// The app's MCP state with its own keychain and discovery files, and a free port.
     struct Desktop {
+        keychain: FakeKeychain,
         http: Arc<McpHttpState>,
         bridge: Arc<McpBridgeState>,
         dir: PathBuf,
@@ -1418,11 +1475,11 @@ mod tests {
     impl Desktop {
         fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
-            let http = Arc::new(McpHttpState::default());
-            http.inner.lock().unwrap().token_hex = Some("d".repeat(64));
+            let keychain = FakeKeychain { saved: Arc::default(), fails: Arc::default() };
             let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             Self {
-                http,
+                http: Arc::new(McpHttpState::with_token_store(Box::new(keychain.clone()))),
+                keychain,
                 bridge: Arc::new(McpBridgeState::default()),
                 dir: std::env::temp_dir().join(format!(
                     "myokr-desktop-{}-{}",
@@ -1442,6 +1499,18 @@ mod tests {
 
         async fn start(&self, allow_read: bool, allow_write: bool) -> Result<McpHttpStatusDto, String> {
             start_http(&self.http, &self.bridge, self.paths(), self.port, allow_read, allow_write, false).await
+        }
+
+        /// The token the stdio proxy will use, from the file it reads.
+        fn published_token(&self) -> String {
+            let file = fs::read(self.paths().http).unwrap();
+            serde_json::from_slice::<HttpDiscoveryFile>(&file).unwrap().token
+        }
+
+        async fn accepts(&self, token: &str) -> bool {
+            let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+            // Past the token check, a request fails only because no WebView is connected.
+            call(self.port, token, &ping).await.0 != 401
         }
 
         /// The Node CLI finds the write bridge through this file.
@@ -1468,6 +1537,70 @@ mod tests {
 
         assert!(status.running && !status.allow_write);
         assert!(!desktop.write_bridge_is_published(), "the write bridge still accepts edits");
+    }
+
+    #[tokio::test]
+    async fn rotating_replaces_the_token_everywhere_at_once() {
+        let desktop = Desktop::new();
+        desktop.start(true, false).await.unwrap();
+        let old = desktop.published_token();
+
+        let status = rotate_http_token(&desktop.http).unwrap();
+
+        let new = desktop.published_token();
+        assert_ne!(new, old);
+        assert!(status.token_persisted);
+        assert_eq!(desktop.keychain.load().as_ref(), Some(&new));
+        assert!(desktop.accepts(&new).await && !desktop.accepts(&old).await);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_rotation_the_proxy_cannot_be_told_about_leaves_the_old_token_working() {
+        let desktop = Desktop::new();
+        desktop.start(true, false).await.unwrap();
+        let old = desktop.published_token();
+        // myOKR refuses to write through a symlinked folder; reading the file still works.
+        let moved = desktop.dir.with_extension("moved");
+        fs::rename(&desktop.dir, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &desktop.dir).unwrap();
+
+        let rotated = rotate_http_token(&desktop.http);
+
+        assert!(rotated.is_err(), "Settings would say the token was rotated");
+        assert_eq!(desktop.published_token(), old);
+        assert_eq!(desktop.keychain.load(), Some(old.clone()), "the next launch would use another token");
+        assert!(desktop.accepts(&old).await);
+        fs::remove_dir_all(&moved).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_rotation_the_keychain_refuses_leaves_the_old_token_working() {
+        let desktop = Desktop::new();
+        desktop.start(true, false).await.unwrap();
+        let old = desktop.published_token();
+        desktop.keychain.fails.store(true, Ordering::Relaxed);
+
+        // Rotating only this session would bring the old token back at the next launch.
+        let error = rotate_http_token(&desktop.http).unwrap_err();
+
+        assert!(error.contains("The keychain is locked."), "{error}");
+        assert_eq!(desktop.published_token(), old);
+        assert!(desktop.accepts(&old).await);
+    }
+
+    #[tokio::test]
+    async fn without_a_keychain_the_token_can_still_be_rotated_for_this_session() {
+        let desktop = Desktop::new();
+        desktop.keychain.fails.store(true, Ordering::Relaxed);
+        desktop.start(true, false).await.unwrap();
+        let old = desktop.published_token();
+
+        let status = rotate_http_token(&desktop.http).unwrap();
+
+        let new = desktop.published_token();
+        assert!(!status.token_persisted);
+        assert!(desktop.accepts(&new).await && !desktop.accepts(&old).await);
     }
 
     #[test]
