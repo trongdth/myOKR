@@ -299,6 +299,18 @@ fn connect_to_app(disc: &DiscoveryFile) -> Result<BufReader<DeadlineStream>, Sen
     }
 }
 
+/// myOKR hangs up when no request follows its proof soon, as can happen on a busy
+/// computer. A request sent after that would look like one that may have run.
+fn has_hung_up(stream: &TcpStream) -> bool {
+    let look = || {
+        stream.set_nonblocking(true)?;
+        let seen = stream.peek(&mut [0]);
+        stream.set_nonblocking(false)?;
+        seen
+    };
+    !matches!(look(), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+}
+
 fn answers_hello(conn: &mut BufReader<DeadlineStream>, disc: &DiscoveryFile) -> io::Result<bool> {
     let mut nonce = [0u8; 16];
     getrandom::fill(&mut nonce).map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
@@ -326,6 +338,9 @@ fn answers_hello(conn: &mut BufReader<DeadlineStream>, disc: &DiscoveryFile) -> 
 
 fn send_to_app(disc: &DiscoveryFile, payload: &[u8]) -> Result<HttpResponse, SendError> {
     let mut conn = connect_to_app(disc)?;
+    if has_hung_up(&conn.get_ref().stream) {
+        return Err(SendError::NotSent(SERVER_UNAVAILABLE_MSG));
+    }
     let head = format!(
         "POST /mcp HTTP/1.1\r\n\
          Host: 127.0.0.1:{}\r\n\

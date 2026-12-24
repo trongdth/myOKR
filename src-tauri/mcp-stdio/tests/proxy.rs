@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -58,13 +58,20 @@ fn run_proxy(discovery: &Path, lines: &[impl Display]) -> Vec<Value> {
 }
 
 fn run_proxy_with(variable: &str, value: &Path, lines: &[impl Display]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_myokr-mcp-stdio"))
+    ask(start_proxy(variable, value), lines)
+}
+
+fn start_proxy(variable: &str, value: &Path) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_myokr-mcp-stdio"))
         .env_remove("XDG_DATA_HOME")
         .env(variable, value)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .unwrap();
+        .unwrap()
+}
+
+fn ask(mut child: Child, lines: &[impl Display]) -> Vec<Value> {
     let mut stdin = child.stdin.take().unwrap();
     for line in lines {
         writeln!(stdin, "{line}").unwrap();
@@ -397,6 +404,42 @@ fn a_token_rotated_between_the_proof_and_the_request_is_retried_once() {
     assert_eq!(replies[0]["result"]["method"], "tools/call");
     let calls = log.lock().unwrap().iter().filter(|(_, what)| what == "tools/call").count();
     assert_eq!(calls, 2);
+}
+
+/// myOKR soon hangs up when no request follows its proof. On a busy computer the proxy
+/// may get no time before that.
+#[cfg(unix)]
+#[test]
+fn a_request_held_up_until_myokr_hung_up_goes_out_on_a_new_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let discovery = Discovery::new(port, TOKEN);
+    let proxy = start_proxy("MYOKR_MCP_HTTP_PATH", &discovery.file);
+    let pid = proxy.id().to_string();
+    thread::spawn(move || {
+        let signal = |name| assert!(Command::new("kill").args([name, pid.as_str()]).status().unwrap().success());
+        for (connection, stream) in listener.incoming().enumerate() {
+            let mut out = stream.unwrap();
+            let mut input = BufReader::new(out.try_clone().unwrap());
+            let (hello, ..) = read_head(&mut input).unwrap();
+            let hmac = proof(TOKEN, port, out.peer_addr().unwrap(), nonce_of(&hello).unwrap());
+            if connection == 0 {
+                signal("-STOP");
+                send_proof(&mut out, &hmac);
+                drop((out, input));
+                signal("-CONT");
+                continue;
+            }
+            send_proof(&mut out, &hmac);
+            let (.., body) = read_request(&mut input).unwrap();
+            let answer = result(&serde_json::from_slice(&body).unwrap()).to_string();
+            write!(out, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{answer}", answer.len()).unwrap();
+        }
+    });
+
+    let replies = ask(proxy, &[create_task_call(7)]);
+
+    assert_eq!(replies, [result(&create_task_call(7))]);
 }
 
 #[test]
