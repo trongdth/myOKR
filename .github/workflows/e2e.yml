@@ -40,6 +40,7 @@ jobs:
         os: [ubuntu-22.04, macos-latest, windows-latest]
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -67,6 +68,7 @@ jobs:
   # The local MCP server, its permission gates and the write bridge.
   rust:
     runs-on: ubuntu-22.04
+    timeout-minutes: 40
 
     steps:
       - name: Checkout repository

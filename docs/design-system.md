@@ -1778,6 +1778,8 @@ Decided in the Settings-revamp grilling session (2026-11-17); desktop only
     start at launch is off, and stays off until it is turned on again. Delete is
     usable only while the write bridge runs, and resets to off on every bridge
     start or app launch. The port can change only while the server is stopped.
+    Until the start at launch is done, the controls show the saved choices and
+    are disabled. An open tab re-reads the status from Rust every 2 seconds.
   - **Client setup** has two modes, `HTTP URL (recommended)` and `Stdio proxy
     (Claude Desktop)`, and six presets: Google Antigravity, Cursor, Claude Code,
     Codex CLI, Claude Desktop (switches to stdio) and Generic MCP JSON. HTTP
