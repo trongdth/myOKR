@@ -2356,6 +2356,33 @@ mod tests {
         assert_eq!((status, &reply["result"]["isError"]), (200, &json!(true)), "{reply}");
     }
 
+    /// The Node CLI's writes arrive there. Both servers close when edits are turned off.
+    #[tokio::test]
+    async fn a_write_still_arriving_at_the_older_bridge_when_edits_are_turned_off_does_not_run() {
+        let app = tauri::test::mock_app();
+        let desktop = Desktop::new();
+        app.manage(desktop.bridge.clone());
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        let webview = Channel::new(move |_| {
+            flag.store(true, Ordering::Relaxed);
+            Ok(())
+        });
+        mcp_bridge::mcp_webview_ready(app.state(), webview);
+        desktop.start(true, true).await.unwrap();
+        let file = fs::read(desktop.paths().bridge).unwrap();
+        let bridge: Value = serde_json::from_slice(&file).unwrap();
+        let (port, token) = (bridge["port"].as_u64().unwrap() as u16, bridge["token"].as_str().unwrap());
+        let write = json!({ "op": "plan_create_task", "params": { "title": "Call Mai" } });
+        let half_sent = begin(port, "/v1/write", token, &write).await;
+
+        desktop.set_permissions(true, false).await;
+
+        let (status, reply) = finish(half_sent).await;
+        assert!(!ran.load(Ordering::Relaxed), "the write ran after edits were turned off");
+        assert_eq!((status, &reply["code"]), (503, &json!("BRIDGE_STOPPED")));
+    }
+
     #[tokio::test]
     async fn a_write_cut_off_by_stopping_the_server_is_not_reported_as_undone() {
         let app = tauri::test::mock_app();

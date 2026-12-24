@@ -743,6 +743,28 @@ pub(crate) fn requires_delete_permission(op: &str, params: &Value) -> bool {
     false
 }
 
+fn stopped_response() -> Response<Full<Bytes>> {
+    json_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        json!({ "error": "Local MCP bridge is not running.", "code": "BRIDGE_STOPPED" }),
+    )
+}
+
+/// Whether deletes are on for this caller at this moment, or why it is turned away.
+fn admit(cfg: &BridgeRuntimeConfig, headers: &HeaderMap) -> Result<bool, Response<Full<Bytes>>> {
+    let auth = cfg.shared.lock().unwrap();
+    if !auth.active {
+        return Err(stopped_response());
+    }
+    if !verify_bearer(headers, &auth.token_hex) {
+        return Err(json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": "Invalid or missing bearer token.", "code": "UNAUTHORIZED" }),
+        ));
+    }
+    Ok(auth.delete_enabled)
+}
+
 async fn handle_http_request<B>(
     req: Request<B>,
     cfg: BridgeRuntimeConfig,
@@ -752,10 +774,7 @@ where
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     if !cfg.shared.lock().unwrap().active {
-        return json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({ "error": "Local MCP bridge is not running.", "code": "BRIDGE_STOPPED" }),
-        );
+        return stopped_response();
     }
 
     let headers = req.headers();
@@ -808,12 +827,8 @@ where
     }
 
     if method == Method::GET && path == "/v1/state/focus" {
-        let expected_token = cfg.shared.lock().unwrap().token_hex.clone();
-        if !verify_bearer(headers, &expected_token) {
-            return json_response(
-                StatusCode::UNAUTHORIZED,
-                json!({ "error": "Invalid or missing bearer token.", "code": "UNAUTHORIZED" }),
-            );
+        if let Err(refusal) = admit(&cfg, headers) {
+            return refusal;
         }
         return forward_to_webview(cfg, "read".into(), "focus_get_day_plan".into(), json!({}), None).await;
     }
@@ -831,18 +846,12 @@ where
             );
         }
 
-        let (expected_token, delete_enabled) = {
-            let guard = cfg.shared.lock().unwrap();
-            (guard.token_hex.clone(), guard.delete_enabled)
-        };
-        if !verify_bearer(headers, &expected_token) {
-            return json_response(
-                StatusCode::UNAUTHORIZED,
-                json!({ "error": "Invalid or missing bearer token.", "code": "UNAUTHORIZED" }),
-            );
+        let (caller, body) = req.into_parts();
+        if let Err(refusal) = admit(&cfg, &caller.headers) {
+            return refusal;
         }
 
-        let limited = Limited::new(req.into_body(), MAX_BODY_BYTES);
+        let limited = Limited::new(body, MAX_BODY_BYTES);
         let collected = tokio::time::timeout(
             Duration::from_millis(BODY_READ_TIMEOUT_MS),
             limited.collect(),
@@ -863,6 +872,11 @@ where
                 );
             }
             Ok(Ok(frame)) => frame.to_bytes(),
+        };
+        // The user may have changed Settings while the body was on its way.
+        let delete_enabled = match admit(&cfg, &caller.headers) {
+            Ok(delete_enabled) => delete_enabled,
+            Err(refusal) => return refusal,
         };
 
         let parsed: WriteRequestBody = match serde_json::from_slice::<WriteRequestBody>(&body_bytes) {
