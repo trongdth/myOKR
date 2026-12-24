@@ -36,7 +36,8 @@ const WEBVIEW_DEADLINE_MS: u64 = 12_000;
 const WEBVIEW_TIMEOUT_MS: u64 = 15_000;
 const MAX_CONCURRENT_CONNS: usize = 32;
 const RATE_WINDOW_SECS: u64 = 60;
-const MAX_HTTP_REQS_PER_MIN: usize = 120;
+const MAX_HTTP_CALLS_PER_MIN: usize = 120;
+const MAX_BATCH_CALLS: usize = 100; // the MCP SDK's own limit
 const HTTP_TOKEN_KEYCHAIN_KEY: &str = "mcp_http_token";
 const HTTP_DISCOVERY_FILENAME: &str = "mcp-http.json";
 const HELLO_PATH: &str = "/v1/hello";
@@ -113,35 +114,37 @@ struct HttpDiscoveryFile {
 }
 
 struct HttpRateLimiter {
-    requests: VecDeque<Instant>,
+    calls: VecDeque<Instant>,
 }
 
 impl HttpRateLimiter {
     fn new() -> Self {
         Self {
-            requests: VecDeque::new(),
+            calls: VecDeque::new(),
         }
     }
 
-    fn check_and_record(&mut self, now: Instant) -> Result<(), u64> {
+    /// Records `count` calls, or none of them and the seconds until they fit.
+    fn check_and_record(&mut self, now: Instant, count: usize) -> Result<(), u64> {
         let cutoff = now
             .checked_sub(Duration::from_secs(RATE_WINDOW_SECS))
             .unwrap_or(now);
-        while matches!(self.requests.front(), Some(&t) if t < cutoff) {
-            self.requests.pop_front();
+        while matches!(self.calls.front(), Some(&t) if t < cutoff) {
+            self.calls.pop_front();
         }
-        if self.requests.len() >= MAX_HTTP_REQS_PER_MIN {
+        let excess = (self.calls.len() + count).saturating_sub(MAX_HTTP_CALLS_PER_MIN);
+        if excess > 0 {
             let retry = self
-                .requests
-                .front()
-                .map(|&oldest| {
-                    let elapsed = now.saturating_duration_since(oldest).as_secs();
+                .calls
+                .get(excess - 1)
+                .map(|&must_expire| {
+                    let elapsed = now.saturating_duration_since(must_expire).as_secs();
                     RATE_WINDOW_SECS.saturating_sub(elapsed).max(1)
                 })
-                .unwrap_or(1);
+                .unwrap_or(RATE_WINDOW_SECS);
             return Err(retry);
         }
-        self.requests.push_back(now);
+        self.calls.extend(std::iter::repeat(now).take(count));
         Ok(())
     }
 }
@@ -546,27 +549,40 @@ fn evaluate_single_jsonrpc_permission(
     }
 }
 
+/// Refuses a message that Settings block. A batch never runs in part: one blocked
+/// call refuses all of it, and every request in it is told why, so no client waits
+/// for an answer that will not come.
 fn check_jsonrpc_permissions(
     body: &Value,
     allow_read: bool,
     allow_write: bool,
     delete_enabled: bool,
 ) -> Option<Value> {
-    if let Some(arr) = body.as_array() {
-        let mut blocked = Vec::new();
-        for item in arr {
-            if let Some(resp) =
-                evaluate_single_jsonrpc_permission(item, allow_read, allow_write, delete_enabled)
-            {
-                blocked.push(resp);
-            }
-        }
-        if !blocked.is_empty() {
-            return Some(Value::Array(blocked));
-        }
+    let refusal = |msg: &Value| {
+        evaluate_single_jsonrpc_permission(msg, allow_read, allow_write, delete_enabled)
+    };
+    let Some(batch) = body.as_array() else {
+        return refusal(body);
+    };
+    if batch.iter().all(|msg| refusal(msg).is_none()) {
         return None;
     }
-    evaluate_single_jsonrpc_permission(body, allow_read, allow_write, delete_enabled)
+    Some(
+        batch
+            .iter()
+            .filter(|msg| msg.get("id").is_some() && msg.get("method").is_some())
+            .map(|msg| refusal(msg).unwrap_or_else(|| not_run_jsonrpc(msg)))
+            .collect(),
+    )
+}
+
+/// The answer to an allowed request whose batch was refused.
+fn not_run_jsonrpc(msg: &Value) -> Value {
+    let reason = "Nothing in this batch ran, because myOKR Settings block another call in it. Send this one on its own.";
+    if msg["method"] == "tools/call" {
+        return tool_error_jsonrpc(msg["id"].clone(), reason);
+    }
+    json!({ "jsonrpc": "2.0", "id": msg["id"], "error": { "code": -32000, "message": reason } })
 }
 
 #[derive(Clone)]
@@ -794,7 +810,7 @@ async fn handle_public_http_request(
         .rate_limiter
         .lock()
         .unwrap()
-        .check_and_record(Instant::now())
+        .check_and_record(Instant::now(), 1)
     {
         return rate_limited_response(retry_after);
     }
@@ -859,6 +875,23 @@ async fn handle_public_http_request(
             );
         }
     };
+
+    // The request itself was counted above, before its body was read.
+    let more_calls = parsed.as_array().map_or(0, |batch| batch.len().saturating_sub(1));
+    if more_calls >= MAX_BATCH_CALLS {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({
+                "jsonrpc": "2.0",
+                "error": { "code": -32600, "message": format!("A batch must not exceed {MAX_BATCH_CALLS} calls.") },
+                "id": null
+            }),
+        );
+    }
+    let counted = cfg.rate_limiter.lock().unwrap().check_and_record(Instant::now(), more_calls);
+    if let Err(retry_after) = counted {
+        return rate_limited_response(retry_after);
+    }
 
     let delete_enabled = allow_write && cfg.delete_authority.is_enabled();
     if let Some(blocked_jsonrpc) =
@@ -1727,6 +1760,89 @@ mod tests {
             let expected_body = serde_json::from_str(reply["body"].as_str().unwrap());
             assert_eq!(body, expected_body.unwrap_or(Value::Null), "{name}");
         }
+    }
+
+    /// Sends one body to a running server and returns (HTTP status, reply).
+    async fn call(port: u16, token: &str, body: &Value) -> (u16, Value) {
+        let body = Bytes::from(body.to_string());
+        let (status, _, reply) =
+            local_http_post(port, token, "application/json, text/event-stream", body).await.unwrap();
+        (status.as_u16(), serde_json::from_slice(&reply).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn a_batch_holding_a_blocked_call_runs_nothing_and_answers_every_id() {
+        let app = tauri::test::mock_app();
+        let token = "f".repeat(64);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut cfg = test_server_cfg(port, &token, true, false, false, Arc::default());
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let log = ran.clone();
+        cfg.dispatcher = webview_dispatcher(&app, move |envelope| {
+            log.lock().unwrap().push(envelope["body"].clone());
+            json!({ "requestId": envelope["requestId"], "status": 200, "contentType": "application/json", "body": "{}" })
+        });
+        let (_tx, rx) = oneshot::channel();
+        tokio::spawn(run_public_accept_loop(listener, cfg, rx));
+
+        let (status, reply) = call(
+            port,
+            &token,
+            &json!([
+                { "jsonrpc": "2.0", "id": "read", "method": "tools/call", "params": { "name": "plan_list_cycles" } },
+                { "jsonrpc": "2.0", "id": "edit", "method": "tools/call", "params": { "name": "plan_create_task" } },
+                { "jsonrpc": "2.0", "method": "notifications/initialized" },
+                { "jsonrpc": "2.0", "id": 4, "method": "tools/list" },
+            ]),
+        )
+        .await;
+
+        assert_eq!(status, 200);
+        let replies = reply.as_array().unwrap();
+        let ids: Vec<&Value> = replies.iter().map(|r| &r["id"]).collect();
+        assert_eq!(ids, [&json!("read"), &json!("edit"), &json!(4)]);
+        let reason = |i: usize| replies[i]["error"]["message"].as_str().unwrap_or_else(|| {
+            assert_eq!(replies[i]["result"]["isError"], true, "{}", replies[i]);
+            replies[i]["result"]["content"][0]["text"].as_str().unwrap()
+        });
+        assert!(reason(0).contains("Nothing in this batch ran"), "{}", reason(0));
+        assert!(reason(1).contains("AI edits are disabled"), "{}", reason(1));
+        assert!(reason(2).contains("Nothing in this batch ran"), "{}", reason(2));
+        assert!(ran.lock().unwrap().is_empty(), "part of a refused batch ran");
+    }
+
+    #[tokio::test]
+    async fn every_call_in_a_batch_counts_toward_the_120_calls_a_minute() {
+        let token = "b".repeat(64);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cfg = test_server_cfg(port, &token, true, false, false, Arc::default());
+        let (_tx, rx) = oneshot::channel();
+        tokio::spawn(run_public_accept_loop(listener, cfg, rx));
+        let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+        let batch = |calls: usize| Value::Array(vec![ping.clone(); calls]);
+
+        assert_eq!(call(port, &token, &batch(100)).await.0, 200);
+        assert_eq!(call(port, &token, &batch(19)).await.0, 200);
+        assert_eq!(call(port, &token, &batch(2)).await.0, 429, "calls 120 and 121");
+        let (status, reply) = call(port, &token, &ping).await;
+        assert_eq!((status, &reply["error"]), (429, &json!("Rate limit exceeded.")));
+    }
+
+    #[tokio::test]
+    async fn a_batch_larger_than_the_engine_takes_is_refused_as_invalid_not_as_too_soon() {
+        let token = "b".repeat(64);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cfg = test_server_cfg(port, &token, true, false, false, Arc::default());
+        let (_tx, rx) = oneshot::channel();
+        tokio::spawn(run_public_accept_loop(listener, cfg, rx));
+        let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+
+        let (status, reply) = call(port, &token, &Value::Array(vec![ping; 101])).await;
+
+        assert_eq!((status, &reply["error"]["code"]), (400, &json!(-32600)));
     }
 
     #[tokio::test]

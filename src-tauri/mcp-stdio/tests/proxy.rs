@@ -150,6 +150,8 @@ enum Answer {
     Chunked(Value),
     Accepted,
     Unauthorized,
+    /// An HTTP failure with the JSON-RPC error body myOKR sends, which cannot know the id.
+    Failed(u16, &'static str),
     HangUp,
 }
 
@@ -184,7 +186,7 @@ fn fake_app(
                     continue;
                 }
                 let message: Value = serde_json::from_slice(&body).unwrap();
-                let method = message["method"].as_str().unwrap().to_string();
+                let method = message["method"].as_str().unwrap_or("batch").to_string();
                 seen.lock().unwrap().push((connection, method));
                 let authorized = authorization == format!("Bearer {}", accepts.lock().unwrap());
                 match answer(Incoming { port, authorized, message }) {
@@ -206,6 +208,11 @@ fn fake_app(
                     Answer::Accepted => write!(out, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n").unwrap(),
                     Answer::Unauthorized => {
                         write!(out, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{{}}").unwrap()
+                    }
+                    Answer::Failed(status, message) => {
+                        let error = json!({ "code": -32000, "message": message });
+                        let v = json!({ "jsonrpc": "2.0", "error": error, "id": null }).to_string();
+                        write!(out, "HTTP/1.1 {status} Failed\r\nContent-Length: {}\r\n\r\n{v}", v.len()).unwrap()
                     }
                     Answer::HangUp => {}
                 }
@@ -392,4 +399,36 @@ fn a_peer_that_answers_one_byte_at_a_time_cannot_hold_the_proxy() {
 
     assert!(replies[0]["error"].is_object());
     assert!(started.elapsed() < Duration::from_secs(10), "took {:?}", started.elapsed());
+}
+
+#[test]
+fn a_failure_myokr_reports_without_an_id_reaches_the_request_that_waits_for_it() {
+    let shared = token(TOKEN);
+    let (port, _) = fake_app(shared.clone(), shared, |_| Answer::Failed(504, "Timed out waiting for myOKR."));
+    let discovery = Discovery::new(port, TOKEN);
+
+    let replies = run_proxy(
+        &discovery.file,
+        &[
+            create_task_call(5),
+            json!([create_task_call(6), { "jsonrpc": "2.0", "method": "notifications/initialized" }, create_task_call(7)]),
+        ],
+    );
+
+    let failed = |id: u32| {
+        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "Timed out waiting for myOKR." } })
+    };
+    assert_eq!(replies, [failed(5), json!([failed(6), failed(7)])]);
+}
+
+#[test]
+fn a_batch_sent_while_myokr_is_closed_answers_every_id() {
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let discovery = Discovery::new(closed, TOKEN);
+
+    let replies = run_proxy(&discovery.file, &[json!([create_task_call(1), create_task_call(2)])]);
+
+    assert_eq!(replies.len(), 1, "a batch gets one answer line");
+    assert_eq!((&replies[0][0]["id"], &replies[0][1]["id"]), (&json!(1), &json!(2)));
+    assert!(replies[0][0]["error"]["message"].as_str().unwrap().contains("Open myOKR"));
 }

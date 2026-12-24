@@ -362,11 +362,6 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result
     Ok(Some(s))
 }
 
-fn extract_request_id(raw_line: &str) -> Option<Value> {
-    let val: Value = serde_json::from_str(raw_line).ok()?;
-    val.as_object()?.get("id").cloned()
-}
-
 fn write_jsonrpc_line<W: Write>(writer: &mut W, payload: &Value) -> io::Result<()> {
     let text = serde_json::to_string(payload)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -375,26 +370,21 @@ fn write_jsonrpc_line<W: Write>(writer: &mut W, payload: &Value) -> io::Result<(
     writer.flush()
 }
 
-fn write_error_if_request<W: Write>(
-    writer: &mut W,
-    id: Option<Value>,
-    code: i64,
-    message: &str,
-) -> io::Result<()> {
-    let Some(req_id) = id else {
-        return Ok(());
+/// Answers every request in `line`. A client matches answers by id, so a failure
+/// without the right one leaves it waiting until its own timeout.
+fn write_failure<W: Write>(writer: &mut W, line: &str, code: i64, message: &str) -> io::Result<()> {
+    let failed = |id: &Value| {
+        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
     };
-    write_jsonrpc_line(
-        writer,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "error": {
-                "code": code,
-                "message": message
-            }
-        }),
-    )
+    let waiting = |msg: &Value| msg.get("method").and(msg.get("id")).map(failed);
+    let answer = match serde_json::from_str::<Value>(line) {
+        Ok(Value::Array(batch)) => Some(batch.iter().filter_map(waiting).collect::<Vec<_>>())
+            .filter(|answers| !answers.is_empty())
+            .map(Value::Array),
+        Ok(msg) => waiting(&msg),
+        Err(_) => Some(failed(&Value::Null)),
+    };
+    answer.map_or(Ok(()), |answer| write_jsonrpc_line(writer, &answer))
 }
 
 fn forward_line(
@@ -425,30 +415,22 @@ fn forward_line(
     }
 }
 
+/// The app's answer, or its failure. A failure never carries the id of the request
+/// it belongs to, so only its code and text are kept.
 fn read_reply(resp: HttpResponse) -> Result<Option<Value>, (i64, String)> {
-    if resp.status == 202 || resp.status == 204 || resp.body.is_empty() {
+    if resp.status == 202 || resp.status == 204 {
         return Ok(None);
     }
-
-    if let Ok(parsed) = serde_json::from_slice::<Value>(&resp.body) {
-        if (200..300).contains(&resp.status) {
-            return Ok(Some(parsed));
-        }
-        if parsed.get("jsonrpc").is_some() {
-            return Ok(Some(parsed));
-        }
-        let msg = parsed
-            .get("error")
-            .and_then(|v| v.as_str())
-            .unwrap_or(SERVER_UNAVAILABLE_MSG)
-            .to_string();
-        return Err((-32000, msg));
+    let body = serde_json::from_slice::<Value>(&resp.body).unwrap_or(Value::Null);
+    if (200..300).contains(&resp.status) && !body.is_null() {
+        return Ok(Some(body));
     }
-
-    Err((
-        -32000,
-        format!("myOKR HTTP MCP server returned unexpected HTTP {}.", resp.status),
-    ))
+    let error = &body["error"];
+    let message = error.as_str().or(error["message"].as_str()).map_or_else(
+        || format!("myOKR HTTP MCP server returned unexpected HTTP {}.", resp.status),
+        str::to_string,
+    );
+    Err((error["code"].as_i64().unwrap_or(-32000), message))
 }
 
 fn run_proxy_loop<R: BufRead, W: Write>(
@@ -470,11 +452,10 @@ fn run_proxy_loop<R: BufRead, W: Write>(
         if trimmed.is_empty() {
             continue;
         }
-        let req_id = extract_request_id(trimmed);
         match forward_line(disc_path, &mut cached, trimmed.as_bytes()) {
             Ok(Some(val)) => write_jsonrpc_line(writer, &val)?,
             Ok(None) => {}
-            Err((code, msg)) => write_error_if_request(writer, req_id, code, &msg)?,
+            Err((code, msg)) => write_failure(writer, trimmed, code, &msg)?,
         }
     }
     Ok(())
