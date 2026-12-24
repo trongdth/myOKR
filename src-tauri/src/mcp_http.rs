@@ -26,7 +26,7 @@ use crate::mcp_bridge::{
     self, bytes_to_hex, constant_time_eq_32, extract_nonce_from_query,
     has_framing_smuggling_headers, hmac_sha256, is_bridge_delete_enabled, now_epoch_ms,
     random_bytes, requires_delete_permission, write_private_json_atomic, McpBridgeState,
-    BODY_READ_TIMEOUT_MS, HEADER_READ_TIMEOUT_MS,
+    BODY_READ_TIMEOUT_MS, CHECK_BEFORE_RETRY, HEADER_READ_TIMEOUT_MS,
 };
 
 pub const DEFAULT_MCP_HTTP_PORT: u16 = 47821;
@@ -44,9 +44,6 @@ const MAX_BATCH_CALLS: usize = 100; // the MCP SDK's own limit
 const HTTP_TOKEN_KEYCHAIN_KEY: &str = "mcp_http_token";
 pub(crate) const HTTP_DISCOVERY_FILENAME: &str = "mcp-http.json";
 const HELLO_PATH: &str = "/v1/hello";
-/// Ends every answer that leaves the outcome of a request open.
-const CHECK_BEFORE_RETRY: &str =
-    "If this was a write, check myOKR to verify whether it applied before retrying.";
 
 /// Complete allowlist of read-only MCP tools (must match mcp-server/src/tools/*).
 /// Any `tools/call` name NOT in this list is treated as a write/mutation tool
@@ -1648,6 +1645,12 @@ mod tests {
             Ok(())
         }
 
+        /// The write bridge's port and token, from the file the Node CLI reads.
+        fn published_write_bridge(&self) -> (u16, String) {
+            let file: Value = serde_json::from_slice(&fs::read(self.paths().bridge).unwrap()).unwrap();
+            (file["port"].as_u64().unwrap() as u16, file["token"].as_str().unwrap().to_string())
+        }
+
         /// The token the stdio proxy will use, from the file it reads.
         fn published_token(&self) -> String {
             let file = fs::read(self.paths().http).unwrap();
@@ -2487,17 +2490,42 @@ mod tests {
         });
         mcp_bridge::mcp_webview_ready(app.state(), webview);
         desktop.start(true, true).await.unwrap();
-        let file = fs::read(desktop.paths().bridge).unwrap();
-        let bridge: Value = serde_json::from_slice(&file).unwrap();
-        let (port, token) = (bridge["port"].as_u64().unwrap() as u16, bridge["token"].as_str().unwrap());
+        let (port, token) = desktop.published_write_bridge();
         let write = json!({ "op": "plan_create_task", "params": { "title": "Call Mai" } });
-        let half_sent = begin(port, "/v1/write", token, &write).await;
+        let half_sent = begin(port, "/v1/write", &token, &write).await;
 
         desktop.set_permissions(true, false).await;
 
         let (status, reply) = finish(half_sent).await;
         assert!(!ran.load(Ordering::Relaxed), "the write ran after edits were turned off");
         assert_eq!((status, &reply["code"]), (503, &json!("BRIDGE_STOPPED")));
+    }
+
+    #[tokio::test]
+    async fn a_write_cut_off_at_the_older_bridge_is_not_reported_as_undone() {
+        let app = tauri::test::mock_app();
+        let desktop = Desktop::new();
+        app.manage(desktop.bridge.clone());
+        // A WebView that has the write and is still working on it.
+        let (received, mut envelopes) = tokio::sync::mpsc::unbounded_channel();
+        let webview = Channel::new(move |_| {
+            received.send(()).unwrap();
+            Ok(())
+        });
+        mcp_bridge::mcp_webview_ready(app.state(), webview);
+        desktop.start(true, true).await.unwrap();
+        let (port, token) = desktop.published_write_bridge();
+        let write = json!({ "op": "plan_create_task", "params": { "title": "Call Mai" } });
+        let client = tokio::spawn(async move { finish(begin(port, "/v1/write", &token, &write).await).await });
+        envelopes.recv().await.unwrap();
+
+        desktop.set_permissions(true, false).await;
+
+        let (status, reply) = client.await.unwrap();
+        let message = reply["error"].as_str().unwrap();
+        // Any other status than 503 would end the CLI's reads of the Day plan as well.
+        assert_eq!(status, 503);
+        assert!(message.contains("check myOKR to verify whether it applied before retrying"), "{message}");
     }
 
     #[tokio::test]

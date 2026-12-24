@@ -26,6 +26,9 @@ const MAX_BODY_BYTES: usize = 262_144; // 256 KB
 // A test may be stalled by a busy machine, which must not look like a slow client.
 pub(crate) const HEADER_READ_TIMEOUT_MS: u64 = if cfg!(test) { 10_000 } else { 500 };
 pub(crate) const BODY_READ_TIMEOUT_MS: u64 = if cfg!(test) { 10_000 } else { 1_000 };
+/// Ends every answer that leaves the outcome of a request open.
+pub(crate) const CHECK_BEFORE_RETRY: &str =
+    "If this was a write, check myOKR to verify whether it applied before retrying.";
 const WEBVIEW_TIMEOUT_MS: u64 = 15_000;
 const WEBVIEW_DEADLINE_MS: u64 = 12_000;
 const MAX_CONCURRENT_CONNS: usize = 32;
@@ -1014,7 +1017,7 @@ async fn forward_to_webview(
         Ok(Err(_)) => json_response(
             StatusCode::SERVICE_UNAVAILABLE,
             json!({
-                "error": "myOKR WebView closed before responding.",
+                "error": format!("myOKR stopped its write bridge before this request finished. {CHECK_BEFORE_RETRY}"),
                 "code": "BRIDGE_ABORTED",
             }),
         ),
