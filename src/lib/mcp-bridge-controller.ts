@@ -270,6 +270,7 @@ async function initialize(): Promise<void> {
   let http = await bestEffortHttpStatus();
 
   if (wantedHttp) {
+    update({ httpPending: 'start' });
     try {
       http = await invoke<McpHttpStatus>('mcp_http_start', { ...prefs });
     } catch (err) {
@@ -379,12 +380,13 @@ export async function setHttpServerEnabled(enabled: boolean): Promise<boolean> {
     warning: null,
   });
 
+  // Saved first: a page that reloads while this waits acts on what was saved.
+  const saved = writeBoolPref(MCP_HTTP_ENABLED_KEY, enabled);
   try {
     const http = enabled
       ? await invoke<McpHttpStatus>('mcp_http_start', { port, ...permissions })
       : await invoke<McpHttpStatus>('mcp_http_stop');
     const bridge = await bestEffortBridgeStatus();
-    const saved = writeBoolPref(MCP_HTTP_ENABLED_KEY, enabled);
     update({
       http,
       bridge,
@@ -397,7 +399,7 @@ export async function setHttpServerEnabled(enabled: boolean): Promise<boolean> {
   } catch (err) {
     const http = await bestEffortHttpStatus();
     const bridge = await bestEffortBridgeStatus();
-    if (enabled && !http?.running) writeBoolPref(MCP_HTTP_ENABLED_KEY, false);
+    writeBoolPref(MCP_HTTP_ENABLED_KEY, http?.running === true);
     update({
       http,
       bridge,

@@ -151,8 +151,11 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
       held: ['mcp_http_start'],
     });
     await openMcpTab(page);
-    const { mcp, reads, edits, port } = controls(page);
+    const { mcp, run, reads, edits, port } = controls(page);
 
+    await expect(mcp).toContainText('Starting local MCP server');
+    await expect(run).toHaveAttribute(...isOn(true));
+    await expect(run).toBeDisabled();
     await expect(reads).toHaveAttribute(...isOn(false));
     await expect(edits).toHaveAttribute(...isOn(true));
     await expect(port).toHaveValue('50123');
@@ -160,6 +163,37 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
 
     await page.evaluate(() => window.__releaseMockMcpCommands!());
     await expect(mcp).toContainText('Listening on http://127.0.0.1:50123/mcp');
+  });
+
+  test('a start that was still waiting when the page reloaded is picked up again', async ({ page }) => {
+    await bootApp(page, { held: ['mcp_http_start'] });
+    await openMcpTab(page);
+    const { mcp, run } = controls(page);
+    await run.click();
+    await expect(mcp).toContainText('Starting local MCP server');
+
+    await page.reload();
+    await waitForApp(page);
+    await openMcpTab(page);
+
+    // Otherwise the tab offers its switches while the first start is about to use the old ones.
+    await expect(mcp).toContainText('Listening on');
+    await expect(run).toHaveAttribute(...isOn(true));
+  });
+
+  test('a stop that was still waiting when the page reloaded still counts', async ({ page }) => {
+    await bootApp(page, { saved: { myokr_mcp_http_enabled: 'true' }, held: ['mcp_http_stop'] });
+    await openMcpTab(page);
+    const { mcp, run } = controls(page);
+    await run.click();
+    await expect(mcp).toContainText('Stopping local MCP server');
+
+    await page.reload();
+    await waitForApp(page);
+    await openMcpTab(page);
+
+    await expect(mcp).toContainText('Local MCP server stopped');
+    expect(await serverStarts(page)).toEqual([]);
   });
 
   test('the tab notices a server that something else started', async ({ page }) => {

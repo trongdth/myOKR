@@ -86,6 +86,7 @@ export default function McpSettingsApp() {
   const runtimeStatus = serverStatus(state.runtimeError, state.runtime?.available);
 
   const httpRunning = state.http?.running === true;
+  const httpOn = httpRunning || state.httpPending === 'start';
   const bridgeRunning = state.bridge?.running === true;
   const { allowRead, allowWrite, allowUrlToken } = mcpPermissions(state);
   const activePort = state.http?.running ? state.http.port : state.prefs.port;
@@ -399,8 +400,8 @@ export default function McpSettingsApp() {
                 type="button"
                 role="switch"
                 aria-label="Run local MCP server"
-                aria-checked={httpRunning}
-                className={`toggle-switch${httpRunning ? ' on' : ''}`}
+                aria-checked={httpOn}
+                className={`toggle-switch${httpOn ? ' on' : ''}`}
                 disabled={controlDisabled}
                 onClick={() => { void setHttpServerEnabled(!httpRunning); }}
               />
