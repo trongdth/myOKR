@@ -302,7 +302,7 @@ pub(crate) fn bytes_to_hex(bytes: &[u8]) -> String {
     out
 }
 
-fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     const BLOCK_SIZE: usize = 64;
     let mut key_block = [0u8; BLOCK_SIZE];
     if key.len() > BLOCK_SIZE {
@@ -398,7 +398,7 @@ fn is_valid_hex_nonce(nonce: &str) -> bool {
     (16..=128).contains(&nonce.len()) && nonce.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn extract_nonce_from_query(query: Option<&str>) -> Option<String> {
+pub(crate) fn extract_nonce_from_query(query: Option<&str>) -> Option<String> {
     let q = query?;
     for pair in q.split('&') {
         if let Some((k, v)) = pair.split_once('=') {

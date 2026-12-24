@@ -1,0 +1,395 @@
+//! Drives the compiled proxy the way Claude Desktop does: JSON-RPC lines on
+//! stdin, answers on stdout, a real loopback socket in between.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use hmac::{Hmac, Mac};
+use serde_json::{json, Value};
+use sha2::Sha256;
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+struct Discovery {
+    dir: PathBuf,
+    file: PathBuf,
+}
+
+impl Discovery {
+    fn new(port: u16, token: &str) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "myokr-proxy-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let discovery = Self {
+            file: dir.join("mcp-http.json"),
+            dir,
+        };
+        discovery.write(port, token);
+        discovery
+    }
+
+    fn write(&self, port: u16, token: &str) {
+        let body = json!({ "version": 1, "port": port, "pid": 1, "token": token });
+        fs::write(&self.file, body.to_string()).unwrap();
+    }
+}
+
+impl Drop for Discovery {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Feeds `lines` to a fresh proxy process and returns every line it answers with.
+fn run_proxy(discovery: &Path, lines: &[Value]) -> Vec<Value> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_myokr-mcp-stdio"))
+        .env("MYOKR_MCP_HTTP_PATH", discovery)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for line in lines {
+        writeln!(stdin, "{line}").unwrap();
+    }
+    drop(stdin);
+    let mut out = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    assert!(child.wait().unwrap().success());
+    out.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+/// Another program on the port. It records everything it is sent and gives
+/// every request the same answer.
+fn squatter(answer: String) -> (u16, Arc<Mutex<Vec<u8>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let log = heard.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (mut stream, log, answer) = (stream.unwrap(), log.clone(), answer.clone());
+            thread::spawn(move || listen_and_answer(&mut stream, &log, &answer));
+        }
+    });
+    (port, heard)
+}
+
+fn listen_and_answer(stream: &mut TcpStream, log: &Mutex<Vec<u8>>, answer: &str) {
+    stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    let mut buf = [0u8; 8192];
+    while let Ok(n) = stream.read(&mut buf) {
+        if n == 0 {
+            return;
+        }
+        log.lock().unwrap().extend_from_slice(&buf[..n]);
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
+            answer.len()
+        );
+    }
+}
+
+fn create_task_call(id: u32) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": { "name": "plan_create_task", "arguments": { "title": "private task title" } }
+    })
+}
+
+#[test]
+fn a_program_squatting_on_the_port_gets_neither_the_token_nor_the_request() {
+    let fake_reply = json!({ "jsonrpc": "2.0", "id": 1, "result": { "spoofed": true } });
+    let (port, heard) = squatter(fake_reply.to_string());
+    let discovery = Discovery::new(port, TOKEN);
+
+    let replies = run_proxy(&discovery.file, &[create_task_call(1)]);
+
+    let heard = String::from_utf8_lossy(&heard.lock().unwrap()).into_owned();
+    assert!(!heard.contains(TOKEN), "the squatter received the access token:\n{heard}");
+    assert!(!heard.contains("private task title"), "the squatter received the request:\n{heard}");
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["id"], 1);
+    assert!(replies[0]["error"]["message"].as_str().unwrap().contains("nothing was sent"));
+}
+
+type Token = Arc<Mutex<String>>;
+
+fn token(value: &str) -> Token {
+    Arc::new(Mutex::new(value.to_string()))
+}
+
+fn proof(token: &str, port: u16, nonce: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(token.as_bytes()).unwrap();
+    mac.update(format!("myokr-http-hello:{port}:{nonce}").as_bytes());
+    mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+struct Incoming {
+    port: u16,
+    authorized: bool,
+    message: Value,
+}
+
+enum Answer {
+    Json(Value),
+    Chunked(Value),
+    Accepted,
+    Unauthorized,
+    HangUp,
+}
+
+fn result(message: &Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": message["id"], "result": { "method": message["method"] } })
+}
+
+/// Stands in for myOKR: proves it holds `signs_with`, then answers requests.
+/// Returns its port and a log of (connection number, what arrived).
+fn fake_app(
+    signs_with: Token,
+    accepts: Token,
+    answer: impl Fn(Incoming) -> Answer + Send + Sync + 'static,
+) -> (u16, Arc<Mutex<Vec<(usize, String)>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = log.clone();
+    thread::spawn(move || {
+        for (connection, stream) in listener.incoming().enumerate() {
+            let mut out = stream.unwrap();
+            let mut input = BufReader::new(out.try_clone().unwrap());
+            while let Some((request_line, authorization, body)) = read_request(&mut input) {
+                if let Some(nonce) = request_line
+                    .strip_prefix("GET /v1/hello?nonce=")
+                    .and_then(|rest| rest.strip_suffix(" HTTP/1.1"))
+                {
+                    seen.lock().unwrap().push((connection, "hello".to_string()));
+                    let hmac = proof(&signs_with.lock().unwrap(), port, nonce);
+                    let body = json!({ "version": 1, "hmac": hmac }).to_string();
+                    write!(out, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                    continue;
+                }
+                let message: Value = serde_json::from_slice(&body).unwrap();
+                let method = message["method"].as_str().unwrap().to_string();
+                seen.lock().unwrap().push((connection, method));
+                let authorized = authorization == format!("Bearer {}", accepts.lock().unwrap());
+                match answer(Incoming { port, authorized, message }) {
+                    Answer::Json(v) => {
+                        let v = v.to_string();
+                        write!(out, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{v}", v.len()).unwrap();
+                    }
+                    Answer::Chunked(v) => {
+                        let v = v.to_string();
+                        let (a, b) = v.split_at(v.len() / 2);
+                        write!(
+                            out,
+                            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{a}\r\n{:x}\r\n{b}\r\n0\r\n\r\n",
+                            a.len(),
+                            b.len()
+                        )
+                        .unwrap();
+                    }
+                    Answer::Accepted => write!(out, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n").unwrap(),
+                    Answer::Unauthorized => {
+                        write!(out, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{{}}").unwrap()
+                    }
+                    Answer::HangUp => {}
+                }
+                break;
+            }
+        }
+    });
+    (port, log)
+}
+
+fn read_request(input: &mut BufReader<TcpStream>) -> Option<(String, String, Vec<u8>)> {
+    let mut request_line = String::new();
+    if input.read_line(&mut request_line).ok()? == 0 {
+        return None;
+    }
+    let (mut authorization, mut len) = (String::new(), 0);
+    loop {
+        let mut line = String::new();
+        input.read_line(&mut line).ok()?;
+        match line.trim_end().split_once(": ") {
+            Some(("Authorization", v)) => authorization = v.to_string(),
+            Some(("Content-Length", v)) => len = v.parse().unwrap(),
+            Some(_) => {}
+            None => break,
+        }
+    }
+    let mut body = vec![0u8; len];
+    input.read_exact(&mut body).ok()?;
+    Some((request_line.trim_end().to_string(), authorization, body))
+}
+
+#[test]
+fn a_verified_app_gets_each_request_on_the_connection_it_proved_itself_on() {
+    let shared = token(TOKEN);
+    let (port, log) = fake_app(shared.clone(), shared, |req| {
+        assert!(req.authorized);
+        match req.message["method"].as_str().unwrap() {
+            "notifications/initialized" => Answer::Accepted,
+            "tools/list" => Answer::Chunked(result(&req.message)),
+            _ => Answer::Json(result(&req.message)),
+        }
+    });
+    let discovery = Discovery::new(port, TOKEN);
+
+    let replies = run_proxy(
+        &discovery.file,
+        &[
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
+        ],
+    );
+
+    // The notification gets no line of its own.
+    assert_eq!(
+        replies,
+        [
+            json!({ "jsonrpc": "2.0", "id": 1, "result": { "method": "initialize" } }),
+            json!({ "jsonrpc": "2.0", "id": 2, "result": { "method": "tools/list" } }),
+        ]
+    );
+    let log = log.lock().unwrap();
+    let seen: Vec<(usize, &str)> = log.iter().map(|(c, what)| (*c, what.as_str())).collect();
+    assert_eq!(
+        seen,
+        [
+            (0, "hello"),
+            (0, "initialize"),
+            (1, "hello"),
+            (1, "notifications/initialized"),
+            (2, "hello"),
+            (2, "tools/list"),
+        ]
+    );
+}
+
+#[test]
+fn a_proof_made_for_another_port_is_refused() {
+    // The squatter passes our challenge on to the real app, which signs for its own port.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let heard = Arc::new(Mutex::new(String::new()));
+    let log = heard.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut out = stream.unwrap();
+            let mut input = BufReader::new(out.try_clone().unwrap());
+            while let Some((request_line, authorization, body)) = read_request(&mut input) {
+                let mut log = log.lock().unwrap();
+                log.push_str(&format!("{request_line} {authorization} {}\n", String::from_utf8_lossy(&body)));
+                let nonce = request_line.trim_start_matches("GET /v1/hello?nonce=").trim_end_matches(" HTTP/1.1");
+                let relayed = json!({ "version": 1, "hmac": proof(TOKEN, port.wrapping_add(1), nonce) }).to_string();
+                let _ = write!(out, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{relayed}", relayed.len());
+            }
+        }
+    });
+    let discovery = Discovery::new(port, TOKEN);
+
+    let replies = run_proxy(&discovery.file, &[create_task_call(1)]);
+
+    let heard = heard.lock().unwrap();
+    assert!(heard.contains("GET /v1/hello"), "the squatter was never asked for a proof");
+    assert!(!heard.contains(TOKEN), "the squatter received the access token:\n{heard}");
+    assert!(replies[0]["error"]["message"].as_str().unwrap().contains("nothing was sent"));
+}
+
+#[test]
+fn a_token_rotated_between_requests_is_picked_up_without_a_restart() {
+    let discovery = Arc::new(Discovery::new(1024, "old-token"));
+    let shared = token("old-token");
+    let (current, file) = (shared.clone(), discovery.clone());
+    let (port, _) = fake_app(shared.clone(), shared, move |req| {
+        assert!(req.authorized);
+        if req.message["id"] == 1 {
+            *current.lock().unwrap() = TOKEN.to_string();
+            file.write(req.port, TOKEN);
+        }
+        Answer::Json(result(&req.message))
+    });
+    discovery.write(port, "old-token");
+
+    let replies = run_proxy(
+        &discovery.file,
+        &[
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
+        ],
+    );
+
+    assert_eq!(replies[1]["result"]["method"], "tools/list");
+}
+
+#[test]
+fn a_token_rotated_between_the_proof_and_the_request_is_retried_once() {
+    let discovery = Arc::new(Discovery::new(1024, "old-token"));
+    let (signs_with, accepts) = (token("old-token"), token(TOKEN));
+    let (signer, file) = (signs_with.clone(), discovery.clone());
+    let (port, log) = fake_app(signs_with, accepts, move |req| {
+        if req.authorized {
+            return Answer::Json(result(&req.message));
+        }
+        *signer.lock().unwrap() = TOKEN.to_string();
+        file.write(req.port, TOKEN);
+        Answer::Unauthorized
+    });
+    discovery.write(port, "old-token");
+
+    let replies = run_proxy(&discovery.file, &[create_task_call(1)]);
+
+    assert_eq!(replies[0]["result"]["method"], "tools/call");
+    let calls = log.lock().unwrap().iter().filter(|(_, what)| what == "tools/call").count();
+    assert_eq!(calls, 2);
+}
+
+#[test]
+fn a_request_the_app_may_have_run_is_not_sent_twice() {
+    let shared = token(TOKEN);
+    let (port, log) = fake_app(shared.clone(), shared, |_| Answer::HangUp);
+    let discovery = Discovery::new(port, TOKEN);
+
+    let replies = run_proxy(&discovery.file, &[create_task_call(1)]);
+
+    let calls = log.lock().unwrap().iter().filter(|(_, what)| what == "tools/call").count();
+    assert_eq!(calls, 1, "the task could have been created twice");
+    assert!(replies[0]["error"]["message"].as_str().unwrap().contains("before trying again"));
+}
+
+#[test]
+fn a_peer_that_answers_one_byte_at_a_time_cannot_hold_the_proxy() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            thread::spawn(move || while stream.write_all(b"H").is_ok() {
+                thread::sleep(Duration::from_millis(100));
+            });
+        }
+    });
+    let discovery = Discovery::new(port, TOKEN);
+
+    let started = Instant::now();
+    let replies = run_proxy(&discovery.file, &[create_task_call(1)]);
+
+    assert!(replies[0]["error"].is_object());
+    assert!(started.elapsed() < Duration::from_secs(10), "took {:?}", started.elapsed());
+}

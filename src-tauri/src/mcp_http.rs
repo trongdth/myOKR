@@ -21,9 +21,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, Semaphore};
 
 use crate::mcp_bridge::{
-    self, bytes_to_hex, constant_time_eq_32, has_framing_smuggling_headers,
-    is_bridge_delete_enabled, now_epoch_ms, random_bytes, requires_delete_permission,
-    write_private_json_atomic, McpBridgeState,
+    self, bytes_to_hex, constant_time_eq_32, extract_nonce_from_query,
+    has_framing_smuggling_headers, hmac_sha256, is_bridge_delete_enabled, now_epoch_ms,
+    random_bytes, requires_delete_permission, write_private_json_atomic, McpBridgeState,
 };
 
 pub const DEFAULT_MCP_HTTP_PORT: u16 = 47821;
@@ -39,6 +39,7 @@ const RATE_WINDOW_SECS: u64 = 60;
 const MAX_HTTP_REQS_PER_MIN: usize = 120;
 const HTTP_TOKEN_KEYCHAIN_KEY: &str = "mcp_http_token";
 const HTTP_DISCOVERY_FILENAME: &str = "mcp-http.json";
+const HELLO_PATH: &str = "/v1/hello";
 
 /// Complete allowlist of read-only MCP tools (must match mcp-server/src/tools/*).
 /// Any `tools/call` name NOT in this list is treated as a write/mutation tool
@@ -696,6 +697,28 @@ async fn local_http_post(
     Ok((status, content_type, collected.to_bytes()))
 }
 
+fn is_hello<B>(req: &Request<B>) -> bool {
+    req.method() == Method::GET && req.uri().path() == HELLO_PATH
+}
+
+/// Proves to a caller that this server holds the access token, before the caller
+/// sends it. Signing the port keeps a program on another port from passing a
+/// proxy's challenge on to us. `myokr-mcp-stdio` checks the same message.
+fn hello_response(query: Option<&str>, token: &str, port: u16) -> Response<Full<Bytes>> {
+    let Some(nonce) = extract_nonce_from_query(query) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "Missing or invalid hex nonce (16..128 hex chars)." }),
+        );
+    };
+    let message = format!("myokr-http-hello:{port}:{nonce}");
+    let proof = hmac_sha256(token.as_bytes(), message.as_bytes());
+    json_response(
+        StatusCode::OK,
+        json!({ "version": 1, "hmac": bytes_to_hex(&proof) }),
+    )
+}
+
 async fn handle_public_http_request(
     req: Request<Incoming>,
     cfg: HttpServerConfig,
@@ -737,6 +760,9 @@ async fn handle_public_http_request(
     }
 
     let uri_query = req.uri().query().map(str::to_string);
+    if is_hello(&req) {
+        return hello_response(uri_query.as_deref(), &expected_token, cfg.port);
+    }
     if !verify_http_auth(
         req.headers(),
         uri_query.as_deref(),
@@ -909,14 +935,23 @@ async fn run_public_accept_loop(
                     let service = service_fn(move |req: Request<Incoming>| {
                         let c = cfg_clone.clone();
                         async move {
-                            Ok::<_, std::convert::Infallible>(handle_public_http_request(req, c).await)
+                            // After a proof the proxy sends its request on this same
+                            // connection. Everything else is one request per connection.
+                            let is_hello = is_hello(&req);
+                            let mut resp = handle_public_http_request(req, c).await;
+                            if !(is_hello && resp.status() == StatusCode::OK) {
+                                resp.headers_mut().insert(
+                                    http::header::CONNECTION,
+                                    http::HeaderValue::from_static("close"),
+                                );
+                            }
+                            Ok::<_, std::convert::Infallible>(resp)
                         }
                     });
                     let mut builder = http1::Builder::new();
                     builder
                         .timer(TokioTimer::new())
-                        .header_read_timeout(header_timeout)
-                        .keep_alive(false);
+                        .header_read_timeout(header_timeout);
                     let _ = builder.serve_connection(io, service).await;
                 });
             }
@@ -1262,7 +1297,11 @@ pub fn shutdown_sync(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
     use std::sync::atomic::AtomicBool;
+    use tauri::ipc::InvokeResponseBody;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn test_server_cfg(
         port: u16,
@@ -1447,6 +1486,161 @@ mod tests {
         cleanup_http_discovery_if_owned(&path);
         assert!(!path.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Plays the WebView: gets each envelope as the JSON that crosses the IPC
+    /// channel, and answers through the command the WebView invokes.
+    fn webview_dispatcher(
+        app: &tauri::App<tauri::test::MockRuntime>,
+        answer: impl Fn(Value) -> Value + Send + Sync + 'static,
+    ) -> HttpDispatcher {
+        app.manage(Arc::new(McpHttpState::default()));
+        let handle = app.handle().clone();
+        let channel = Channel::new(move |message| {
+            let InvokeResponseBody::Json(envelope) = message else {
+                panic!("an envelope must cross the channel as JSON");
+            };
+            let response = answer(serde_json::from_str(&envelope).unwrap());
+            mcp_http_response(handle.state(), serde_json::from_value(response).unwrap());
+            Ok(())
+        });
+        mcp_http_webview_ready(app.state(), channel);
+        let state = app.state::<Arc<McpHttpState>>();
+        HttpDispatcher::WebView {
+            channel: state.channel.clone(),
+            pending: state.pending.clone(),
+        }
+    }
+
+    /// Runs the proxy that ships inside the app, as Claude Desktop would.
+    fn run_bundled_proxy(discovery: &Path, line: &Value) -> Value {
+        let proxy = mcp_bridge::sidecar_path_for(&std::env::current_exe().unwrap());
+        let mut child = Command::new(&proxy)
+            .env("MYOKR_MCP_HTTP_PATH", discovery)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| panic!("{e}: build {} with `npm run mcp:stdio:build`", proxy.display()));
+        writeln!(child.stdin.take().unwrap(), "{line}").unwrap();
+        let mut out = String::new();
+        child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+        child.wait().unwrap();
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: proxy answered {out:?}"))
+    }
+
+    /// Reads one HTTP response off a raw connection: (status, head, body).
+    async fn read_raw_response(stream: &mut TcpStream) -> (u16, String, Value) {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.expect("the server closed before answering"));
+        }
+        let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        let len: usize = head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length: "))
+            .map_or(0, |v| v.parse().unwrap());
+        let mut body = vec![0u8; len];
+        stream.read_exact(&mut body).await.unwrap();
+        (status, head, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    /// The proof was computed with `openssl dgst -sha256 -hmac`; the stdio proxy's
+    /// tests assert the same value, so neither side can change it on its own.
+    #[tokio::test]
+    async fn hello_proves_the_server_holds_the_token_on_a_connection_that_stays_open() {
+        let token = "0123456789abcdef".repeat(4);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // The proof covers the port the server believes it is on, so pin that one.
+        let cfg = test_server_cfg(47821, &token, true, false, false, Arc::default());
+        let last_request_ms = cfg.last_request_ms.clone();
+        let (_tx, rx) = oneshot::channel();
+        tokio::spawn(run_public_accept_loop(listener, cfg, rx));
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(b"GET /v1/hello?nonce=00112233445566778899aabbccddeeff HTTP/1.1\r\nHost: 127.0.0.1:47821\r\n\r\n")
+            .await
+            .unwrap();
+        let (status, _, body) = read_raw_response(&mut stream).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body,
+            json!({
+                "version": 1,
+                "hmac": "21420211787cd2e77ee0260668328792920bda9c4a00f347814612aa70829266"
+            })
+        );
+        assert_eq!(last_request_ms.load(Ordering::Relaxed), 0, "a hello is not client activity");
+
+        let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let request = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:47821\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{call}",
+            call.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let (status, head, _) = read_raw_response(&mut stream).await;
+        assert_eq!(status, 200);
+        assert!(head.contains("connection: close"), "only a hello keeps the connection open:\n{head}");
+    }
+
+    #[tokio::test]
+    async fn the_bundled_proxy_reaches_the_webview_through_the_real_server_and_channel() {
+        let app = tauri::test::mock_app();
+        let token = "c".repeat(64);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut cfg = test_server_cfg(port, &token, true, false, false, Arc::default());
+        cfg.dispatcher = webview_dispatcher(&app, |envelope| {
+            let request: Value = serde_json::from_str(envelope["body"].as_str().unwrap()).unwrap();
+            let reply = json!({ "jsonrpc": "2.0", "id": request["id"], "result": { "heard": request["method"] } });
+            json!({
+                "requestId": envelope["requestId"],
+                "status": 200,
+                "contentType": "application/json",
+                "body": reply.to_string(),
+            })
+        });
+        let (_tx, rx) = oneshot::channel();
+        tokio::spawn(run_public_accept_loop(listener, cfg, rx));
+        let dir = std::env::temp_dir().join(format!("myokr-http-proxy-{}", std::process::id()));
+        let discovery = dir.join(HTTP_DISCOVERY_FILENAME);
+        write_http_discovery_atomic(&discovery, port, &token).unwrap();
+
+        let reply = tokio::task::spawn_blocking(move || {
+            run_bundled_proxy(&discovery, &json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list" }))
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(reply, json!({ "jsonrpc": "2.0", "id": 9, "result": { "heard": "tools/list" } }));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn hello_needs_a_nonce_and_keeps_the_front_door_guards() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cfg = test_server_cfg(port, &"a".repeat(64), true, false, false, Arc::default());
+        let auth = cfg.auth.clone();
+        let (_tx, rx) = oneshot::channel();
+        tokio::spawn(run_public_accept_loop(listener, cfg, rx));
+
+        let hello = |query: &'static str, extra: &'static str| async move {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let request = format!("GET /v1/hello{query} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra}\r\n");
+            stream.write_all(request.as_bytes()).await.unwrap();
+            read_raw_response(&mut stream).await.0
+        };
+        let nonce = "?nonce=00112233445566778899aabbccddeeff";
+
+        assert_eq!(hello(nonce, "").await, 200);
+        assert_eq!(hello("", "").await, 400);
+        assert_eq!(hello("?nonce=not-hex-not-hex-not-hex", "").await, 400);
+        assert_eq!(hello(nonce, "Origin: https://evil.example\r\n").await, 403);
+        auth.lock().unwrap().active = false;
+        assert_eq!(hello(nonce, "").await, 503);
     }
 
     #[tokio::test]

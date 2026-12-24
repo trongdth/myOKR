@@ -13,6 +13,10 @@ description = "Lightweight stdio-to-loopback-HTTP MCP proxy for Claude Desktop"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Only for proving the loopback peer is myOKR before it is sent the access token.
+getrandom = "0.3"
+hmac = "0.12"
+sha2 = "0.10"
 
 [profile.release]
 opt-level = "z"

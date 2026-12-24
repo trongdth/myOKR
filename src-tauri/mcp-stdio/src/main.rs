@@ -3,18 +3,25 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::Sha256;
 
 const MAX_STDIN_LINE_BYTES: usize = 262_144; // 256 KB
 const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
+const MAX_HTTP_HEAD_BYTES: u64 = 16 * 1024;
+const MAX_HELLO_BYTES: usize = 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 const IO_TIMEOUT: Duration = Duration::from_secs(20);
 const DISCOVERY_FILENAME: &str = "mcp-http.json";
 const SERVER_UNAVAILABLE_MSG: &str =
     "Open myOKR and turn on Run local MCP server in Settings > AI & MCP.";
+const UNVERIFIED_PEER_MSG: &str = "The program on myOKR's local port could not prove it is myOKR, so nothing was sent to it. Open myOKR and turn on Run local MCP server in Settings > AI & MCP.";
+const UNANSWERED_MSG: &str = "myOKR stopped responding before it answered. If this was a change, check myOKR to see whether it applied before trying again.";
 
 #[derive(Debug, Clone, Deserialize)]
 struct DiscoveryFile {
@@ -140,82 +147,85 @@ fn read_chunked_body<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Vec
     }
 }
 
-fn post_loopback_http(
-    port: u16,
-    token: &str,
-    payload: &[u8],
-) -> Result<HttpResponse, io::Error> {
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)?;
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    let _ = stream.set_nodelay(true);
+/// Reads give up at one overall deadline, so a peer that answers a byte at a
+/// time cannot hold the proxy.
+struct DeadlineStream {
+    stream: TcpStream,
+    deadline: Instant,
+}
 
-    let req_head = format!(
-        "POST /mcp HTTP/1.1\r\n\
-         Host: 127.0.0.1:{port}\r\n\
-         Content-Type: application/json\r\n\
-         Accept: application/json, text/event-stream\r\n\
-         Authorization: Bearer {token}\r\n\
-         Content-Length: {}\r\n\
-         Connection: close\r\n\
-         \r\n",
-        payload.len()
-    );
-    stream.write_all(req_head.as_bytes())?;
-    stream.write_all(payload)?;
-    stream.flush()?;
+impl Read for DeadlineStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
+}
 
-    let mut reader = BufReader::new(stream);
-    let mut status_line = String::new();
-    let n = reader.read_line(&mut status_line)?;
-    if n == 0 {
+struct ResponseHead {
+    status: u16,
+    content_length: Option<usize>,
+    is_chunked: bool,
+}
+
+fn read_response_head<R: BufRead>(reader: &mut R) -> io::Result<ResponseHead> {
+    let mut reader = reader.take(MAX_HTTP_HEAD_BYTES);
+    let mut line = String::new();
+    if reader.read_line(&mut line)? == 0 {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "Empty HTTP response",
         ));
     }
-    let status: u16 = status_line
+    let status: u16 = line
         .split_whitespace()
         .nth(1)
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Malformed HTTP status line"))?;
 
-    let mut content_length: Option<usize> = None;
-    let mut is_chunked = false;
-    let mut header_line = String::new();
+    let mut head = ResponseHead {
+        status,
+        content_length: None,
+        is_chunked: false,
+    };
     loop {
-        header_line.clear();
-        let read = reader.read_line(&mut header_line)?;
-        if read == 0 || header_line == "\r\n" || header_line == "\n" {
-            break;
+        line.clear();
+        reader.read_line(&mut line)?;
+        if line == "\r\n" || line == "\n" {
+            return Ok(head);
         }
-        if let Some((k, v)) = header_line.split_once(':') {
+        if !line.ends_with('\n') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Incomplete HTTP response head",
+            ));
+        }
+        if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim();
             if key == "content-length" {
-                if let Ok(len) = val.parse::<usize>() {
-                    content_length = Some(len);
-                }
-            } else if key == "transfer-encoding"
-                && val.to_ascii_lowercase().contains("chunked")
-            {
-                is_chunked = true;
+                head.content_length = val.parse().ok();
+            } else if key == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
+                head.is_chunked = true;
             }
         }
     }
+}
 
-    let body = if status == 202 || status == 204 {
+fn read_response<R: BufRead>(reader: &mut R) -> io::Result<HttpResponse> {
+    let head = read_response_head(reader)?;
+    let too_large = || io::Error::new(io::ErrorKind::InvalidData, "HTTP response too large");
+    let body = if head.status == 202 || head.status == 204 {
         Vec::new()
-    } else if is_chunked {
-        read_chunked_body(&mut reader, MAX_HTTP_RESPONSE_BYTES)
+    } else if head.is_chunked {
+        read_chunked_body(reader, MAX_HTTP_RESPONSE_BYTES)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
-    } else if let Some(len) = content_length {
+    } else if let Some(len) = head.content_length {
         if len > MAX_HTTP_RESPONSE_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "HTTP response too large",
-            ));
+            return Err(too_large());
         }
         let mut buf = vec![0u8; len];
         reader.read_exact(&mut buf)?;
@@ -226,15 +236,109 @@ fn post_loopback_http(
             .take((MAX_HTTP_RESPONSE_BYTES + 1) as u64)
             .read_to_end(&mut buf)?;
         if buf.len() > MAX_HTTP_RESPONSE_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "HTTP response too large",
-            ));
+            return Err(too_large());
         }
         buf
     };
+    Ok(HttpResponse {
+        status: head.status,
+        body,
+    })
+}
 
-    Ok(HttpResponse { status, body })
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// What myOKR signs to prove it holds the access token. The port is part of the
+/// message so a program on another port cannot pass our challenge on to myOKR.
+fn hello_mac(token: &str, port: u16, nonce: &str) -> Hmac<Sha256> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(token.as_bytes()).expect("HMAC takes any key size");
+    mac.update(format!("myokr-http-hello:{port}:{nonce}").as_bytes());
+    mac
+}
+
+enum SendError {
+    /// Nothing from the request left this process, so it is safe to try again.
+    NotSent(&'static str),
+    /// The app may already have run the request, so sending it again could run it twice.
+    Unanswered,
+}
+
+/// Connects to the port in the discovery file and makes whatever answers prove
+/// it holds the access token. The proof covers this connection only, so the
+/// request has to follow on it.
+fn connect_to_app(disc: &DiscoveryFile) -> Result<BufReader<DeadlineStream>, SendError> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], disc.port));
+    let stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+        .map_err(|_| SendError::NotSent(SERVER_UNAVAILABLE_MSG))?;
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_nodelay(true);
+    let mut conn = BufReader::new(DeadlineStream {
+        stream,
+        deadline: Instant::now() + HELLO_TIMEOUT,
+    });
+    match answers_hello(&mut conn, disc) {
+        Ok(true) => Ok(conn),
+        Ok(false) | Err(_) => Err(SendError::NotSent(UNVERIFIED_PEER_MSG)),
+    }
+}
+
+fn answers_hello(conn: &mut BufReader<DeadlineStream>, disc: &DiscoveryFile) -> io::Result<bool> {
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+    let nonce = to_hex(&nonce);
+    let request = format!(
+        "GET /v1/hello?nonce={nonce} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+        disc.port
+    );
+    conn.get_mut().stream.write_all(request.as_bytes())?;
+
+    let head = read_response_head(conn)?;
+    let len = head.content_length.unwrap_or(0);
+    if head.status != 200 || head.is_chunked || len == 0 || len > MAX_HELLO_BYTES {
+        return Ok(false);
+    }
+    let mut body = vec![0u8; len];
+    conn.read_exact(&mut body)?;
+    let proof = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| from_hex(v.get("hmac")?.as_str()?));
+    Ok(proof.is_some_and(|p| hello_mac(&disc.token, disc.port, &nonce).verify_slice(&p).is_ok()))
+}
+
+fn send_to_app(disc: &DiscoveryFile, payload: &[u8]) -> Result<HttpResponse, SendError> {
+    let mut conn = connect_to_app(disc)?;
+    let head = format!(
+        "POST /mcp HTTP/1.1\r\n\
+         Host: 127.0.0.1:{}\r\n\
+         Content-Type: application/json\r\n\
+         Accept: application/json, text/event-stream\r\n\
+         Authorization: Bearer {}\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\
+         \r\n",
+        disc.port,
+        disc.token,
+        payload.len()
+    );
+    let peer = conn.get_mut();
+    peer.deadline = Instant::now() + IO_TIMEOUT;
+    peer.stream
+        .write_all(head.as_bytes())
+        .and_then(|_| peer.stream.write_all(payload))
+        .map_err(|_| SendError::Unanswered)?;
+    read_response(&mut conn).map_err(|_| SendError::Unanswered)
 }
 
 fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result<Option<String>> {
@@ -298,36 +402,30 @@ fn forward_line(
     cached: &mut Option<DiscoveryFile>,
     line: &[u8],
 ) -> Result<Option<Value>, (i64, String)> {
-    let current = match cached.clone() {
-        Some(d) => d,
-        None => {
-            let d = load_discovery(disc_path).map_err(|m| (-32000, m))?;
-            *cached = Some(d.clone());
-            d
+    let mut retried = false;
+    loop {
+        let disc = match cached.take() {
+            Some(d) => d,
+            None => load_discovery(disc_path).map_err(|m| (-32000, m))?,
+        };
+        match send_to_app(&disc, line) {
+            // Rotated between the handshake and the request, which therefore did not run.
+            Ok(resp) if resp.status == 401 && !retried => {}
+            Ok(resp) => {
+                *cached = Some(disc);
+                return read_reply(resp);
+            }
+            Err(SendError::NotSent(_)) if !retried => {}
+            Err(SendError::NotSent(msg)) => return Err((-32000, msg.to_string())),
+            Err(SendError::Unanswered) => return Err((-32000, UNANSWERED_MSG.to_string())),
         }
-    };
-
-    let mut resp = match post_loopback_http(current.port, &current.token, line) {
-        Ok(r) => r,
-        Err(_) => {
-            // Port may have changed after restart; reload discovery once.
-            *cached = None;
-            let fresh = load_discovery(disc_path).map_err(|m| (-32000, m))?;
-            *cached = Some(fresh.clone());
-            post_loopback_http(fresh.port, &fresh.token, line)
-                .map_err(|_| (-32000, SERVER_UNAVAILABLE_MSG.to_string()))?
-        }
-    };
-
-    if resp.status == 401 {
-        // Token rotated live — reload discovery once and retry.
-        *cached = None;
-        let fresh = load_discovery(disc_path).map_err(|m| (-32000, m))?;
-        *cached = Some(fresh.clone());
-        resp = post_loopback_http(fresh.port, &fresh.token, line)
-            .map_err(|_| (-32000, SERVER_UNAVAILABLE_MSG.to_string()))?;
+        // myOKR may have restarted on another port or rotated its token: read the
+        // discovery file again and try once more.
+        retried = true;
     }
+}
 
+fn read_reply(resp: HttpResponse) -> Result<Option<Value>, (i64, String)> {
     if resp.status == 202 || resp.status == 204 || resp.body.is_empty() {
         return Ok(None);
     }
@@ -414,9 +512,6 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
-    use std::sync::{Arc, Mutex};
-    use std::thread;
 
     #[test]
     fn missing_discovery_returns_actionable_error_for_request_and_ignores_notification() {
@@ -440,112 +535,15 @@ mod tests {
         assert_eq!(parsed["error"]["message"], SERVER_UNAVAILABLE_MSG);
     }
 
+    /// Computed with `openssl dgst -sha256 -hmac`, and asserted by the app's server
+    /// tests too, so neither side can change what is signed on its own.
     #[test]
-    fn proxies_requests_skips_202_handles_chunked_and_reloads_rotated_token() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let dir = env::temp_dir().join(format!("myokr-stdio-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let disc_path = dir.join(DISCOVERY_FILENAME);
-
-        let token = Arc::new(Mutex::new("oldtoken1234567890".to_string()));
-        fs::write(
-            &disc_path,
-            serde_json::to_vec(&json!({ "version": 1, "port": port, "token": *token.lock().unwrap() })).unwrap(),
-        )
-        .unwrap();
-
-        let token_srv = token.clone();
-        let disc_srv = disc_path.clone();
-        let server_thread = thread::spawn(move || {
-            for (idx, stream) in listener.incoming().take(4).enumerate() {
-                let mut s = stream.unwrap();
-                let mut r = BufReader::new(s.try_clone().unwrap());
-                let mut line = String::new();
-                let mut auth = String::new();
-                let mut content_len = 0usize;
-                loop {
-                    line.clear();
-                    if r.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                        break;
-                    }
-                    let lower = line.to_ascii_lowercase();
-                    if let Some(rest) = lower.strip_prefix("authorization:") {
-                        auth = rest.trim().to_string();
-                    } else if let Some(rest) = lower.strip_prefix("content-length:") {
-                        content_len = rest.trim().parse().unwrap_or(0);
-                    }
-                }
-                let mut body = vec![0u8; content_len];
-                r.read_exact(&mut body).unwrap();
-                let expected = format!("bearer {}", token_srv.lock().unwrap());
-                if auth != expected {
-                    let resp = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 23\r\n\r\n{\"error\":\"Unauthorized\"}";
-                    s.write_all(resp.as_bytes()).unwrap();
-                    continue;
-                }
-                let parsed: Value = serde_json::from_slice(&body).unwrap();
-                if parsed.get("id").is_none() {
-                    s.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n").unwrap();
-                    continue;
-                }
-                let id = parsed["id"].clone();
-                let payload = serde_json::to_string(&json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": { "ok": true, "seq": idx }
-                }))
-                .unwrap();
-                if id == 1 {
-                    // Rotate token right after request 1 succeeds so request 3 triggers 401 -> reload -> retry.
-                    let new_tok = "newtoken9876543210".to_string();
-                    *token_srv.lock().unwrap() = new_tok.clone();
-                    fs::write(
-                        &disc_srv,
-                        serde_json::to_vec(&json!({ "version": 1, "port": port, "token": new_tok })).unwrap(),
-                    )
-                    .unwrap();
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
-                        payload.len(),
-                        payload
-                    );
-                    s.write_all(resp.as_bytes()).unwrap();
-                } else {
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
-                        payload.len(),
-                        payload
-                    );
-                    s.write_all(resp.as_bytes()).unwrap();
-                }
-            }
-        });
-
-        let input = concat!(
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
-            "\n",
-            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-            "\n",
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}"#,
-            "\n"
+    fn hello_proof_matches_the_value_the_app_signs() {
+        let token = "0123456789abcdef".repeat(4);
+        let mac = hello_mac(&token, 47821, "00112233445566778899aabbccddeeff");
+        assert_eq!(
+            to_hex(&mac.finalize().into_bytes()),
+            "21420211787cd2e77ee0260668328792920bda9c4a00f347814612aa70829266"
         );
-        let mut reader = BufReader::new(input.as_bytes());
-        let mut out = Vec::new();
-        run_proxy_loop(&mut reader, &mut out, &disc_path).unwrap();
-        let _ = server_thread.join();
-
-        let text = String::from_utf8(out).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 2);
-        let r1: Value = serde_json::from_str(lines[0]).unwrap();
-        let r3: Value = serde_json::from_str(lines[1]).unwrap();
-        assert_eq!(r1["id"], 1);
-        assert_eq!(r1["result"]["ok"], true);
-        assert_eq!(r3["id"], 3);
-        assert_eq!(r3["result"]["ok"], true);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }
