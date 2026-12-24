@@ -888,11 +888,11 @@ mod tests {
     fn secure_keychain_commands_enforce_dropbox_allowlist() {
         assert!(is_allowed_keychain_key("dropbox_client_id"));
         assert!(is_allowed_keychain_key("dropbox_refresh_token"));
-        assert!(!is_allowed_keychain_key("mcp_bridge_token"));
+        assert!(!is_allowed_keychain_key("mcp_http_token"));
         assert!(!is_allowed_keychain_key("arbitrary_secret"));
-        assert!(secure_get("mcp_bridge_token".into()).is_none());
-        assert!(secure_set("mcp_bridge_token".into(), "x".into()).is_err());
-        assert!(secure_delete("mcp_bridge_token".into()).is_err());
+        assert!(secure_get("arbitrary_secret".into()).is_none());
+        assert!(secure_set("arbitrary_secret".into(), "x".into()).is_err());
+        assert!(secure_delete("arbitrary_secret".into()).is_err());
     }
 
     // The frontend's window-focus sync detects a missed `timer-complete`

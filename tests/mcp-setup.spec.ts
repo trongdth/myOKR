@@ -209,6 +209,19 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     expect(await savedPrefs(page)).toMatchObject({ reads: 'false', edits: 'true' });
   });
 
+  test('a changed permission shows before the tab asks Rust again', async ({ page }) => {
+    await bootApp(page, { saved: { myokr_mcp_http_enabled: 'true' } });
+    await openMcpTab(page);
+    const { mcp, reads, edits } = controls(page);
+    await expect(mcp).toContainText('Listening on');
+    await page.evaluate(() => { window.__mockMcpHeldCommands = ['mcp_http_status']; });
+
+    await reads.click();
+    await expect(reads).toHaveAttribute(...isOn(false));
+    await edits.click();
+    await expect(edits).toHaveAttribute(...isOn(true));
+  });
+
   test('edits turned off while the server is stopped stay off at the next start', async ({ page }) => {
     await bootApp(page, { saved: { myokr_mcp_http_enabled: 'true', myokr_mcp_bridge_enabled: 'true' } });
     await openMcpTab(page);
@@ -536,6 +549,8 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     const mcp = page.locator('.mcp-settings');
     await expect(mcp.getByText('Server available', { exact: true })).toBeVisible();
     await expect(mcp).toContainText('Local MCP server stopped');
+    // Rust has not asked the keychain for a token yet.
+    await expect(mcp).not.toContainText('OS keychain unavailable');
 
     const runSwitch = mcp.getByRole('switch', { name: 'Run local MCP server' });
     const readSwitch = mcp.getByRole('switch', { name: 'Allow AI reads' });
@@ -732,7 +747,12 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
   });
 
   test('runs lazy in-app MCP engine end-to-end (30 tools, live read, write, and delete gate)', async ({ page }) => {
+    const engineFiles: string[] = [];
+    page.on('request', (request) => {
+      if (/mcp-server\/src\/server|modelcontextprotocol/.test(request.url())) engineFiles.push(request.url());
+    });
     await bootApp(page);
+    expect(engineFiles).toEqual([]);
 
     const res = await page.evaluate(async () => {
       const mod = await import('/src/lib/mcp-inapp-server.ts');
@@ -804,5 +824,6 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
       deleteBlockedIsError: true,
       deleteAllowedIsError: false,
     });
+    expect(engineFiles).not.toEqual([]);
   });
 });

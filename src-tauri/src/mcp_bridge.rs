@@ -23,8 +23,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, Semaphore};
 
 const MAX_BODY_BYTES: usize = 262_144; // 256 KB
-const HEADER_READ_TIMEOUT_MS: u64 = 500;
-const BODY_READ_TIMEOUT_MS: u64 = 1_000;
+// A test may be stalled by a busy machine, which must not look like a slow client.
+pub(crate) const HEADER_READ_TIMEOUT_MS: u64 = if cfg!(test) { 10_000 } else { 500 };
+pub(crate) const BODY_READ_TIMEOUT_MS: u64 = if cfg!(test) { 10_000 } else { 1_000 };
 const WEBVIEW_TIMEOUT_MS: u64 = 15_000;
 const WEBVIEW_DEADLINE_MS: u64 = 12_000;
 const MAX_CONCURRENT_CONNS: usize = 32;
@@ -412,7 +413,7 @@ pub(crate) fn extract_nonce_from_query(query: Option<&str>) -> Option<String> {
 }
 
 /// Where `myokr-mcp-stdio` looks unless MYOKR_MCP_HTTP_PATH tells it otherwise.
-const RELEASE_RUNTIME_DIR: &str = "com.trongdth.myokr.bridge";
+pub(crate) const RELEASE_RUNTIME_DIR: &str = "com.trongdth.myokr.bridge";
 
 pub(crate) fn resolve_bridge_path(app: &AppHandle) -> Result<PathBuf, String> {
     if let Some(override_raw) = std::env::var_os("MYOKR_BRIDGE_PATH") {

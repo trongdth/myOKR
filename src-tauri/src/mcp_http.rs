@@ -26,14 +26,13 @@ use crate::mcp_bridge::{
     self, bytes_to_hex, constant_time_eq_32, extract_nonce_from_query,
     has_framing_smuggling_headers, hmac_sha256, is_bridge_delete_enabled, now_epoch_ms,
     random_bytes, requires_delete_permission, write_private_json_atomic, McpBridgeState,
+    BODY_READ_TIMEOUT_MS, HEADER_READ_TIMEOUT_MS,
 };
 
 pub const DEFAULT_MCP_HTTP_PORT: u16 = 47821;
 const MIN_PORT: u16 = 1024;
 const MAX_BODY_BYTES: usize = 262_144; // 256 KB
 const MAX_UPSTREAM_BODY_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
-const HEADER_READ_TIMEOUT_MS: u64 = 500;
-const BODY_READ_TIMEOUT_MS: u64 = 1_000;
 const WEBVIEW_DEADLINE_MS: u64 = 12_000;
 const WEBVIEW_TIMEOUT_MS: u64 = 15_000;
 // Otherwise a write could start after its client was told that it timed out.
@@ -640,6 +639,7 @@ struct HttpServerConfig {
     rate_limiter: Arc<Mutex<HttpRateLimiter>>,
     last_request_ms: Arc<AtomicU64>,
     header_read_timeout: Duration,
+    body_read_timeout: Duration,
     webview_timeout: Duration,
 }
 
@@ -882,11 +882,8 @@ async fn handle_public_http_request(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
-    let body_res = tokio::time::timeout(
-        Duration::from_millis(BODY_READ_TIMEOUT_MS),
-        Limited::new(body, MAX_BODY_BYTES).collect(),
-    )
-    .await;
+    let body_res =
+        tokio::time::timeout(cfg.body_read_timeout, Limited::new(body, MAX_BODY_BYTES).collect()).await;
     let body_bytes = match body_res {
         Ok(Ok(collected)) => collected.to_bytes(),
         Ok(Err(_)) => {
@@ -1189,6 +1186,7 @@ async fn start_http(
         rate_limiter: Arc::new(Mutex::new(HttpRateLimiter::new())),
         last_request_ms,
         header_read_timeout: Duration::from_millis(HEADER_READ_TIMEOUT_MS),
+        body_read_timeout: Duration::from_millis(BODY_READ_TIMEOUT_MS),
         webview_timeout: Duration::from_millis(WEBVIEW_TIMEOUT_MS),
     };
     tauri::async_runtime::spawn(run_public_accept_loop(listener, cfg, shutdown_rx));
@@ -1500,7 +1498,14 @@ mod tests {
             rate_limiter: Arc::new(Mutex::new(HttpRateLimiter::new())),
             last_request_ms: Arc::new(AtomicU64::new(0)),
             header_read_timeout: Duration::from_millis(HEADER_READ_TIMEOUT_MS),
+            body_read_timeout: Duration::from_millis(BODY_READ_TIMEOUT_MS),
             webview_timeout: Duration::from_millis(WEBVIEW_TIMEOUT_MS),
+        }
+    }
+
+    async fn until(condition: impl Fn() -> bool) {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
     }
 
@@ -1511,10 +1516,12 @@ mod tests {
         fails: Arc<AtomicBool>,
         refuses_reads: Arc<AtomicBool>,
         prompt: Duration,
+        asked: Arc<AtomicBool>,
     }
 
     impl TokenStore for FakeKeychain {
         fn load(&self) -> Result<Option<String>, String> {
+            self.asked.store(true, Ordering::Relaxed);
             std::thread::sleep(self.prompt);
             if self.refuses_reads.load(Ordering::Relaxed) {
                 return Err("The user denied access.".into());
@@ -1589,26 +1596,9 @@ mod tests {
             set_http_permissions(&self.http, &self.bridge, bridge, allow_read, allow_write, false).await.unwrap()
         }
 
-        /// Sends all but the end of a request and returns once the server is waiting
-        /// for the rest, which `finish` sends.
+        /// Starts a request to the server, for `finish` to complete.
         async fn begin(&self, body: &Value) -> (TcpStream, String) {
-            let body = body.to_string();
-            let (sent, rest) = body.split_at(body.len() / 2);
-            let mut stream = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
-            let head = format!(
-                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{sent}",
-                self.port,
-                self.published_token(),
-                body.len()
-            );
-            stream.write_all(head.as_bytes()).await.unwrap();
-            let waiting = async {
-                while status_from_inner(&self.http.inner.lock().unwrap()).last_request_epoch_ms == 0 {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            };
-            tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("the server never read the head");
-            (stream, rest.to_string())
+            begin(self.port, "/mcp", &self.published_token(), body).await
         }
 
         /// What one tool call comes back with: why it was refused, or `Ok` if it ran.
@@ -1684,11 +1674,12 @@ mod tests {
             let desktop = desktop.clone();
             tokio::spawn(async move { desktop.start(true, true).await })
         };
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        until(|| desktop.keychain.asked.load(Ordering::Relaxed)).await;
 
-        rotate_http_token(&desktop.http).await.unwrap();
-        desktop.set_permissions(false, false).await;
+        let changes = (rotate_http_token(&desktop.http), desktop.set_permissions(false, false));
+        let (rotated, _) = tokio::join!(changes.0, changes.1);
 
+        rotated.unwrap();
         starting.await.unwrap().unwrap();
         let (copied, _) = ensure_token_loaded(&desktop.http).unwrap();
         assert_eq!(desktop.published_token(), copied);
@@ -1707,6 +1698,7 @@ mod tests {
 
         let new = desktop.published_token();
         assert_ne!(new, old);
+        assert_eq!((old.len(), new.len()), (64, 64), "each hex digit is 4 of the 256 bits");
         assert!(status.token_persisted);
         assert_eq!(desktop.keychain.load(), Ok(Some(new.clone())));
         assert!(desktop.accepts(&new).await && !desktop.accepts(&old).await);
@@ -2077,7 +2069,9 @@ mod tests {
                 let fields = envelope.as_object_mut().unwrap();
                 let mut answer = answer.clone();
                 answer["requestId"] = fields.remove("requestId").unwrap();
-                assert!(fields.remove("deadlineEpochMs").unwrap().as_u64() > Some(now_epoch_ms()));
+                // 12 s, less what a busy machine has used up. Rust itself waits for 15 s.
+                let left = fields.remove("deadlineEpochMs").unwrap().as_u64().unwrap() - now_epoch_ms();
+                assert!((6_000..=12_000).contains(&left), "{left} ms");
                 *log.lock().unwrap() = envelope;
                 answer
             });
@@ -2178,39 +2172,59 @@ mod tests {
         json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params })
     }
 
-    async fn finish((mut stream, rest): (TcpStream, String)) -> (u16, Value) {
-        stream.write_all(rest.as_bytes()).await.unwrap();
+    /// Sends a request without its body and returns once the server is waiting for
+    /// that, which `finish` sends.
+    async fn begin(port: u16, path: &str, token: &str, body: &Value) -> (TcpStream, String) {
+        let body = body.to_string();
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nExpect: 100-continue\r\n\r\n",
+            body.len()
+        );
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        stream.write_all(head.as_bytes()).await.unwrap();
+        assert_eq!(read_raw_response(&mut stream).await.0, 100);
+        (stream, body)
+    }
+
+    async fn finish((mut stream, body): (TcpStream, String)) -> (u16, Value) {
+        stream.write_all(body.as_bytes()).await.unwrap();
         let (status, _, reply) = read_raw_response(&mut stream).await;
         (status, reply)
     }
 
-    /// Every tool the engine calls read-only. Its spec compares this file with `tools/list`.
-    const READ_TOOL_NAMES: &str = include_str!("../../tests/fixtures/mcp-read-tools.json");
+    /// Every tool, by what it needs. The engine's spec compares this file with `tools/list`.
+    const TOOLS: &str = include_str!("../../tests/fixtures/mcp-tools.json");
 
     #[tokio::test]
     async fn the_running_server_allows_what_the_switches_show_and_nothing_else() {
         let app = tauri::test::mock_app();
         let desktop = Desktop::new();
         connect_webview(&app, desktop.http.clone(), echo_method);
-        let read_tools: Vec<&str> = serde_json::from_str(READ_TOOL_NAMES).unwrap();
+        let tools: HashMap<&str, Vec<&str>> = serde_json::from_str(TOOLS).unwrap();
 
         desktop.start(false, true).await.unwrap();
-        for tool in &read_tools {
+        for tool in &tools["read"] {
             let refusal = desktop.use_tool(tool).await.expect_err(tool);
             assert!(refusal.contains("Turn on Allow AI reads"), "{tool}: {refusal}");
         }
-        desktop.use_tool("plan_create_task").await.unwrap();
-        let refusal = desktop.use_tool("plan_delete_task").await.unwrap_err();
-        assert!(refusal.contains("Turn on Allow AI to delete items"), "{refusal}");
+        for tool in &tools["write"] {
+            let result = desktop.use_tool(tool).await;
+            if tool.contains("_delete_") {
+                let refusal = result.expect_err(tool);
+                assert!(refusal.contains("Turn on Allow AI to delete items"), "{tool}: {refusal}");
+            } else {
+                result.expect(tool);
+            }
+        }
 
         mcp_bridge::apply_delete_enabled(&desktop.bridge, true).unwrap();
         desktop.use_tool("plan_delete_task").await.unwrap();
 
         desktop.set_permissions(true, false).await;
-        for tool in &read_tools {
+        for tool in &tools["read"] {
             desktop.use_tool(tool).await.expect(tool);
         }
-        for tool in ["plan_create_task", "plan_delete_task"] {
+        for tool in tools["write"].iter().chain(&["a_tool_rust_does_not_know"]) {
             let refusal = desktop.use_tool(tool).await.expect_err(tool);
             assert!(refusal.contains("Turn on Allow AI edits"), "{tool}: {refusal}");
         }
@@ -2437,6 +2451,21 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), served).await.expect("a closed connection kept its place");
     }
 
+    /// 32 of them would shut everybody else out.
+    #[tokio::test]
+    async fn a_caller_that_stops_sending_loses_its_connection() {
+        let (brief, soon) = (Duration::from_millis(50), Duration::from_secs(5));
+        let (port, _, _server) = serve(|cfg| cfg.header_read_timeout = brief).await;
+        let mut silent = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let closed = tokio::time::timeout(soon, silent.read_u8()).await;
+        assert!(closed.expect("it is still connected").is_err());
+
+        let (port, token, _server) = serve(|cfg| cfg.body_read_timeout = brief).await;
+        let (mut half_sent, _) = begin(port, "/mcp", &token, &pings(1)).await;
+        let reply = tokio::time::timeout(soon, read_raw_response(&mut half_sent)).await;
+        assert_eq!(reply.expect("it is still connected").0, 408);
+    }
+
     /// Runs itself again in a process of its own, which can run out of file handles
     /// without disturbing the other tests.
     #[cfg(unix)]
@@ -2538,31 +2567,35 @@ mod tests {
         assert_eq!((status, &reply["error"]["code"]), (400, &json!(-32600)));
     }
 
+    /// Sends a request through the config that an app publishing itself at `published_at`
+    /// offers. An installed app publishes itself at `installed`.
+    async fn ask_through_its_config(home: &Path, published_at: &Path, installed: &Path) -> Value {
+        let exe = std::env::current_exe().unwrap();
+        let info = mcp_bridge::runtime_info_for(&exe, home, published_at, installed);
+        let launch = info.launch.expect("build the proxy with `npm run mcp:stdio:build`");
+        let home = home.to_path_buf();
+        let request = json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list" });
+        tokio::task::spawn_blocking(move || run_proxy(&launch, &home, &request)).await.unwrap()
+    }
+
     /// The whole path of a Claude Desktop request except the engine itself: copied
-    /// config, bundled proxy, real server, IPC channel, and back. A dev app publishes
-    /// itself where the proxy does not look by default.
+    /// config, bundled proxy, real server, IPC channel, and back.
     #[tokio::test]
-    async fn a_config_copied_from_a_dev_app_reaches_that_app() {
+    async fn a_copied_config_reaches_an_installed_app_and_one_that_publishes_itself_elsewhere() {
         let app = tauri::test::mock_app();
         let desktop = Desktop::new();
         connect_webview(&app, desktop.http.clone(), echo_method);
         desktop.start(true, false).await.unwrap();
-        let home = desktop.dir.clone();
-        let info = mcp_bridge::runtime_info_for(
-            &std::env::current_exe().unwrap(),
-            &home,
-            &desktop.paths().http,
-            &home.join("com.trongdth.myokr.bridge").join(HTTP_DISCOVERY_FILENAME),
-        );
-        let launch = info.launch.expect("build the proxy with `npm run mcp:stdio:build`");
+        let answer = json!({ "jsonrpc": "2.0", "id": 9, "result": { "heard": "tools/list" } });
+        let (home, elsewhere) = (&desktop.dir, desktop.paths().http);
+        let data = if cfg!(target_os = "macos") { "Library/Application Support" } else { "" };
+        let installed = home.join(data).join(mcp_bridge::RELEASE_RUNTIME_DIR).join(HTTP_DISCOVERY_FILENAME);
 
-        let reply = tokio::task::spawn_blocking(move || {
-            run_proxy(&launch, &home, &json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list" }))
-        })
-        .await
-        .unwrap();
+        assert_eq!(ask_through_its_config(home, &elsewhere, &installed).await, answer);
 
-        assert_eq!(reply, json!({ "jsonrpc": "2.0", "id": 9, "result": { "heard": "tools/list" } }));
+        fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        fs::rename(&elsewhere, &installed).unwrap();
+        assert_eq!(ask_through_its_config(home, &installed, &installed).await, answer);
     }
 
     #[tokio::test]

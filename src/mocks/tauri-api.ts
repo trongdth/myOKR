@@ -34,6 +34,8 @@ interface MockHttpState {
   allowWrite: boolean;
   allowUrlToken: boolean;
   tokenHex: string;
+  /** Rust asks the keychain only once something needs the token. */
+  tokenConfigured: boolean;
   tokenPersisted: boolean;
   lastRequestEpochMs: number;
 }
@@ -113,6 +115,7 @@ function getSharedMockState(): MockTauriRuntimeState {
         allowWrite: false,
         allowUrlToken: false,
         tokenHex: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        tokenConfigured: false,
         tokenPersisted: true,
         lastRequestEpochMs: 0,
       },
@@ -165,8 +168,8 @@ function currentHttpStatus() {
     allowRead: mockHttpState.allowRead,
     allowWrite: mockHttpState.allowWrite,
     allowUrlToken: mockHttpState.allowUrlToken,
-    tokenConfigured: true,
-    tokenPersisted: mockHttpState.tokenPersisted,
+    tokenConfigured: mockHttpState.tokenConfigured,
+    tokenPersisted: mockHttpState.tokenConfigured && mockHttpState.tokenPersisted,
     lastRequestEpochMs: mockHttpState.lastRequestEpochMs,
     sidecarAvailable: sharedState.mockMcpRuntimeInfo.available,
     serverError: null,
@@ -239,6 +242,7 @@ function installMockMcpHelpers(): void {
     mockHttpState.allowWrite = false;
     mockHttpState.allowUrlToken = false;
     mockHttpState.tokenHex = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    mockHttpState.tokenConfigured = false;
     mockHttpState.tokenPersisted = true;
     mockHttpState.lastRequestEpochMs = 0;
     sharedState.mockCommandFailures = {};
@@ -374,6 +378,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     }
     if (mockHttpState.running) return currentHttpStatus();
     mockHttpState.running = true;
+    mockHttpState.tokenConfigured = true;
     mockHttpState.port = port;
     mockHttpState.allowRead = args?.allowRead === true;
     mockHttpState.allowWrite = args?.allowWrite === true;
@@ -400,11 +405,13 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     return currentHttpStatus();
   }
   if (cmd === 'mcp_http_get_token') {
+    mockHttpState.tokenConfigured = true;
     return mockHttpState.tokenHex;
   }
   if (cmd === 'mcp_http_rotate_token') {
     const suffix = String(Date.now()).padStart(16, '0').slice(-16);
     mockHttpState.tokenHex = `fedcba9876543210fedcba9876543210fedcba9876543210${suffix}`;
+    mockHttpState.tokenConfigured = true;
     return currentHttpStatus();
   }
   if (cmd === 'mcp_http_test_connection') {

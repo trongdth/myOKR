@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import wireSamples from './fixtures/mcp-http-wire.json' with { type: 'json' };
-import readTools from './fixtures/mcp-read-tools.json' with { type: 'json' };
+import tools from './fixtures/mcp-tools.json' with { type: 'json' };
 
 // Thursday. Its week ends on Sunday 1 February, so February is already the Day plan's cycle.
 const NOW = Date.UTC(2026, 0, 29, 9, 0, 0);
@@ -126,8 +126,41 @@ test.describe('In-app MCP engine', () => {
     const names = (readOnly: boolean) =>
       result.tools.filter((t) => t.annotations.readOnlyHint === readOnly).map((t) => t.name).sort();
     expect(writes.map(([name]) => name).sort()).toEqual(names(false));
-    // Rust refuses exactly these while reads are off.
-    expect([...readTools].sort()).toEqual(names(true));
+    // Rust's own test tries exactly these against its switches.
+    expect([...tools.write].sort()).toEqual(names(false));
+    expect([...tools.read].sort()).toEqual(names(true));
+  });
+
+  test('a write sent again with the same key runs once', async ({ page }) => {
+    const create = { title: 'Call the bank', idempotencyKey: 'call-the-bank' };
+    const first = await callTool(page, 'plan_create_task', create, WRITE_ONLY);
+    const again = await callTool(page, 'plan_create_task', create, WRITE_ONLY);
+    expect(first.text).toMatch(/^{"ok":true,"id":".+"}$/);
+    expect(again.text).toBe(first.text);
+  });
+
+  // Its client was told by then that it timed out.
+  test('a write that waited past its deadline does not run, wherever it waited', async ({ page }) => {
+    const params = { name: 'plan_create_task', arguments: { id: 't-late', title: 'Call the bank' } };
+    const request = { body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params }), ...WRITE_ONLY };
+
+    const beforeTheEngine = await page.evaluate((sent) =>
+      window.__dispatchMockMcpHttpRequest!({ ...sent, deadlineEpochMs: Date.now() - 1 }), request);
+    expect(beforeTheEngine.status).toBe(504);
+
+    const behindAnotherSave = await page.evaluate(async (sent) => {
+      const saves = window.__getQueueInfoForTesting!();
+      saves.setIsUpdating(true);
+      const deadlineEpochMs = Date.now() + 1_000;
+      const reply = window.__dispatchMockMcpHttpRequest!({ ...sent, deadlineEpochMs });
+      while (saves.getQueueLength() === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+      Date.now = () => deadlineEpochMs + 1;
+      saves.setIsUpdating(false);
+      return (await reply).body;
+    }, request);
+    expect(behindAnotherSave).toContain('deadline expired');
+
+    expect(await callTool(page, 'plan_get_task', { taskId: 't-late' }, READ_ONLY)).toMatchObject({ isError: true });
   });
 
   test('with reads off, no read gets through, even one that Rust cannot recognise', async ({ page }) => {
@@ -135,7 +168,7 @@ test.describe('In-app MCP engine', () => {
       plan_get_task: { taskId: 't-1' },
       analytics_get_week_review_context: { weekStart: '2026-01-12' },
     };
-    for (const name of readTools) {
+    for (const name of tools.read) {
       const call = JSON.stringify({ name, arguments: needed[name] ?? {} });
       // The MCP SDK finds the name of this call on the prototype. Rust finds none.
       for (const params of [call, `{"__proto__":${call}}`]) {

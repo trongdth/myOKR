@@ -57,7 +57,7 @@ flowchart LR
 - Node host-agnostic MCP tests: `npm run mcp:typecheck && npm run mcp:test`
 - Tiny stdio proxy tests & release build: `cargo test --manifest-path src-tauri/mcp-stdio/Cargo.toml && npm run mcp:stdio:build`. The tests drive the real binary over real pipes and sockets; CI runs them on Linux, macOS and Windows.
 - Rust front door, WebView channel dispatch, discovery file, delete sub-op gate & rotation tests: `cargo test --manifest-path src-tauri/Cargo.toml`. Run `npm run mcp:stdio:build` first: the app does not compile without the proxy it bundles, and one test sends a request through it.
-- Both ends of the `Channel` replay `tests/fixtures/mcp-http-wire.json`, so a message changed on one side only fails a test.
+- Both ends of the `Channel` replay `tests/fixtures/mcp-http-wire.json`, so a message changed on one side only fails a test. Both also try every tool in `tests/fixtures/mcp-tools.json`, which lists the reads and the writes.
 - Frontend lazy chunk check (`dist/index.html` must not preload `server-*.js` / `webStandardStreamableHttp-*.js`): `npm run build`
 - E2E Playwright tests (including in-app 30-tool engine round-trip): `tests/mcp-setup-config.spec.ts`, `tests/mcp-setup.spec.ts`, `tests/mcp-inapp-engine.spec.ts`, `tests/mcp-write-bridge.spec.ts`, `tests/settings-revamp.spec.ts`
 - By hand, because no test runs the whole app: open it, turn the server on and press `Test connection`. That goes through HTTP, the `Channel` and the engine, and changes nothing.
