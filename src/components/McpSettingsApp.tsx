@@ -197,7 +197,8 @@ export default function McpSettingsApp() {
       markCopied(target, text.includes(token));
     } catch (err) {
       setCopyTarget(null);
-      setCopyError(`Could not copy: ${errorMessage(err)}`);
+      const report = target === 'token' ? setTokenError : setCopyError;
+      report(`Could not copy: ${errorMessage(err)}`);
     }
   };
 

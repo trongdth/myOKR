@@ -809,6 +809,10 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     await page.locator('.sel-panel .sel-row', { hasText: 'Claude Desktop' }).click();
     await expect(mcp.locator('.mcp-preset-copy')).toContainText('%APPDATA%\\Claude\\claude_desktop_config.json');
     await expect(mcp.locator('.mcp-config-unavailable')).toBeVisible();
+
+    await failCommand(page, 'mcp_http_get_token', null);
+    await mcp.getByRole('button', { name: 'Copy token' }).click();
+    await expect(mcp).toContainText('Could not copy: Clipboard is unavailable in this test.');
   });
 
   test('opens AI & MCP tab from deep link and coalesces overlapping status polls', async ({ page }) => {
