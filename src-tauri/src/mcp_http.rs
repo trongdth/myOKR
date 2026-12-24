@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use http::request::Parts;
 use http::{HeaderMap, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
@@ -129,16 +130,17 @@ impl HttpRateLimiter {
         }
     }
 
-    /// Records `count` calls, or none of them and the seconds until they fit.
-    fn check_and_record(&mut self, now: Instant, count: usize) -> Result<(), u64> {
+    /// Records `count` calls, or none of them and the seconds until the whole request,
+    /// which makes `total` calls, fits.
+    fn check_and_record(&mut self, now: Instant, count: usize, total: usize) -> Result<(), u64> {
         let cutoff = now
             .checked_sub(Duration::from_secs(RATE_WINDOW_SECS))
             .unwrap_or(now);
         while matches!(self.calls.front(), Some(&t) if t < cutoff) {
             self.calls.pop_front();
         }
-        let excess = (self.calls.len() + count).saturating_sub(MAX_HTTP_CALLS_PER_MIN);
-        if excess > 0 {
+        if self.calls.len() + count > MAX_HTTP_CALLS_PER_MIN {
+            let excess = self.calls.len() + total - MAX_HTTP_CALLS_PER_MIN;
             let retry = self
                 .calls
                 .get(excess - 1)
@@ -211,6 +213,10 @@ struct HttpInner {
 }
 
 pub struct McpHttpState {
+    /// A start can wait for the user to unlock the keychain. Whatever else needs the token
+    /// or changes a running server, such as a reloaded WebView starting it again, waits
+    /// for its turn.
+    turn: tokio::sync::Mutex<()>,
     token_store: Box<dyn TokenStore>,
     inner: Mutex<HttpInner>,
     channel: Arc<Mutex<Option<Channel<McpHttpWebEnvelope>>>>,
@@ -227,6 +233,7 @@ impl Default for McpHttpState {
 impl McpHttpState {
     fn with_token_store(token_store: Box<dyn TokenStore>) -> Self {
         Self {
+            turn: tokio::sync::Mutex::new(()),
             token_store,
             inner: Mutex::new(HttpInner {
                 port_pref: DEFAULT_MCP_HTTP_PORT,
@@ -255,15 +262,21 @@ fn validate_port(port: u16) -> Result<u16, String> {
 
 /// Where the access token outlives the app. The OS keychain, except in tests.
 trait TokenStore: Send + Sync {
-    fn load(&self) -> Option<String>;
+    /// `Ok(None)` only if no token was ever saved. A locked store is an error.
+    fn load(&self) -> Result<Option<String>, String>;
     fn save(&self, token: &str) -> Result<(), String>;
 }
 
 struct Keychain;
 
 impl TokenStore for Keychain {
-    fn load(&self) -> Option<String> {
-        keyring::Entry::new("myokr", HTTP_TOKEN_KEYCHAIN_KEY).ok()?.get_password().ok()
+    fn load(&self) -> Result<Option<String>, String> {
+        let entry = keyring::Entry::new("myokr", HTTP_TOKEN_KEYCHAIN_KEY);
+        match entry.and_then(|entry| entry.get_password()) {
+            Ok(token) => Ok(Some(token)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(err) => Err(err.to_string()),
+        }
     }
 
     fn save(&self, token: &str) -> Result<(), String> {
@@ -274,14 +287,16 @@ impl TokenStore for Keychain {
 }
 
 fn load_or_create_persistent_token(store: &dyn TokenStore) -> Result<(String, bool), String> {
-    if let Some(existing) = store.load() {
+    let saved = store.load();
+    if let Ok(Some(existing)) = &saved {
         let trimmed = existing.trim();
         if trimmed.len() >= 32 {
             return Ok((trimmed.to_string(), true));
         }
     }
     let fresh = bytes_to_hex(&random_bytes::<32>()?);
-    let persisted = store.save(&fresh).is_ok();
+    // A store that could not be read may still hold the token every client has.
+    let persisted = saved.is_ok() && store.save(&fresh).is_ok();
     Ok((fresh, persisted))
 }
 
@@ -773,6 +788,18 @@ fn hello_response(
     )
 }
 
+/// What Settings allow this caller at this moment, (reads, edits), or its refusal.
+fn admit(cfg: &HttpServerConfig, caller: &Parts) -> Result<(bool, bool), Response<Full<Bytes>>> {
+    let auth = cfg.auth.lock().unwrap();
+    if !auth.active {
+        return Err(stopped_response());
+    }
+    if !verify_http_auth(&caller.headers, caller.uri.query(), &auth.token_hex, auth.allow_url_token) {
+        return Err(unauthorized_response());
+    }
+    Ok((auth.allow_read, auth.allow_write))
+}
+
 async fn handle_public_http_request(
     req: Request<Incoming>,
     cfg: HttpServerConfig,
@@ -797,32 +824,24 @@ async fn handle_public_http_request(
         );
     }
 
-    let (active, expected_token, allow_url_token) = {
-        let auth = cfg.auth.lock().unwrap();
-        (auth.active, auth.token_hex.clone(), auth.allow_url_token)
-    };
-    if !active {
-        return stopped_response();
-    }
-
-    let uri_query = req.uri().query().map(str::to_string);
     if is_hello(&req) {
-        return hello_response(uri_query.as_deref(), &expected_token, cfg.port, client);
-    }
-    if !verify_http_auth(
-        req.headers(),
-        uri_query.as_deref(),
-        &expected_token,
-        allow_url_token,
-    ) {
-        return unauthorized_response();
+        let auth = cfg.auth.lock().unwrap();
+        if !auth.active {
+            return stopped_response();
+        }
+        return hello_response(req.uri().query(), &auth.token_hex, cfg.port, client);
     }
 
-    if req.uri().path() != "/mcp" {
+    let (caller, body) = req.into_parts();
+    if let Err(refusal) = admit(&cfg, &caller) {
+        return refusal;
+    }
+
+    if caller.uri.path() != "/mcp" {
         return json_response(StatusCode::NOT_FOUND, json!({ "error": "Not found." }));
     }
 
-    if req.method() != Method::POST {
+    if caller.method != Method::POST {
         return Response::builder()
             .status(StatusCode::METHOD_NOT_ALLOWED)
             .header(http::header::CONTENT_TYPE, "application/json; charset=utf-8")
@@ -838,14 +857,14 @@ async fn handle_public_http_request(
         .rate_limiter
         .lock()
         .unwrap()
-        .check_and_record(Instant::now(), 1)
+        .check_and_record(Instant::now(), 1, 1)
     {
         return rate_limited_response(retry_after);
     }
     cfg.last_request_ms.store(now_epoch_ms(), Ordering::Relaxed);
 
-    let accept_header = req
-        .headers()
+    let accept_header = caller
+        .headers
         .get(http::header::ACCEPT)
         .and_then(|v| v.to_str().ok())
         .map(|s| {
@@ -857,15 +876,15 @@ async fn handle_public_http_request(
         })
         .unwrap_or_else(|| "application/json, text/event-stream".to_string());
 
-    let protocol_version = req
-        .headers()
+    let protocol_version = caller
+        .headers
         .get("mcp-protocol-version")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
     let body_res = tokio::time::timeout(
         Duration::from_millis(BODY_READ_TIMEOUT_MS),
-        Limited::new(req.into_body(), MAX_BODY_BYTES).collect(),
+        Limited::new(body, MAX_BODY_BYTES).collect(),
     )
     .await;
     let body_bytes = match body_res {
@@ -916,19 +935,20 @@ async fn handle_public_http_request(
             }),
         );
     }
-    let counted = cfg.rate_limiter.lock().unwrap().check_and_record(Instant::now(), more_calls);
+    let counted = cfg
+        .rate_limiter
+        .lock()
+        .unwrap()
+        .check_and_record(Instant::now(), more_calls, more_calls + 1);
     if let Err(retry_after) = counted {
         return rate_limited_response(retry_after);
     }
 
     // The user may have changed Settings while the body was on its way.
-    let (active, allow_read, allow_write) = {
-        let auth = cfg.auth.lock().unwrap();
-        (auth.active, auth.allow_read, auth.allow_write)
+    let (allow_read, allow_write) = match admit(&cfg, &caller) {
+        Ok(permissions) => permissions,
+        Err(refusal) => return refusal,
     };
-    if !active {
-        return stopped_response();
-    }
     let delete_enabled = allow_write && cfg.delete_authority.is_enabled();
     if let Some(blocked_jsonrpc) =
         check_jsonrpc_permissions(&parsed, allow_read, allow_write, delete_enabled)
@@ -990,10 +1010,7 @@ async fn run_public_accept_loop(
             _ = &mut shutdown_rx => {
                 break;
             }
-            accept_res = listener.accept() => {
-                let Ok((stream, client)) = accept_res else {
-                    break;
-                };
+            (stream, client) = mcp_bridge::accept(&listener) => {
                 let Ok(permit) = conn_sem.clone().try_acquire_owned() else {
                     drop(stream);
                     continue;
@@ -1031,6 +1048,7 @@ async fn run_public_accept_loop(
     }
 }
 
+/// The caller holds the turn, so nobody else asks the keychain meanwhile.
 fn ensure_token_loaded(state: &McpHttpState) -> Result<(String, bool), String> {
     {
         let inner = state.inner.lock().unwrap();
@@ -1040,9 +1058,6 @@ fn ensure_token_loaded(state: &McpHttpState) -> Result<(String, bool), String> {
     }
     let (tok, persisted) = load_or_create_persistent_token(&*state.token_store)?;
     let mut inner = state.inner.lock().unwrap();
-    if let Some(existing) = &inner.token_hex {
-        return Ok((existing.clone(), inner.token_persisted));
-    }
     inner.token_hex = Some(tok.clone());
     inner.token_persisted = persisted;
     Ok((tok, persisted))
@@ -1108,6 +1123,7 @@ async fn start_http(
     allow_url_token: bool,
 ) -> Result<McpHttpStatusDto, String> {
     let port = validate_port(port)?;
+    let _turn = state.turn.lock().await;
     {
         let inner = state.inner.lock().unwrap();
         if inner.running.is_some() {
@@ -1252,6 +1268,7 @@ async fn set_http_permissions(
     allow_write: bool,
     allow_url_token: bool,
 ) -> Result<McpHttpStatusDto, String> {
+    let _turn = state.turn.lock().await;
     let is_running = state.inner.lock().unwrap().running.is_some();
     if is_running {
         if allow_write {
@@ -1277,20 +1294,24 @@ async fn set_http_permissions(
 }
 
 #[tauri::command]
-pub fn mcp_http_get_token(state: State<'_, Arc<McpHttpState>>) -> Result<String, String> {
+pub async fn mcp_http_get_token(state: State<'_, Arc<McpHttpState>>) -> Result<String, String> {
+    let _turn = state.turn.lock().await;
     let (tok, _) = ensure_token_loaded(&state)?;
     Ok(tok)
 }
 
 #[tauri::command]
-pub fn mcp_http_rotate_token(state: State<'_, Arc<McpHttpState>>) -> Result<McpHttpStatusDto, String> {
-    rotate_http_token(&state)
+pub async fn mcp_http_rotate_token(
+    state: State<'_, Arc<McpHttpState>>,
+) -> Result<McpHttpStatusDto, String> {
+    rotate_http_token(&state).await
 }
 
 /// Replaces the token in the keychain, the discovery file and the running server,
 /// or in none of them. The two that can fail come first. Should the keychain then
 /// refuse to take the old token back, the next launch uses the new one.
-fn rotate_http_token(state: &McpHttpState) -> Result<McpHttpStatusDto, String> {
+async fn rotate_http_token(state: &McpHttpState) -> Result<McpHttpStatusDto, String> {
+    let _turn = state.turn.lock().await;
     let (old, was_persisted) = ensure_token_loaded(state)?;
     let fresh = bytes_to_hex(&random_bytes::<32>()?);
     let persisted = match state.token_store.save(&fresh) {
@@ -1299,7 +1320,7 @@ fn rotate_http_token(state: &McpHttpState) -> Result<McpHttpStatusDto, String> {
         Err(err) if was_persisted => {
             return Err(format!("The OS keychain did not save the new token: {err}"));
         }
-        // No keychain on this machine, so no token outlives the session anyway.
+        // No usable keychain. Like the token before it, the new one lasts for this session.
         Err(_) => false,
     };
 
@@ -1488,11 +1509,17 @@ mod tests {
     struct FakeKeychain {
         saved: Arc<Mutex<Option<String>>>,
         fails: Arc<AtomicBool>,
+        refuses_reads: Arc<AtomicBool>,
+        prompt: Duration,
     }
 
     impl TokenStore for FakeKeychain {
-        fn load(&self) -> Option<String> {
-            self.saved.lock().unwrap().clone()
+        fn load(&self) -> Result<Option<String>, String> {
+            std::thread::sleep(self.prompt);
+            if self.refuses_reads.load(Ordering::Relaxed) {
+                return Err("The user denied access.".into());
+            }
+            Ok(self.saved.lock().unwrap().clone())
         }
 
         fn save(&self, token: &str) -> Result<(), String> {
@@ -1539,6 +1566,11 @@ mod tests {
                 )),
                 port: std::iter::repeat_with(ports).find(is_free).unwrap(),
             }
+        }
+
+        /// As while macOS asks the user to unlock it.
+        fn waiting_for_the_keychain() -> Arc<Self> {
+            Self::with_keychain(FakeKeychain { prompt: Duration::from_millis(100), ..Default::default() }).into()
         }
 
         fn paths(&self) -> DiscoveryPaths {
@@ -1629,19 +1661,93 @@ mod tests {
         assert!(!desktop.write_bridge_is_published(), "the write bridge still accepts edits");
     }
 
+    /// The WebView can reload while a start waits for the user to unlock the keychain,
+    /// and ask for the server again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_start_joins_the_one_that_is_still_waiting() {
+        let desktop = Desktop::waiting_for_the_keychain();
+        let start = || {
+            let desktop = desktop.clone();
+            tokio::spawn(async move { desktop.start(true, false).await })
+        };
+
+        let (first, second) = (start(), start());
+
+        assert!(first.await.unwrap().unwrap().running);
+        assert!(second.await.unwrap().unwrap().running);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_changes_while_a_start_is_waiting_still_counts() {
+        let desktop = Desktop::waiting_for_the_keychain();
+        let starting = {
+            let desktop = desktop.clone();
+            tokio::spawn(async move { desktop.start(true, true).await })
+        };
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        rotate_http_token(&desktop.http).await.unwrap();
+        desktop.set_permissions(false, false).await;
+
+        starting.await.unwrap().unwrap();
+        let (copied, _) = ensure_token_loaded(&desktop.http).unwrap();
+        assert_eq!(desktop.published_token(), copied);
+        assert!(desktop.accepts(&copied).await);
+        let status = status_from_inner(&desktop.http.inner.lock().unwrap());
+        assert_eq!((status.running, status.allow_read, status.allow_write), (true, false, false));
+    }
+
     #[tokio::test]
     async fn rotating_replaces_the_token_everywhere_at_once() {
         let desktop = Desktop::new();
         desktop.start(true, false).await.unwrap();
         let old = desktop.published_token();
 
-        let status = rotate_http_token(&desktop.http).unwrap();
+        let status = rotate_http_token(&desktop.http).await.unwrap();
 
         let new = desktop.published_token();
         assert_ne!(new, old);
         assert!(status.token_persisted);
-        assert_eq!(desktop.keychain.load().as_ref(), Some(&new));
+        assert_eq!(desktop.keychain.load(), Ok(Some(new.clone())));
         assert!(desktop.accepts(&new).await && !desktop.accepts(&old).await);
+        assert_eq!(ensure_token_loaded(&desktop.http).unwrap().0, new, "Copy config would hand out the old one");
+    }
+
+    #[tokio::test]
+    async fn clients_keep_their_token_across_launches_until_it_is_rotated() {
+        let first = Desktop::new();
+        first.start(true, false).await.unwrap();
+        let token = first.published_token();
+
+        let second = Desktop::with_keychain(first.keychain.clone());
+        second.start(true, false).await.unwrap();
+        assert_eq!(second.published_token(), token);
+        stop_http(&second.http, &second.bridge);
+        // What RFC 0008 advises when another program holds the port, so the server is off.
+        rotate_http_token(&second.http).await.unwrap();
+
+        let third = Desktop::with_keychain(first.keychain.clone());
+        third.start(true, false).await.unwrap();
+        assert_ne!(third.published_token(), token);
+    }
+
+    #[tokio::test]
+    async fn a_keychain_that_refuses_to_be_read_does_not_lose_the_saved_token() {
+        let first = Desktop::new();
+        first.start(true, false).await.unwrap();
+        let token = first.published_token();
+        first.keychain.refuses_reads.store(true, Ordering::Relaxed);
+
+        // The user answered Deny when the OS asked.
+        let denied = Desktop::with_keychain(first.keychain.clone());
+        let status = denied.start(true, false).await.unwrap();
+        assert!(!status.token_persisted, "Settings must warn that clients need another token for now");
+        assert_ne!(denied.published_token(), token);
+
+        first.keychain.refuses_reads.store(false, Ordering::Relaxed);
+        let next = Desktop::with_keychain(first.keychain.clone());
+        next.start(true, false).await.unwrap();
+        assert_eq!(next.published_token(), token);
     }
 
     #[cfg(unix)]
@@ -1655,11 +1761,11 @@ mod tests {
         fs::rename(&desktop.dir, &moved).unwrap();
         std::os::unix::fs::symlink(&moved, &desktop.dir).unwrap();
 
-        let rotated = rotate_http_token(&desktop.http);
+        let rotated = rotate_http_token(&desktop.http).await;
 
         assert!(rotated.is_err(), "Settings would say the token was rotated");
         assert_eq!(desktop.published_token(), old);
-        assert_eq!(desktop.keychain.load(), Some(old.clone()), "the next launch would use another token");
+        assert_eq!(desktop.keychain.load(), Ok(Some(old.clone())), "the next launch would use another token");
         assert!(desktop.accepts(&old).await);
         fs::remove_dir_all(&moved).unwrap();
     }
@@ -1672,7 +1778,7 @@ mod tests {
         desktop.keychain.fails.store(true, Ordering::Relaxed);
 
         // Rotating only this session would bring the old token back at the next launch.
-        let error = rotate_http_token(&desktop.http).unwrap_err();
+        let error = rotate_http_token(&desktop.http).await.unwrap_err();
 
         assert!(error.contains("The keychain is locked."), "{error}");
         assert_eq!(desktop.published_token(), old);
@@ -1686,7 +1792,7 @@ mod tests {
         desktop.start(true, false).await.unwrap();
         let old = desktop.published_token();
 
-        let status = rotate_http_token(&desktop.http).unwrap();
+        let status = rotate_http_token(&desktop.http).await.unwrap();
 
         let new = desktop.published_token();
         assert!(!status.token_persisted);
@@ -2197,6 +2303,20 @@ mod tests {
         let (status, reply) = finish(half_sent).await;
         assert!(!ran.load(Ordering::Relaxed), "the write ran after the user pressed Stop");
         assert_eq!((status, &reply["error"]), (503, &json!("Local MCP server is stopped.")));
+        assert!(!desktop.paths().http.exists() && !desktop.write_bridge_is_published());
+    }
+
+    #[tokio::test]
+    async fn a_write_still_arriving_when_the_token_is_rotated_does_not_run() {
+        let app = tauri::test::mock_app();
+        let desktop = Desktop::new();
+        connect_webview(&app, desktop.http.clone(), echo_method);
+        desktop.start(true, true).await.unwrap();
+        let half_sent = desktop.begin(&create_task(1)).await;
+
+        rotate_http_token(&desktop.http).await.unwrap();
+
+        assert_eq!(finish(half_sent).await.0, 401);
     }
 
     #[tokio::test]
@@ -2317,6 +2437,39 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), served).await.expect("a closed connection kept its place");
     }
 
+    /// Runs itself again in a process of its own, which can run out of file handles
+    /// without disturbing the other tests.
+    #[cfg(unix)]
+    #[test]
+    fn running_out_of_file_handles_does_not_end_the_server() {
+        if std::env::var_os("MYOKR_TEST_FEW_HANDLES").is_none() {
+            let output = Command::new("sh")
+                .args(["-c", r#"ulimit -n 64 && exec "$0" --exact "$1""#])
+                .arg(std::env::current_exe().unwrap())
+                .arg("mcp_http::tests::running_out_of_file_handles_does_not_end_the_server")
+                .env("MYOKR_TEST_FEW_HANDLES", "1")
+                .output()
+                .unwrap();
+            let report = String::from_utf8_lossy(&output.stdout);
+            assert!(report.contains("1 passed"), "{report}");
+            return;
+        }
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let (port, token, _server) = serve(|_| {}).await;
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            let mut handles = Vec::new();
+            while let Ok(handle) = fs::File::open("/dev/null") {
+                handles.push(handle);
+            }
+            // The OS connects this one, but the server has no handle left to accept it.
+            let _waiting = socket.connect(SocketAddr::from(([127, 0, 0, 1], port))).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(handles);
+
+            assert_eq!(call(port, &token, &pings(1)).await.0, 200);
+        });
+    }
+
     #[tokio::test]
     async fn a_minute_allows_120_calls_counting_each_one_in_a_batch() {
         let (port, token, _server) = serve(|_| {}).await;
@@ -2340,6 +2493,29 @@ mod tests {
         };
         assert_eq!(status_after(30).await, 429);
         assert_eq!(status_after(61).await, 200);
+    }
+
+    /// One call frees up in a second and 20 more in half a minute, but the batch needs
+    /// room for 100.
+    #[tokio::test]
+    async fn a_refused_batch_is_told_to_wait_until_all_of_it_fits() {
+        let ago = |seconds| Instant::now() - Duration::from_secs(seconds);
+        let spent = [vec![ago(59)], vec![ago(30); 20]].concat();
+        let (port, token, _server) =
+            serve(|cfg| cfg.rate_limiter.lock().unwrap().calls = spent.into()).await;
+        let body = pings(100).to_string();
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        stream.write_all((head + &body).as_bytes()).await.unwrap();
+
+        let (status, head, _) = read_raw_response(&mut stream).await;
+
+        let wait: u64 = head.lines().find_map(|l| l.strip_prefix("retry-after: ")).unwrap().parse().unwrap();
+        assert_eq!(status, 429);
+        assert!((29..=31).contains(&wait), "{wait}");
     }
 
     #[tokio::test]

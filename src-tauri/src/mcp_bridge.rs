@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,7 +19,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, Semaphore};
 
 const MAX_BODY_BYTES: usize = 262_144; // 256 KB
@@ -1022,6 +1023,17 @@ async fn forward_to_webview(
     }
 }
 
+/// The next connection. A failed accept, such as when myOKR has no file handle left,
+/// must not end a server that Settings still show as running.
+pub(crate) async fn accept(listener: &TcpListener) -> (TcpStream, SocketAddr) {
+    loop {
+        match listener.accept().await {
+            Ok(connection) => return connection,
+            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+        }
+    }
+}
+
 async fn run_accept_loop(
     listener: TcpListener,
     cfg: BridgeRuntimeConfig,
@@ -1033,10 +1045,7 @@ async fn run_accept_loop(
             _ = &mut shutdown_rx => {
                 break;
             }
-            accept_res = listener.accept() => {
-                let Ok((stream, _peer)) = accept_res else {
-                    break;
-                };
+            (stream, _) = accept(&listener) => {
                 let Ok(permit) = conn_sem.clone().try_acquire_owned() else {
                     drop(stream);
                     continue;
