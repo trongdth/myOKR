@@ -262,7 +262,7 @@ async function initialize(): Promise<void> {
   let http: McpHttpStatus | null = null;
   let error: string | null = null;
   let httpError: string | null = null;
-  let statusError: string | null = null;
+  let statusFailure = '';
   let warning: string | null = null;
 
   try {
@@ -273,18 +273,17 @@ async function initialize(): Promise<void> {
   try {
     bridge = await fetchBridgeStatus();
   } catch (err) {
-    statusError = `Could not read local MCP status: ${errorMessage(err)}`;
+    statusFailure = errorMessage(err);
   }
   try {
     http = await fetchHttpStatus();
   } catch (err) {
-    httpError = `Could not read HTTP MCP status: ${errorMessage(err)}`;
+    statusFailure = errorMessage(err);
   }
 
   if (wantedHttp) {
     try {
       http = await invoke<McpHttpStatus>('mcp_http_start', { ...prefs });
-      httpError = null;
     } catch (err) {
       httpError = `Could not start the local MCP HTTP server: ${errorMessage(err)}`;
       if (!writeBoolPref(MCP_HTTP_ENABLED_KEY, false)) {
@@ -315,7 +314,7 @@ async function initialize(): Promise<void> {
     httpPending: null,
     error,
     httpError,
-    statusError: bridge ? null : statusError,
+    statusError: bridge && http ? null : `Could not read local MCP status: ${statusFailure}`,
     warning,
     notice: null,
     statusStale: false,
@@ -351,7 +350,7 @@ export async function refreshMcpBridgeStatus(): Promise<void> {
       if (epoch !== actionEpoch || snapshot.pending || snapshot.httpPending) return;
       update({
         statusStale: true,
-        statusError: snapshot.bridge
+        statusError: snapshot.bridge && snapshot.http
           ? snapshot.statusError
           : `Could not read local MCP status: ${errorMessage(err)}`,
       });

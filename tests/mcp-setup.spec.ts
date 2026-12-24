@@ -171,6 +171,21 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     expect((await serverStarts(page)).at(-1)).toMatchObject({ allowWrite: true });
   });
 
+  for (const command of ['mcp_http_status', 'mcp_bridge_status']) {
+    test(`a failed first ${command} read can be retried`, async ({ page }) => {
+      await bootApp(page, { failures: { [command]: 1 } });
+      await openMcpTab(page);
+      const { mcp, run } = controls(page);
+
+      await expect(mcp.getByRole('alert')).toContainText('Could not read local MCP status');
+      await mcp.getByRole('button', { name: 'Try again' }).click();
+
+      await expect(mcp.getByRole('alert')).toHaveCount(0);
+      await run.click();
+      await expect(mcp).toContainText('Listening on');
+    });
+  }
+
   test('a write bridge that fails to auto-start keeps the saved edits choice', async ({ page }) => {
     await bootApp(page, {
       saved: { myokr_mcp_bridge_enabled: 'true' },
