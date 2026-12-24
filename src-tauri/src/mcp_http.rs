@@ -181,11 +181,14 @@ impl DeleteAuthority {
     }
 }
 
+/// Who waits for the WebView's answer, by request id.
+type PendingRequests = Mutex<HashMap<String, oneshot::Sender<McpHttpWebResponse>>>;
+
 #[derive(Clone)]
 enum HttpDispatcher {
     WebView {
         channel: Arc<Mutex<Option<Channel<McpHttpWebEnvelope>>>>,
-        pending: Arc<Mutex<HashMap<String, oneshot::Sender<McpHttpWebResponse>>>>,
+        pending: Arc<PendingRequests>,
     },
     #[cfg(test)]
     TestFn(Arc<dyn Fn(McpHttpWebEnvelope) -> McpHttpWebResponse + Send + Sync>),
@@ -219,7 +222,7 @@ pub struct McpHttpState {
     token_store: Box<dyn TokenStore>,
     inner: Mutex<HttpInner>,
     channel: Arc<Mutex<Option<Channel<McpHttpWebEnvelope>>>>,
-    pending: Arc<Mutex<HashMap<String, oneshot::Sender<McpHttpWebResponse>>>>,
+    pending: Arc<PendingRequests>,
     app_nap: mcp_bridge::app_nap::Controller,
 }
 
@@ -643,6 +646,19 @@ struct HttpServerConfig {
     webview_timeout: Duration,
 }
 
+/// Forgets a request once nobody waits for its answer, which is also the case when the
+/// client hangs up.
+struct Waiting<'a> {
+    pending: &'a PendingRequests,
+    request_id: String,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.pending.lock().unwrap().remove(&self.request_id);
+    }
+}
+
 async fn dispatch_to_engine(
     dispatcher: &HttpDispatcher,
     envelope: McpHttpWebEnvelope,
@@ -657,12 +673,11 @@ async fn dispatch_to_engine(
                 )
             })?;
 
-            let req_id = envelope.request_id.clone();
             let (tx, rx) = oneshot::channel::<McpHttpWebResponse>();
-            pending.lock().unwrap().insert(req_id.clone(), tx);
+            let _waiting = Waiting { pending, request_id: envelope.request_id.clone() };
+            pending.lock().unwrap().insert(envelope.request_id.clone(), tx);
 
             if let Err(err) = chan.send(envelope) {
-                pending.lock().unwrap().remove(&req_id);
                 return Err((
                     StatusCode::SERVICE_UNAVAILABLE,
                     format!("Failed to reach myOKR WebView MCP engine: {err}"),
@@ -672,14 +687,12 @@ async fn dispatch_to_engine(
             let resp = match tokio::time::timeout(timeout, rx).await {
                 Ok(Ok(r)) => r,
                 Ok(Err(_)) => {
-                    pending.lock().unwrap().remove(&req_id);
                     return Err((
                         StatusCode::BAD_GATEWAY,
                         format!("myOKR stopped its MCP server before this request finished. {CHECK_BEFORE_RETRY}"),
                     ));
                 }
                 Err(_) => {
-                    pending.lock().unwrap().remove(&req_id);
                     return Err((
                         StatusCode::GATEWAY_TIMEOUT,
                         format!("Timed out waiting for myOKR WebView MCP engine. {CHECK_BEFORE_RETRY}"),
@@ -2381,6 +2394,25 @@ mod tests {
         let (status, reply) = finish(half_sent).await;
         assert!(!ran.load(Ordering::Relaxed), "the write ran after edits were turned off");
         assert_eq!((status, &reply["code"]), (503, &json!("BRIDGE_STOPPED")));
+    }
+
+    #[tokio::test]
+    async fn a_request_whose_client_left_is_forgotten() {
+        let app = tauri::test::mock_app();
+        let desktop = Desktop::new();
+        app.manage(desktop.http.clone());
+        // A WebView that never answers.
+        mcp_http_webview_ready(app.state(), Channel::new(|_| Ok(())));
+        desktop.start(true, true).await.unwrap();
+        let waiting = || desktop.http.pending.lock().unwrap().len();
+        let (mut stream, body) = desktop.begin(&create_task(1)).await;
+        stream.write_all(body.as_bytes()).await.unwrap();
+        until(|| waiting() == 1).await;
+
+        drop(stream);
+
+        let forgotten = tokio::time::timeout(Duration::from_secs(5), until(|| waiting() == 0));
+        assert!(forgotten.await.is_ok(), "it stays in memory until the server stops");
     }
 
     #[tokio::test]
