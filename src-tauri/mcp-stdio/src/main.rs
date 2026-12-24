@@ -162,7 +162,9 @@ impl Read for DeadlineStream {
         if left.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        self.stream.set_read_timeout(Some(left))?;
+        // macOS refuses this once the other side has closed. The answer it sent before
+        // that can still be read, and the timeout set earlier stays in force.
+        let _ = self.stream.set_read_timeout(Some(left));
         self.stream.read(buf)
     }
 }
@@ -284,8 +286,9 @@ enum SendError {
 fn connect_to_app(disc: &DiscoveryFile) -> Result<BufReader<DeadlineStream>, SendError> {
     let addr = SocketAddr::from(([127, 0, 0, 1], disc.port));
     let stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+        .and_then(|s| s.set_read_timeout(Some(IO_TIMEOUT)).map(|_| s))
+        .and_then(|s| s.set_write_timeout(Some(IO_TIMEOUT)).map(|_| s))
         .map_err(|_| SendError::NotSent(SERVER_UNAVAILABLE_MSG))?;
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_nodelay(true);
     let mut conn = BufReader::new(DeadlineStream {
         stream,
@@ -339,10 +342,12 @@ fn send_to_app(disc: &DiscoveryFile, payload: &[u8]) -> Result<HttpResponse, Sen
     );
     let peer = conn.get_mut();
     peer.deadline = Instant::now() + IO_TIMEOUT;
-    peer.stream
+    // myOKR can refuse a request by its head and close before it has read the rest.
+    // The writing then fails, but the refusal is there to read.
+    let _ = peer
+        .stream
         .write_all(head.as_bytes())
-        .and_then(|_| peer.stream.write_all(payload))
-        .map_err(|_| SendError::Unanswered)?;
+        .and_then(|_| peer.stream.write_all(payload));
     read_response(&mut conn).map_err(|_| SendError::Unanswered)
 }
 

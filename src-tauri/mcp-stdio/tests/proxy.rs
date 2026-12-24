@@ -460,6 +460,38 @@ fn a_failure_myokr_reports_without_an_id_reaches_the_request_that_waits_for_it()
     );
 }
 
+/// myOKR refuses some requests by their head and closes without reading the rest.
+#[cfg(unix)] // Windows may drop an answer it already has when the other side closes like this.
+#[test]
+fn a_refusal_that_comes_while_the_request_is_still_being_sent_is_not_lost() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut out = stream.unwrap();
+            let mut input = BufReader::new(out.try_clone().unwrap());
+            let (hello, ..) = read_head(&mut input).unwrap();
+            let client = out.peer_addr().unwrap();
+            send_proof(&mut out, &proof(TOKEN, port, client, nonce_of(&hello).unwrap()));
+            // Looks again and again, not to lose the race against the rest of the request.
+            out.set_nonblocking(true).unwrap();
+            while out.peek(&mut [0]).is_err() {}
+            let refusal = json!({ "error": "Rate limit exceeded." }).to_string();
+            // In one piece, as the app sends it: closing now discards what is not sent yet.
+            let answer = format!("HTTP/1.1 429 Refused\r\nContent-Length: {}\r\n\r\n{refusal}", refusal.len());
+            let _ = out.write_all(answer.as_bytes());
+        }
+    });
+    let discovery = Discovery::new(port, TOKEN);
+    let mut call = create_task_call(1);
+    call["params"]["arguments"]["title"] = "x".repeat(262_000).into();
+
+    let replies = run_proxy(&discovery.file, &vec![call; 20]);
+
+    let messages: Vec<&Value> = replies.iter().map(|reply| &reply["error"]["message"]).collect();
+    assert_eq!(messages, [&json!("Rate limit exceeded."); 20]);
+}
+
 #[test]
 fn while_myokr_is_closed_whoever_waits_gets_an_answer_and_nobody_else() {
     let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
