@@ -1765,19 +1765,29 @@ Decided in the Settings-revamp grilling session (2026-11-17); desktop only
   cloud data` are gated by danger `ConfirmModal`s. Right rail (`LOCAL-FIRST
   ARCHITECTURE`) summarizes Automerge CRDT local storage, OS Keychain token
   isolation, and the 15-minute background sync cadence.
-- **AI & MCP**: states are factual: server availability comes from the bundled
-  runtime check, bridge state from Rust, and activity is only `Waiting for a
-  request` or a last-request timestamp. It never labels an old request as
-  `Connected` and never claims a client is configured. The write bridge is
-  opt-in and remembered for the next launch; `Allow AI to delete items` is
-  nested, usable only while the bridge runs, and resets to off on every bridge
-  start or app launch. Client setup offers Claude Desktop, Cursor, Google
-  Antigravity and Generic MCP JSON presets, shows only a merge-ready `"myokr"`
-  entry, and never writes another app's files. The token card never renders or
-  copies the token; `Rotate token` is disabled while the bridge is off and uses
-  a non-danger `ConfirmModal`. Right rail explains read-only access, writes,
-  delete access and config ownership. Guarded by `tests/mcp-setup.spec.ts` and
-  `tests/mcp-setup-config.spec.ts`.
+- **AI & MCP** (RFC 0008): states are factual. The badge reports the bundled
+  stdio proxy, the heading what Rust says (`Listening on …` / `Local MCP server
+  stopped`), and activity is only `Waiting for a request` or a last-request
+  timestamp. It never labels an old request as `Connected` and never claims a
+  client is configured.
+  - **Switches**, in this order: `Run local MCP server`, `Allow AI reads`,
+    `Allow AI edits (write bridge)`, `Allow AI to delete items`. They show what
+    the running server enforces, or the saved choice for its next start. Only a
+    click changes a saved choice. After a failed action the switch shows what is
+    really in effect, with the reason in an alert. Delete is usable only while
+    the write bridge runs, and resets to off on every bridge start or app
+    launch. The port can change only while the server is stopped.
+  - **Client setup** has two modes, `HTTP URL (recommended)` and `Stdio proxy
+    (Claude Desktop)`, and six presets: Google Antigravity, Cursor, Claude Code,
+    Codex CLI, Claude Desktop (switches to stdio) and Generic MCP JSON. The
+    preview always shows `<YOUR_TOKEN>`; only copying inserts the real token.
+    `Copy config` is the tab's one solid primary CTA, and nothing here ever
+    writes another app's files. No config location is shown until the platform
+    is known.
+  - **Access token** stays hidden until `Reveal`. `Rotate token` works with the
+    server on or off, asks first in a non-danger `ConfirmModal`, and says
+    `Token rotated` only when it was.
+  - Guarded by `tests/mcp-setup.spec.ts` and `tests/mcp-setup-config.spec.ts`.
 - Guarded by `tests/settings-revamp.spec.ts` as well.
 
 ## Help & tour screen — per-screen rules

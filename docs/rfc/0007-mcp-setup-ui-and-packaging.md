@@ -4,6 +4,8 @@
 
 **Status:** Built, superseded by [RFC 0008](./0008-local-streamable-http-mcp-server.md) for zero-sidecar in-app HTTP execution and `myokr-mcp-stdio` proxy packaging (Desktop-only; `mobile/` is out of scope; depends on [RFC 0005](./0005-local-mcp-server-readonly.md) and [RFC 0006](./0006-local-mcp-write-bridge.md))
 
+> The Bun-compiled sidecar described below no longer exists, and neither do its scripts. Those parts are kept as history. RFC 0008 describes what ships today, how it is built and how the saved choices work.
+
 This RFC adds a clean **AI & MCP** tab inside `Settings` so personal OKR users can connect Claude Desktop, Cursor, Google Antigravity or another MCP client without hunting for file paths. The TypeScript MCP server ships with the desktop app as a self-contained sidecar, so setup does not depend on the user's Node installation or shell `PATH`.
 
 ## 2. Why
@@ -33,7 +35,7 @@ flowchart LR
 
 2. **One runtime, one launch descriptor**: Tauri bundles `mcp-server/dist/sidecar.mjs` as a Bun-compiled executable through `bundle.externalBin`. `scripts/build-mcp-sidecar.mjs` writes the target-triple-named binary; the Tauri dev/build hooks run it and the release workflow installs Bun. `mcp_get_runtime_info` in `src-tauri/src/mcp_bridge.rs` returns a DTO with `platform`, server availability, `serverPath`, `dataPath` and an optional `launch = { command, args, env }` descriptor. The descriptor already includes the exact command and `MYOKR_DATA_PATH`, so the UI never reconstructs a command or guesses platform paths. The app only reports paths; it does not spawn the sidecar or grant shell permission to the WebView. A compiled executable has no Node prerequisite.
 
-3. **Bridge state is a single controller**: `src/lib/mcp-bridge-controller.ts` owns bootstrap, runtime info, bridge actions and the session preference. `App.tsx` calls `initMcpBridgeController()` once. StrictMode and late Settings mounts share that promise, and the WebView Channel is registered before any auto-start. Rust remains the source of truth for `running`, `deleteEnabled` and `lastRequestEpochMs`; `localStorage` only remembers whether to auto-start the write bridge next launch. The controller serializes actions, handles failures without optimistic state, and stops stale status responses overwriting an action result.
+3. **Bridge state is a single controller**: `src/lib/mcp-bridge-controller.ts` owns bootstrap, runtime info, bridge actions and the session preference. `App.tsx` calls `initMcpBridgeController()` once. StrictMode and late Settings mounts share that promise, and the WebView Channel is registered before any auto-start. Rust remains the source of truth for `running`, `deleteEnabled` and `lastRequestEpochMs`; `localStorage` only remembers the user's choices. The controller serializes actions, handles failures without optimistic state, and stops stale status responses overwriting an action result.
 
 4. **Client setup is copy-only**: `src/lib/mcp-setup-config.ts` creates one merge-ready `"myokr": { command, args, env }` entry. The user adds it inside their existing `mcpServers` object; myOKR never rewrites another app's config. The four presets are Claude Desktop, Cursor, Google Antigravity and Generic MCP JSON. Claude Desktop and Antigravity file locations came from their current documentation. Cursor's public docs currently redirect to another product surface, so Cursor intentionally shows settings-UI guidance and no guessed local path. The copied entry is identical when the bridge is on or off and never contains a token. `src/lib/clipboard.ts` uses the Tauri clipboard plugin's write-only permission.
 
@@ -83,7 +85,7 @@ Access token                                       Local only
 - **Automerge CRDT (`AppState`):** zero schema changes. Never store MCP tokens or local machine paths in `AppState`; they would upload to Dropbox and break across machines.
 - **OS keychain (`keyring`):** still reserved exclusively for Dropbox credentials. Bridge tokens remain ephemeral in Rust memory and the private runtime file.
 - **Runtime discovery (unchanged from RFC 0006):** `com.trongdth.myokr.bridge/mcp-bridge.json` contains version, port, pid, instanceId, token and deleteEnabled. It is device-local, written with private permissions, and removed on exit. A bridge's `deleteEnabled` starts false and can change only through an authenticated Tauri command while it is running.
-- **`localStorage`:** `myokr_mcp_bridge_enabled` is `'true' | 'false'` and defaults to false. It controls only auto-start on the next app launch. There is no persisted delete permission.
+- **`localStorage`:** `myokr_mcp_bridge_enabled` is `'true' | 'false'` and defaults to false. It is the saved `Allow AI edits` choice: it starts the write bridge at launch when the HTTP server is off, and sets the edits permission each time that server starts (RFC 0008). There is no persisted delete permission.
 - **Client config:** only the merge-ready myOKR entry built from the runtime launch descriptor. It contains a command, arguments and data path, never a bearer token or bridge discovery path.
 - **Mobile (`mobile/`):** out of scope; no shared shape or behavior changes.
 
@@ -104,7 +106,7 @@ Access token                                       Local only
 3. **Clipboard contract:** copy one merge-ready `"myokr"` entry, never a whole config file. Preserve all other servers. Payload is identical for read-only and write-enabled modes.
 4. **Status semantics:** factual server and bridge state plus last request time. No persistent `Connected` label and no claim that a client is configured when only the bridge is running.
 5. **Delete permission lifetime:** separate opt-in, usable only while running, reset on every bridge stop/start and app launch; never persisted.
-6. **Auto-start:** if the write bridge was enabled, myOKR starts it again next launch with delete OFF. Turning it off stops the bridge and clears that preference.
+6. **Auto-start:** if the write bridge was enabled, myOKR starts it again next launch with delete OFF. Turning it off stops the bridge and clears that preference. A bridge that fails to start at launch does not clear it.
 7. **No auto-install:** v1 never writes Claude Desktop, Cursor or Antigravity config files. The "Write to config" flow remains future work.
 8. **Platforms:** macOS, Windows and Linux, matching the release workflow.
 9. **Runtime contract:** replace the draft's `mcp_get_paths` idea with the richer launch descriptor; `mcp_bridge_start` no longer accepts a delete flag; delete authority travels in each WebView envelope.
@@ -120,6 +122,5 @@ Access token                                       Local only
 
 ## 8. Verification
 
-- `npm run mcp:typecheck`, `npm run mcp:test`, `npm run mcp:sidecar:test`, `npx tsc --noEmit`, `npx playwright test`, and Rust `cargo test` cover the real bridge boundary, config builder, Tauri-mocked UI flows and the compiled sidecar.
-- The sidecar smoke test launches the compiled executable with a `PATH` that has no Node, initializes MCP, lists the tool surface and reads an Automerge fixture.
-- Release builds on macOS, Windows and Linux must contain the target-triple sidecar; a manual installed-app smoke verifies copy config, read with bridge off and write with bridge on against a real AI client.
+- `npm run mcp:typecheck`, `npm run mcp:test`, `npx tsc --noEmit`, `npx playwright test`, and Rust `cargo test` cover the real bridge boundary, config builder and Tauri-mocked UI flows.
+- The sidecar's own checks went away with it. RFC 0008 lists the ones for the stdio proxy that replaced it.

@@ -14,38 +14,50 @@ This RFC runs the hardened **Local Streamable HTTP MCP Server** (`http://127.0.0
 flowchart LR
   Clients["AI Clients\n(Antigravity, Cursor, Claude Code, Codex)"] -->|"Streamable HTTP\nPOST /mcp"| Rust["Rust HTTP Front Door\nsrc-tauri/src/mcp_http.rs\n127.0.0.1:47821/mcp"]
   Claude["Claude Desktop (stdio)"] -->|"stdin/stdout JSON-RPC"| Proxy["myokr-mcp-stdio\n(tiny pure-Rust proxy,\nzero Tauri/AppKit/Node)"]
-  Proxy -->|"reads 0600 mcp-http.json\nPOST 127.0.0.1:<port>/mcp"| Rust
-  Rust -->|"tauri::ipc::Channel\n(deadline + deleteEnabled)"| WebView["Lazy In-App MCP Engine\nsrc/lib/mcp-inapp-server.ts\nWebStandardStreamableHTTP + 30 tools"]
+  Proxy -->|"reads 0600 mcp-http.json\nchecks GET /v1/hello, then POST /mcp"| Rust
+  Rust -->|"tauri::ipc::Channel\n(deadline + readEnabled + deleteEnabled)"| WebView["Lazy In-App MCP Engine\nsrc/lib/mcp-inapp-server.ts\nWebStandardStreamableHTTP + 30 tools"]
   WebView -->|"Direct in-memory reads\n& Rule-11 Automerge writes"| CRDT["Live AppState + mcp-write-handler\n(1 copy of Automerge WASM)"]
 ```
 
 - **Host-agnostic shared MCP tools (`mcp-server/src/host.ts`):** All 30 tools and 3 prompts accept `McpToolHost` (`loadState`, `readLiveFocus`, `executeWrite`) with zero `node:*` imports. The standalone Node CLI (`mcp-server/src/node-host.ts` + `dist/index.mjs`) continues to pass all 32 Node/CLI/HTTP tests without tool duplication.
 - **Lazy in-app WebView MCP engine (`src/lib/mcp-inapp-server.ts`):** Dynamically imports `createMyOkrMcpServer`, `McpHostError`, and `@modelcontextprotocol/sdk`'s `WebStandardStreamableHTTPServerTransport` only on the first incoming HTTP MCP request. Reads live Automerge state directly in memory (`normalizeAppState(await getAutomergeDoc())`) and routes live Day plan reads + all writes through `executeBridgeEnvelopeInMemory` (preserving Rule-11 queue serialization, 10-minute idempotency, `BridgeDiskPersistError` caching, and live UI sync events).
-- **Hardened Rust front door (`src-tauri/src/mcp_http.rs`):** Owns the public `127.0.0.1:<port>` listener, holds macOS App Nap suppression (`mcp_bridge::app_nap`) while running (even in read-only mode), enforces `Host` (`127.0.0.1:<port>` / `localhost:<port>`), rejects browser cross-origin headers (`Origin`, `Referer`, `Sec-Fetch-Site/Dest/User`, permitting bare `Sec-Fetch-Mode: cors` from Node/Bun `undici fetch()`), blocks framing smuggling headers, caps request bodies at `256 KB` (`413`), limits concurrent connections (`32`), rate-limits post-auth traffic (`120` req/min), enforces Read/Write/Delete gates (including destructive sub-ops via `requires_delete_permission`), and dispatches to the WebView over a Tauri `Channel` (`12s` deadline / `15s` timeout).
+- **Hardened Rust front door (`src-tauri/src/mcp_http.rs`):** Owns the public `127.0.0.1:<port>` listener, holds macOS App Nap suppression (`mcp_bridge::app_nap`) while running (even in read-only mode), enforces `Host` (`127.0.0.1:<port>` / `localhost:<port>`), rejects browser cross-origin headers (`Origin`, `Referer`, `Sec-Fetch-Site/Dest/User`, permitting bare `Sec-Fetch-Mode: cors` from Node/Bun `undici fetch()`), blocks framing smuggling headers, caps request bodies at `256 KB` (`413`), limits concurrent connections (`32`), rate-limits post-auth traffic (`120` calls/min, where every call in a batch counts), enforces Read/Write/Delete gates (including destructive sub-ops via `requires_delete_permission`), and dispatches to the WebView over a Tauri `Channel` (`12s` deadline / `15s` timeout).
+- **Batches run whole or not at all:** one call that Settings block refuses the batch. Nothing in it runs, and every id gets an answer with the reason.
+- **Changes in Settings apply at once:** permissions are read after the whole request has arrived, so a write still being sent when the user presses stop or turns edits off does not run. A write the WebView already has may still finish. Its client is told to check myOKR before retrying.
 - **Private HTTP discovery file (`mcp-http.json`):** Written atomically with `0600` (`O_NOFOLLOW`) inside `com.trongdth.myokr[.dev].bridge/mcp-http.json` (`{ version, port, pid, token }`) on start, atomically refreshed on rotate, and removed if owned by current PID on stop/shutdown.
-- **Tiny pure-Rust Claude Desktop proxy (`src-tauri/mcp-stdio/`):** Console-subsystem binary with **zero Tauri, AppKit, WebKit, tokio, hyper, or TLS dependencies** (only `std` + `serde`/`serde_json`). Reads `mcp-http.json`, proxies NDJSON stdin/stdout to `http://127.0.0.1:<port>/mcp`, skips HTTP `202` notifications, handles `Transfer-Encoding: chunked`, retries once after reloading `mcp-http.json` on `401` (live token rotation), and emits `"Open myOKR and turn on Run local MCP server in Settings > AI & MCP."` when the app or HTTP server is stopped.
+- **Tiny pure-Rust Claude Desktop proxy (`src-tauri/mcp-stdio/`):** Console-subsystem binary with **zero Tauri, AppKit, WebKit, tokio, hyper, or TLS dependencies** (only `std`, `serde`/`serde_json`, and `hmac`, `sha2` and `getrandom` for the proof in section 3). Reads `mcp-http.json`, proxies NDJSON stdin/stdout to `http://127.0.0.1:<port>/mcp`, skips HTTP `202` notifications, handles `Transfer-Encoding: chunked`, retries once after reloading `mcp-http.json` on `401` (live token rotation) or when nothing was sent yet, never resends a request that may have run, answers every id it was given, and emits `"Open myOKR and turn on Run local MCP server in Settings > AI & MCP."` when the app or HTTP server is stopped.
 
 ## 3. Authentication & permission separation
 
 - **Persistent bearer token (`mcp_http_token`):** Generated with 256-bit CSPRNG entropy and stored strictly via Rust-only `keyring::Entry::new("myokr", "mcp_http_token")`. `src-tauri/src/lib.rs`'s `ALLOWED_KEYCHAIN_KEYS` remains Dropbox-only. When the OS keychain is unavailable, falls back to an in-memory session token with a Settings warning.
+- **The stdio proxy checks who is listening before it sends anything:** `GET /v1/hello?nonce=<hex>` returns `HMAC-SHA256(token, "myokr-http-hello:<port>:<nonce>")`. Only a server that holds the token can answer, and the port in the message stops a program on another port from passing the question on. The proxy sends the token and the request on that same connection only if the proof is right.
+- **Accepted risk, clients that connect over HTTP:** Cursor, Claude Code, Codex and Antigravity send the token straight to the port and cannot check the proof. While myOKR is closed, another program on the same computer can take port 47821 and read the token from their next request. If myOKR reports that its port is in use and you do not know the program using it, close that program and press `Rotate token`.
+- **Rotation is all or nothing:** it replaces the token in the keychain, `mcp-http.json` and the running server. If one of them fails, the old token keeps working everywhere and Settings shows the error.
 - **Header auth (default) & opt-in `?token=` query auth:** Constant-time SHA-256 comparison; `?token=` rejected unless explicitly enabled.
 - **Independent permission toggles:**
   - `Run local MCP server` (default OFF, persisted in `myokr_mcp_http_enabled`).
   - `Allow AI reads` (default ON, persisted in `myokr_mcp_allow_read`).
   - `Allow AI edits (write bridge)` (default OFF, persisted in `myokr_mcp_bridge_enabled`).
   - `Allow AI to delete items` (default OFF, **session-only — resets to OFF on every start and launch, never persisted**).
+- **One saved copy of the choices:** only a click changes them, never a status read from Rust or a failed start. Every start uses them. Starting with edits off also closes a write bridge that was open.
+- **Edits without reads:** a write answers only `{ "ok": true, "id": "…" }`, and refusals name items by id. The WebView learns this from `readEnabled` in each envelope, and a missing flag counts as off.
+- **What the reads switch does not cover:** the Node CLI (`mcp-server/dist/index.mjs`). It opens the data file on disk with the user's own file access, and reads the live Day plan through the write bridge while that is on.
 - **Built-in self-test:** `mcp_http_test_connection` probes `initialize` + `tools/list` over loopback directly against `127.0.0.1:<port>/mcp`.
 
 ## 4. Client setup contract
 
 - **Google Antigravity** (`~/.gemini/config/mcp_config.json`), **Cursor** (`~/.cursor/mcp.json`), **Claude Code** (CLI + `.mcp.json` / `~/.claude.json`), **Codex CLI** (`~/.codex/config.toml`), and **Generic MCP JSON**: Streamable HTTP `url` with masked `<YOUR_TOKEN>` preview (real token injected only on `Copy config` / `Copy URL`).
 - **Claude Desktop** (`claude_desktop_config.json`): verified in the installed Claude Desktop binary (`app.asar`) that `url`-only entries in `claude_desktop_config.json` are skipped and Connectors block `localhost`/IPs/HTTP. Therefore Claude Desktop defaults to **Stdio proxy (Claude Desktop)** launching `myokr-mcp-stdio` with `args: []` and no `env` secret (with `npx -y mcp-remote` shown as secondary option).
+- **Development builds** publish `mcp-http.json` in their own folder, where the proxy does not look. A config copied from one carries that path in `MYOKR_MCP_HTTP_PATH`.
+- The stdio proxy works with the desktop app only. The Node CLI's `--http` host has no `/v1/hello`.
 
 ## 5. Verification
 
 - Node host-agnostic MCP tests: `npm run mcp:typecheck && npm run mcp:test`
-- Tiny stdio proxy tests & release build: `cargo test --manifest-path src-tauri/mcp-stdio/Cargo.toml && npm run mcp:stdio:build`
-- Rust front door, WebView channel dispatch, discovery file, delete sub-op gate & live rotation tests: `cargo test --manifest-path src-tauri/Cargo.toml`
+- Tiny stdio proxy tests & release build: `cargo test --manifest-path src-tauri/mcp-stdio/Cargo.toml && npm run mcp:stdio:build`. The tests drive the real binary over real pipes and sockets; CI runs them on Linux, macOS and Windows.
+- Rust front door, WebView channel dispatch, discovery file, delete sub-op gate & rotation tests: `cargo test --manifest-path src-tauri/Cargo.toml`. Run `npm run mcp:stdio:build` first: the app does not compile without the proxy it bundles, and one test sends a request through it.
+- Both ends of the `Channel` replay `tests/fixtures/mcp-http-wire.json`, so a message changed on one side only fails a test.
 - Frontend lazy chunk check (`dist/index.html` must not preload `server-*.js` / `webStandardStreamableHttp-*.js`): `npm run build`
-- E2E Playwright tests (including in-app 30-tool engine round-trip): `tests/mcp-setup-config.spec.ts`, `tests/mcp-setup.spec.ts`, `tests/mcp-write-bridge.spec.ts`, `tests/settings-revamp.spec.ts`
+- E2E Playwright tests (including in-app 30-tool engine round-trip): `tests/mcp-setup-config.spec.ts`, `tests/mcp-setup.spec.ts`, `tests/mcp-inapp-engine.spec.ts`, `tests/mcp-write-bridge.spec.ts`, `tests/settings-revamp.spec.ts`
+- By hand, because no test runs the whole app: open it, turn the server on and press `Test connection`. That goes through HTTP, the `Channel` and the engine, and changes nothing.
 - Release bundle size verification: `npm run tauri build` (`myOKR.app` ~6.7–7.5 MB vs ~70 MB prior).
