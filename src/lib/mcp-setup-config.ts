@@ -82,7 +82,7 @@ export function getMcpSetupPresets(platform: string | null): McpSetupPreset[] {
       instructions:
         'Add this stdio entry inside .mcp.json or ~/.claude.json under mcpServers, keeping your other servers.',
       httpInstructions:
-        'Run the one-line command in your terminal, or add the JSON block below to .mcp.json or ~/.claude.json.',
+        'Run both commands in your terminal, in the folder where you use Claude Code. The first one clears an earlier setup and fails if there is none. Or add the JSON block below to .mcp.json or ~/.claude.json.',
       configLocation: '~/.claude.json',
       httpConfigLocation: '.mcp.json or ~/.claude.json',
       docsUrl: 'https://docs.anthropic.com/en/docs/claude-code/mcp',
@@ -226,9 +226,10 @@ export function buildHttpMcpSnippet(
   const endpointUrl = buildEndpointUrl(url, token, useUrlToken);
 
   if (presetId === 'claude-code') {
-    const cli = useUrlToken
-      ? `claude mcp add --transport http myokr "${endpointUrl}"`
-      : `claude mcp add --transport http myokr "${url}" --header "Authorization: Bearer ${token}"`;
+    const header = useUrlToken ? '' : ` --header "Authorization: Bearer ${token}"`;
+    // `add` refuses a name that is already there, as it is after a rotation.
+    const cli = 'claude mcp remove --scope local myokr\n'
+      + `claude mcp add --transport http --scope local myokr "${endpointUrl}"${header}`;
     const serverDef = useUrlToken
       ? { type: 'http', url: endpointUrl }
       : { type: 'http', url, headers: { Authorization: `Bearer ${token}` } };

@@ -66,8 +66,11 @@ test.describe('MCP setup config builder', () => {
     expect(cursorJson.mcpServers.myokr.url).toBe(url);
 
     const cc = buildHttpMcpSnippet('claude-code', { url, token, useUrlToken: false, format: 'full', platform: 'macos' });
-    expect(cc.content).toContain(`claude mcp add --transport http myokr "${url}"`);
-    expect(cc.content).toContain(`Authorization: Bearer ${token}`);
+    // The command to add refuses a name that is already there, as it is after a rotation.
+    expect(cc.content.split('\n')).toEqual([
+      'claude mcp remove --scope local myokr',
+      'claude mcp add --transport http --scope local myokr "http://127.0.0.1:47821/mcp" --header "Authorization: Bearer abc123token"',
+    ]);
     const ccJson = JSON.parse(cc.secondaryContent!) as {
       mcpServers: { myokr: { type: string; url: string; headers: Record<string, string> } };
     };

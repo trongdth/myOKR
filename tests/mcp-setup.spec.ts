@@ -696,7 +696,7 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
 
     await preset.click();
     await page.locator('.sel-panel .sel-row', { hasText: 'Claude Code' }).click();
-    await expect(mcp.locator('.mcp-config-preview').first()).toContainText('claude mcp add --transport http myokr');
+    await expect(mcp.locator('.mcp-config-preview').first()).toContainText('claude mcp add --transport http --scope local myokr');
     await expect(mcp.locator('.mcp-config-preview').nth(1)).toContainText('"type": "http"');
 
     await preset.click();
