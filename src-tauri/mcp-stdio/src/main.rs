@@ -10,7 +10,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::Sha256;
 
-const MAX_STDIN_LINE_BYTES: usize = 262_144; // 256 KB
+const MAX_REQUEST_BYTES: usize = 262_144; // what the app accepts: 256 KB
+const MAX_STDIN_LINE_BYTES: usize = 4 * 1024 * 1024; // enough to find the ids in what it does not
 const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
 const MAX_HTTP_HEAD_BYTES: u64 = 16 * 1024;
 const MAX_HELLO_BYTES: usize = 1024;
@@ -21,6 +22,7 @@ const DISCOVERY_FILENAME: &str = "mcp-http.json";
 const SERVER_UNAVAILABLE_MSG: &str =
     "Open myOKR and turn on Run local MCP server in Settings > AI & MCP.";
 const UNVERIFIED_PEER_MSG: &str = "The program on myOKR's local port could not prove it is myOKR, so nothing was sent to it. Open myOKR and turn on Run local MCP server in Settings > AI & MCP.";
+const TOO_LARGE_MSG: &str = "This request is larger than the 256 KB myOKR accepts, so it was not sent.";
 const UNANSWERED_MSG: &str = "myOKR stopped responding before it answered. If this was a change, check myOKR to see whether it applied before trying again.";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -354,7 +356,7 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result
         let _ = reader.read_until(b'\n', &mut sink);
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "JSON-RPC line exceeded 256 KB limit.",
+            "JSON-RPC line exceeded 4 MB limit.",
         ));
     }
     let s = String::from_utf8(buf)
@@ -450,6 +452,10 @@ fn run_proxy_loop<R: BufRead, W: Write>(
         };
         let trimmed = line.trim();
         if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.len() > MAX_REQUEST_BYTES {
+            write_failure(writer, trimmed, -32600, TOO_LARGE_MSG)?;
             continue;
         }
         match forward_line(disc_path, &mut cached, trimmed.as_bytes()) {

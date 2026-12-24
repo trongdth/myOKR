@@ -1,6 +1,7 @@
 //! Drives the compiled proxy the way Claude Desktop does: JSON-RPC lines on
 //! stdin, answers on stdout, a real loopback socket in between.
 
+use std::fmt::Display;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -52,7 +53,7 @@ impl Drop for Discovery {
 }
 
 /// Feeds `lines` to a fresh proxy process and returns every line it answers with.
-fn run_proxy(discovery: &Path, lines: &[Value]) -> Vec<Value> {
+fn run_proxy(discovery: &Path, lines: &[impl Display]) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_myokr-mcp-stdio"))
         .env("MYOKR_MCP_HTTP_PATH", discovery)
         .stdin(Stdio::piped())
@@ -431,4 +432,21 @@ fn a_batch_sent_while_myokr_is_closed_answers_every_id() {
     assert_eq!(replies.len(), 1, "a batch gets one answer line");
     assert_eq!((&replies[0][0]["id"], &replies[0][1]["id"]), (&json!(1), &json!(2)));
     assert!(replies[0][0]["error"]["message"].as_str().unwrap().contains("Open myOKR"));
+}
+
+#[test]
+fn a_request_too_big_for_myokr_is_refused_by_its_id_and_the_next_one_still_runs() {
+    let shared = token(TOKEN);
+    let (port, _) = fake_app(shared.clone(), shared, |req| Answer::Json(result(&req.message)));
+    let discovery = Discovery::new(port, TOKEN);
+    // The id comes last, where the MCP SDK puts it.
+    let title = "x".repeat(262_144);
+    let too_big = format!(r#"{{"method":"tools/call","params":{{"title":"{title}"}},"jsonrpc":"2.0","id":1}}"#);
+
+    let replies = run_proxy(&discovery.file, &[too_big, create_task_call(2).to_string()]);
+
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0]["id"], 1);
+    assert!(replies[0]["error"]["message"].as_str().unwrap().contains("256 KB"));
+    assert_eq!(replies[1], result(&create_task_call(2)));
 }
