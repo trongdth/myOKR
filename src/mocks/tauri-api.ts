@@ -207,6 +207,7 @@ function installMockMcpHelpers(): void {
     });
   };
   window.__dispatchMockMcpHttpRequest = (request) => {
+    mockHttpState.lastRequestEpochMs = Date.now();
     const requestId = crypto.randomUUID();
     return new Promise((resolve, reject) => {
       if (!mockHttpState.channel?.onmessage) {

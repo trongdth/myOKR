@@ -65,6 +65,11 @@ function savedPrefs(page: Page) {
   }));
 }
 
+/** Makes a Tauri command fail until it is called again with `null`. */
+function failCommand(page: Page, command: string, message: string | null) {
+  return page.evaluate(([cmd, msg]) => window.__setMockMcpCommandFailure!(cmd, msg), [command, message] as const);
+}
+
 /** What the app asked Rust to start the server with, most recent last. */
 function serverStarts(page: Page) {
   return page.evaluate(() =>
@@ -99,6 +104,28 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
       allowUrlToken: false,
     });
     expect(await savedPrefs(page)).toEqual({ server: 'true', reads: 'false', edits: 'true' });
+  });
+
+  test('the server starts at launch with every saved choice', async ({ page }) => {
+    await bootApp(page, {
+      saved: {
+        myokr_mcp_http_enabled: 'true',
+        myokr_mcp_http_port: '50123',
+        myokr_mcp_allow_read: 'false',
+        myokr_mcp_bridge_enabled: 'true',
+        myokr_mcp_allow_url_token: 'true',
+      },
+    });
+    await openMcpTab(page);
+    const { mcp, reads, edits } = controls(page);
+
+    await expect(mcp).toContainText('Listening on http://127.0.0.1:50123/mcp');
+    expect(await serverStarts(page)).toEqual([
+      { port: 50123, allowRead: false, allowWrite: true, allowUrlToken: true },
+    ]);
+    await expect(reads).toHaveAttribute(...isOn(false));
+    await expect(edits).toHaveAttribute(...isOn(true));
+    await expect(mcp.getByRole('switch', { name: 'Allow token in URL query' })).toHaveAttribute(...isOn(true));
   });
 
   test('choices saved for the write bridge carry over when the server starts', async ({ page }) => {
@@ -202,6 +229,171 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     await expect(mcp).toContainText('Listening on');
     await expect(edits).toHaveAttribute(...isOn(true));
     await expect(deletes).toBeEnabled();
+  });
+
+  const switches = [
+    { what: 'the server', control: 'run', key: 'server', on: 'mcp_http_start', off: 'mcp_http_stop', saved: {} },
+    { what: 'edits with the server off', control: 'edits', key: 'edits', on: 'mcp_bridge_start', off: 'mcp_bridge_stop', saved: {} },
+    {
+      what: 'edits with the server on',
+      control: 'edits',
+      key: 'edits',
+      on: 'mcp_http_set_permissions',
+      off: 'mcp_http_set_permissions',
+      saved: { myokr_mcp_http_enabled: 'true' },
+    },
+  ] as const;
+  for (const { what, control, key, on, off, saved } of switches) {
+    test(`switching ${what} shows a failure and saves only what took effect`, async ({ page }) => {
+      await bootApp(page, { saved });
+      await openMcpTab(page);
+      const { mcp, [control]: toggle } = controls(page);
+
+      await failCommand(page, on, 'It would not start.');
+      await toggle.click();
+      await expect(mcp.getByRole('alert')).toContainText('It would not start.');
+      await expect(toggle).toHaveAttribute(...isOn(false));
+      expect((await savedPrefs(page))[key]).not.toBe('true');
+
+      await failCommand(page, on, null);
+      await toggle.click();
+      await expect(toggle).toHaveAttribute(...isOn(true));
+      await expect(mcp.getByRole('alert')).toHaveCount(0);
+      expect((await savedPrefs(page))[key]).toBe('true');
+
+      await failCommand(page, off, 'It would not stop.');
+      await toggle.click();
+      await expect(mcp.getByRole('alert')).toContainText('It would not stop.');
+      await expect(toggle).toHaveAttribute(...isOn(true));
+      expect((await savedPrefs(page))[key]).toBe('true');
+
+      await failCommand(page, off, null);
+      await toggle.click();
+      await expect(toggle).toHaveAttribute(...isOn(false));
+      expect((await savedPrefs(page))[key]).toBe('false');
+    });
+  }
+
+  test('a delete switch that fails stays off and says why', async ({ page }) => {
+    await bootApp(page, { saved: { myokr_mcp_http_enabled: 'true', myokr_mcp_bridge_enabled: 'true' } });
+    await openMcpTab(page);
+    const { mcp, deletes } = controls(page);
+
+    await failCommand(page, 'mcp_set_delete_enabled', 'Delete gate failed.');
+    await deletes.click();
+    await expect(mcp.getByRole('alert')).toContainText('Delete gate failed.');
+    // Checked once: the next status poll would put a wrong switch right.
+    expect(await deletes.getAttribute('aria-checked')).toBe('false');
+
+    await failCommand(page, 'mcp_set_delete_enabled', null);
+    await deletes.click();
+    await expect(deletes).toHaveAttribute(...isOn(true));
+    await expect(mcp.getByRole('alert')).toHaveCount(0);
+  });
+
+  test('rotating asks first, and a failure does not claim the token changed', async ({ page }) => {
+    await bootApp(page);
+    await openMcpTab(page);
+    const { mcp } = controls(page);
+    const modal = page.locator('.confirm-modal');
+    const done = mcp.getByText('Token rotated.');
+    const currentToken = async () => {
+      await mcp.getByRole('button', { name: 'Reveal' }).click();
+      const token = await mcp.locator('.mcp-token-value').textContent();
+      await mcp.getByRole('button', { name: 'Hide' }).click();
+      return token;
+    };
+    const rotate = async (answer: 'Cancel' | 'Rotate token') => {
+      await mcp.getByRole('button', { name: 'Rotate token' }).click();
+      await expect(modal).toContainText('Rotate access token?');
+      await modal.getByRole('button', { name: answer }).click();
+      await expect(modal).toHaveCount(0);
+    };
+    const original = await currentToken();
+    expect(original).toMatch(/^[0-9a-f]{64}$/);
+
+    await rotate('Cancel');
+    expect(await currentToken()).toBe(original);
+
+    await failCommand(page, 'mcp_http_rotate_token', 'The keychain is locked.');
+    await rotate('Rotate token');
+    await expect(mcp.getByRole('alert')).toContainText('The keychain is locked.');
+    await expect(done).toHaveCount(0);
+    expect(await currentToken()).toBe(original);
+
+    await failCommand(page, 'mcp_http_rotate_token', null);
+    await rotate('Rotate token');
+    await expect(done).toBeVisible();
+    await expect(mcp.getByRole('alert')).toHaveCount(0);
+    expect(await currentToken()).not.toBe(original);
+  });
+
+  test('a new port is saved for every later start, and an impossible one is put back', async ({ page }) => {
+    await bootApp(page);
+    await openMcpTab(page);
+    const { mcp, run, port } = controls(page);
+
+    await port.fill('80');
+    await port.blur();
+    await expect(port).toHaveValue('47821');
+
+    await port.fill('50999');
+    await run.click();
+    await expect(mcp).toContainText('Listening on http://127.0.0.1:50999/mcp');
+
+    await page.reload();
+    await waitForApp(page);
+    await openMcpTab(page);
+    await expect(mcp).toContainText('Listening on http://127.0.0.1:50999/mcp');
+  });
+
+  test('a stdio proxy that was missing is found by checking again', async ({ page }) => {
+    await bootApp(page);
+    await page.evaluate(() => window.__setMockMcpRuntimeInfo!({ available: false }));
+    await openMcpTab(page);
+    const { mcp } = controls(page);
+    await mcp.getByRole('tab', { name: 'Stdio proxy (Claude Desktop)' }).click();
+    await expect(mcp.getByText('Stdio proxy missing', { exact: true })).toBeVisible();
+    await expect(mcp.locator('.mcp-config-preview')).toHaveCount(0);
+
+    await page.evaluate(() => window.__setMockMcpRuntimeInfo!({ available: true }));
+    await mcp.getByRole('button', { name: 'Check again' }).click();
+
+    await expect(mcp.getByText('Server available', { exact: true })).toBeVisible();
+    await expect(mcp.locator('.mcp-config-preview')).toContainText('/MacOS/myokr-mcp-stdio');
+  });
+
+  test('no config location is suggested until the platform is known', async ({ page }) => {
+    await bootApp(page, { failures: { mcp_get_runtime_info: 99 } });
+    await openMcpTab(page);
+    const { mcp } = controls(page);
+    await mcp.getByRole('combobox', { name: 'AI client preset' }).click();
+    await page.locator('.sel-panel .sel-row', { hasText: 'Claude Desktop' }).click();
+    await expect(mcp).toContainText('myOKR could not inspect its local MCP runtime.');
+    await expect(mcp.locator('.mcp-preset-copy')).not.toContainText('claude_desktop_config.json');
+
+    await page.evaluate(() => {
+      window.__setMockMcpRuntimeInfo!({ platform: 'windows' });
+      window.__mockMcpPrebootFailures = {};
+    });
+    await mcp.getByRole('button', { name: 'Check again' }).click();
+
+    await expect(mcp.locator('.mcp-preset-copy')).toContainText('%APPDATA%\\Claude\\claude_desktop_config.json');
+  });
+
+  test('the time of the last request shows up while the tab stays open', async ({ page }) => {
+    await bootApp(page, { saved: { myokr_mcp_http_enabled: 'true' } });
+    await openMcpTab(page);
+    const { mcp } = controls(page);
+    await expect(mcp).toContainText('Waiting for a request');
+
+    await page.evaluate(() => window.__dispatchMockMcpHttpRequest!({
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      readEnabled: true,
+      deleteEnabled: false,
+    }));
+
+    await expect(mcp).toContainText('Last request at', { timeout: 5_000 });
   });
 
   test('defaults to HTTP URL mode, full valid JSON, masked token, and independent Read/Write/Delete switches', async ({ page }) => {
