@@ -212,6 +212,8 @@ struct HttpInner {
     last_request_ms: Arc<AtomicU64>,
     server_error: Option<String>,
     running: Option<RunningHttpServer>,
+    /// Ends once the last server has let go of its port.
+    accept_loop: Option<tauri::async_runtime::JoinHandle<()>>,
 }
 
 pub struct McpHttpState {
@@ -247,6 +249,7 @@ impl McpHttpState {
                 last_request_ms: Arc::new(AtomicU64::new(0)),
                 server_error: None,
                 running: None,
+                accept_loop: None,
             }),
             channel: Arc::new(Mutex::new(None)),
             pending: Arc::new(Mutex::new(HashMap::new())),
@@ -1123,6 +1126,18 @@ pub async fn mcp_http_start(
     start_http(&state, &bridge_state, paths, port, allow_read, allow_write, allow_url_token).await
 }
 
+/// Takes the port, unless another program listens on it. Linux refuses that by itself.
+/// macOS and Windows let us share the port with a program that listens on every address,
+/// and it would get our clients' tokens as soon as myOKR closes.
+async fn listen(port: u16) -> std::io::Result<TcpListener> {
+    let other = TcpStream::connect(("127.0.0.1", port));
+    let other = tokio::time::timeout(Duration::from_millis(250), other);
+    if cfg!(not(target_os = "linux")) && matches!(other.await, Ok(Ok(_))) {
+        return Err(std::io::ErrorKind::AddrInUse.into());
+    }
+    TcpListener::bind(("127.0.0.1", port)).await
+}
+
 async fn start_http(
     state: &McpHttpState,
     bridge_state: &Arc<McpBridgeState>,
@@ -1144,11 +1159,15 @@ async fn start_http(
     let (token_hex, token_persisted) = ensure_token_loaded(state)?;
     let discovery_path = paths.http;
 
-    let listener = TcpListener::bind(("127.0.0.1", port))
+    let last_server = state.inner.lock().unwrap().accept_loop.take();
+    if let Some(closing) = last_server {
+        let _ = closing.await;
+    }
+    let listener = listen(port)
         .await
         .map_err(|e| {
             let msg = if e.kind() == std::io::ErrorKind::AddrInUse {
-                format!("Port {port} is already in use. Choose a different port in Settings.")
+                format!("Another program is using port {port}. Close it or choose a different port in Settings. If you do not know that program, press Rotate token as well: clients may have sent it theirs.")
             } else {
                 format!("Failed to bind local MCP server on 127.0.0.1:{port}: {e}")
             };
@@ -1202,7 +1221,7 @@ async fn start_http(
         body_read_timeout: Duration::from_millis(BODY_READ_TIMEOUT_MS),
         webview_timeout: Duration::from_millis(WEBVIEW_TIMEOUT_MS),
     };
-    tauri::async_runtime::spawn(run_public_accept_loop(listener, cfg, shutdown_rx));
+    let accept_loop = tauri::async_runtime::spawn(run_public_accept_loop(listener, cfg, shutdown_rx));
     state.app_nap.set_active(true);
 
     let mut inner = state.inner.lock().unwrap();
@@ -1218,6 +1237,7 @@ async fn start_http(
         shutdown_tx: Some(shutdown_tx),
         auth,
     });
+    inner.accept_loop = Some(accept_loop);
     Ok(status_from_inner(&inner))
 }
 
@@ -1677,6 +1697,62 @@ mod tests {
 
         assert!(status.running && !status.allow_write);
         assert!(!desktop.write_bridge_is_published(), "the write bridge still accepts edits");
+    }
+
+    /// macOS lets both listen. The other program then gets whatever clients send,
+    /// token included, each time myOKR is closed.
+    #[tokio::test]
+    async fn another_program_on_the_port_is_reported_even_if_it_listens_on_every_address() {
+        for address in ["127.0.0.1", "0.0.0.0"] {
+            let desktop = Desktop::new();
+            let _other = std::net::TcpListener::bind((address, desktop.port)).unwrap();
+
+            let started = desktop.start(true, false).await;
+
+            let error = started.map(|status| status.running).expect_err(address);
+            assert!(error.contains("press Rotate token"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_start_right_after_a_stop_does_not_take_the_old_server_for_another_program() {
+        let desktop = Desktop::new();
+        desktop.start(true, false).await.unwrap();
+        // Keeps the old server from closing its port for a moment, as a busy computer can.
+        let threads = std::thread::available_parallelism().unwrap().get();
+        let busy = Arc::new(AtomicU64::new(0));
+        for _ in 0..threads {
+            let busy = busy.clone();
+            tauri::async_runtime::spawn(async move {
+                busy.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(100));
+            });
+        }
+        until(|| busy.load(Ordering::Relaxed) == threads as u64).await;
+
+        stop_http(&desktop.http, &desktop.bridge);
+        let status = desktop.start(true, false).await.unwrap();
+
+        assert!(status.running);
+    }
+
+    #[tokio::test]
+    async fn no_other_computer_can_connect() {
+        let desktop = Desktop::new();
+        desktop.start(true, false).await.unwrap();
+        // Finds this computer's address on its network. Nothing is sent to do so.
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        if socket.connect("192.0.2.1:9").is_err() {
+            return; // It is on no network.
+        }
+        let address = socket.local_addr().unwrap().ip();
+
+        let connected = tokio::time::timeout(
+            Duration::from_secs(2),
+            TcpStream::connect((address, desktop.port)),
+        );
+
+        assert!(!matches!(connected.await, Ok(Ok(_))), "{address} answers");
     }
 
     /// The WebView can reload while a start waits for the user to unlock the keychain,
