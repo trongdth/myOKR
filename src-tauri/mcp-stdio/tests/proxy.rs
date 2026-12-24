@@ -54,8 +54,13 @@ impl Drop for Discovery {
 
 /// Feeds `lines` to a fresh proxy process and returns every line it answers with.
 fn run_proxy(discovery: &Path, lines: &[impl Display]) -> Vec<Value> {
+    run_proxy_with("MYOKR_MCP_HTTP_PATH", discovery, lines)
+}
+
+fn run_proxy_with(variable: &str, value: &Path, lines: &[impl Display]) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_myokr-mcp-stdio"))
-        .env("MYOKR_MCP_HTTP_PATH", discovery)
+        .env_remove("XDG_DATA_HOME")
+        .env(variable, value)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -458,6 +463,30 @@ fn a_failure_myokr_reports_without_an_id_reaches_the_request_that_waits_for_it()
             json!([failed(6, -32600, "Too many calls."), failed(7, -32600, "Too many calls.")]),
         ]
     );
+}
+
+/// An installed app copies no path into the config, so both sides have to agree on it.
+#[test]
+fn a_proxy_that_is_told_no_path_finds_the_installed_app() {
+    #[cfg(target_os = "macos")]
+    let places = [("HOME", "Library/Application Support")];
+    #[cfg(windows)]
+    let places = [("LOCALAPPDATA", "")];
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let places = [("HOME", ".local/share"), ("XDG_DATA_HOME", "")];
+
+    for (variable, parent) in places {
+        let shared = token(TOKEN);
+        let (port, _) = fake_app(shared.clone(), shared, |req| Answer::Json(result(&req.message)));
+        let discovery = Discovery::new(port, TOKEN);
+        let folder = discovery.dir.join(parent).join("com.trongdth.myokr.bridge");
+        fs::create_dir_all(&folder).unwrap();
+        fs::rename(&discovery.file, folder.join("mcp-http.json")).unwrap();
+
+        let replies = run_proxy_with(variable, &discovery.dir, &[create_task_call(1)]);
+
+        assert_eq!(replies, [result(&create_task_call(1))], "{variable}");
+    }
 }
 
 /// myOKR refuses some requests by their head and closes without reading the rest.

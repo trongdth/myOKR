@@ -542,7 +542,14 @@ pub fn mcp_get_runtime_info(app: AppHandle) -> Result<McpRuntimeInfoDto, String>
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("Failed to resolve the myOKR executable path: {e}"))?;
     let http_discovery = crate::mcp_http::resolve_http_discovery_path(&app)?;
-    let proxy_default = runtime_root(&app)?
+    // Clients start the proxy without XDG_DATA_HOME, so on Linux it looks under the home
+    // folder even when this app keeps its data elsewhere.
+    let proxy_root = if cfg!(target_os = "linux") {
+        app.path().home_dir().map_err(|e| e.to_string())?.join(".local/share")
+    } else {
+        runtime_root(&app)?
+    };
+    let proxy_default = proxy_root
         .join(RELEASE_RUNTIME_DIR)
         .join(crate::mcp_http::HTTP_DISCOVERY_FILENAME);
     Ok(runtime_info_for(&current_exe, &data_dir, &http_discovery, &proxy_default))
