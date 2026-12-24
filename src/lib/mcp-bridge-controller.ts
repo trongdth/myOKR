@@ -282,7 +282,8 @@ async function initialize(): Promise<void> {
       http = (await bestEffortHttpStatus()) ?? http;
     }
     bridge = (await bestEffortBridgeStatus()) ?? bridge;
-  } else if (prefs.allowWrite) {
+  } else if (prefs.allowWrite && !http?.running) {
+    // While a server runs, its own switch for edits opens and closes the write bridge.
     try {
       bridge = await invoke<McpBridgeStatus>('mcp_bridge_start');
     } catch (err) {
