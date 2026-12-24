@@ -2789,13 +2789,12 @@ mod tests {
         assert_eq!((status, &reply["error"]["code"]), (400, &json!(-32600)));
     }
 
-    /// Sends a request through the config that an app publishing itself at `published_at`
-    /// offers. An installed app publishes itself at `installed`.
-    async fn ask_through_its_config(home: &Path, published_at: &Path, installed: &Path) -> Value {
-        let exe = std::env::current_exe().unwrap();
-        let info = mcp_bridge::runtime_info_for(&exe, home, published_at, installed);
-        let launch = info.launch.expect("build the proxy with `npm run mcp:stdio:build`");
-        let home = home.to_path_buf();
+    /// Sends a request through the config that the program `app` offers when it publishes
+    /// itself at `published_at`. An installed app publishes itself at `installed`.
+    async fn ask_through_its_config(app: &Path, published_at: &Path, installed: &Path) -> Value {
+        let home = app.parent().unwrap().to_path_buf();
+        let info = mcp_bridge::runtime_info_for(app, &home, published_at, installed);
+        let launch = info.launch.expect("the app does not find its proxy");
         let request = json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list" });
         tokio::task::spawn_blocking(move || run_proxy(&launch, &home, &request)).await.unwrap()
     }
@@ -2810,14 +2809,20 @@ mod tests {
         desktop.start(true, false).await.unwrap();
         let answer = json!({ "jsonrpc": "2.0", "id": 9, "result": { "heard": "tools/list" } });
         let (home, elsewhere) = (&desktop.dir, desktop.paths().http);
+        // The bundle puts the proxy next to the program.
+        let exe = std::env::consts::EXE_SUFFIX;
+        let proxy = format!("binaries/myokr-mcp-stdio-{}{exe}", env!("TAURI_ENV_TARGET_TRIPLE"));
+        fs::copy(proxy, home.join(format!("myokr-mcp-stdio{exe}")))
+            .expect("build the proxy with `npm run mcp:stdio:build`");
+        let program = home.join("myokr");
         let data = if cfg!(target_os = "macos") { "Library/Application Support" } else { "" };
         let installed = home.join(data).join(mcp_bridge::RELEASE_RUNTIME_DIR).join(HTTP_DISCOVERY_FILENAME);
 
-        assert_eq!(ask_through_its_config(home, &elsewhere, &installed).await, answer);
+        assert_eq!(ask_through_its_config(&program, &elsewhere, &installed).await, answer);
 
         fs::create_dir_all(installed.parent().unwrap()).unwrap();
         fs::rename(&elsewhere, &installed).unwrap();
-        assert_eq!(ask_through_its_config(home, &installed, &installed).await, answer);
+        assert_eq!(ask_through_its_config(&program, &installed, &installed).await, answer);
     }
 
     #[tokio::test]
