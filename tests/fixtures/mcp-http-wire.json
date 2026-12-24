@@ -1,0 +1,107 @@
+[
+  {
+    "name": "a request",
+    "envelope": {
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}",
+      "accept": "application/json, text/event-stream",
+      "protocolVersion": "2025-06-18",
+      "readEnabled": true,
+      "deleteEnabled": false
+    },
+    "reply": {
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"
+    }
+  },
+  {
+    "name": "a client that sends no protocol version",
+    "envelope": {
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}",
+      "accept": "application/json, text/event-stream",
+      "protocolVersion": null,
+      "readEnabled": true,
+      "deleteEnabled": false
+    },
+    "reply": {
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"
+    }
+  },
+  {
+    "name": "a notification",
+    "envelope": {
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+      "accept": "application/json, text/event-stream",
+      "protocolVersion": "2025-06-18",
+      "readEnabled": true,
+      "deleteEnabled": false
+    },
+    "reply": {
+      "status": 202,
+      "contentType": "application/json; charset=utf-8",
+      "body": ""
+    }
+  },
+  {
+    "name": "a write while reads are off",
+    "envelope": {
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":\"call-1\",\"method\":\"tools/call\",\"params\":{\"name\":\"plan_create_task\",\"arguments\":{\"id\":\"wire-task\",\"title\":\"Call the bank\"}}}",
+      "accept": "application/json, text/event-stream",
+      "protocolVersion": "2025-06-18",
+      "readEnabled": false,
+      "deleteEnabled": false
+    },
+    "reply": {
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":\"call-1\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"id\\\":\\\"wire-task\\\"}\"}]}}"
+    }
+  },
+  {
+    "name": "a delete while deletes are on",
+    "envelope": {
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"plan_delete_task\",\"arguments\":{\"taskId\":\"wire-task\",\"confirm\":true}}}",
+      "accept": "application/json, text/event-stream",
+      "protocolVersion": "2025-06-18",
+      "readEnabled": true,
+      "deleteEnabled": true
+    },
+    "reply": {
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"deleted\\\":true,\\\"taskId\\\":\\\"wire-task\\\"}\"}]}}"
+    }
+  },
+  {
+    "name": "a write myOKR refuses",
+    "envelope": {
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"plan_delete_task\",\"arguments\":{\"taskId\":\"wire-task\",\"confirm\":true}}}",
+      "accept": "application/json, text/event-stream",
+      "protocolVersion": "2025-06-18",
+      "readEnabled": true,
+      "deleteEnabled": true
+    },
+    "reply": {
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Task not found: wire-task\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "name": "a batch",
+    "envelope": {
+      "body": "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}]",
+      "accept": "application/json, text/event-stream",
+      "protocolVersion": "2025-06-18",
+      "readEnabled": true,
+      "deleteEnabled": false
+    },
+    "reply": {
+      "status": 200,
+      "contentType": "application/json",
+      "body": "[{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}},{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}]"
+    }
+  }
+]

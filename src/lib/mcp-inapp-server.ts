@@ -16,6 +16,7 @@ export interface McpHttpWebEnvelope {
   body: string;
   accept?: string;
   protocolVersion?: string | null;
+  readEnabled: boolean;
   deleteEnabled: boolean;
 }
 
@@ -70,6 +71,19 @@ function jsonRpcErrorResponse(
       id: null,
     }),
   };
+}
+
+/** The keys a write returns its one created or changed item under. */
+const WRITTEN_ITEM_KEYS = ['task', 'habit', 'cycle', 'objective', 'keyResult', 'review'] as const;
+
+/**
+ * What a write answers while "Allow AI reads" is off: that it happened, and to
+ * which item. The full result holds whole items, or the whole Day plan.
+ */
+function writeReceipt(data: unknown): { ok: true; id?: string } {
+  const result = data as Partial<Record<(typeof WRITTEN_ITEM_KEYS)[number], { id: string }>>;
+  const key = WRITTEN_ITEM_KEYS.find((k) => result[k]);
+  return key ? { ok: true, id: result[key]!.id } : { ok: true };
 }
 
 /**
@@ -136,7 +150,7 @@ export async function handleInAppMcpRequest(
           code: res.code,
         });
       }
-      return res.data;
+      return envelope.readEnabled === true ? res.data : writeReceipt(res.data);
     },
   };
 

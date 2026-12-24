@@ -1040,7 +1040,7 @@ async function executeWriteOp(
       }
       if (res.status === 'refused') {
         const msg = res.reason === 'has-goals'
-          ? `Target month already has goals in cycle "${res.cycle?.name ?? `${month + 1}/${year}`}".`
+          ? `Target month already has goals in cycle "${res.cycle?.id ?? `${month + 1}/${year}`}".`
           : `Source cycle "${sourceCycleId}" has no objectives to clone.`;
         throw new WriteValidationError(msg, 'CONFLICT');
       }

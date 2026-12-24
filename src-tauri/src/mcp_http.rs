@@ -90,6 +90,8 @@ pub struct McpHttpWebEnvelope {
     pub body: String,
     pub accept: String,
     pub protocol_version: Option<String>,
+    /// While off, the WebView answers writes with a receipt instead of the item.
+    pub read_enabled: bool,
     pub delete_enabled: bool,
 }
 
@@ -881,6 +883,7 @@ async fn handle_public_http_request(
         body: body_str,
         accept: accept_header,
         protocol_version,
+        read_enabled: allow_read,
         delete_enabled,
     };
 
@@ -1675,6 +1678,55 @@ mod tests {
         let (status, head, _) = read_raw_response(&mut stream).await;
         assert_eq!(status, 200);
         assert!(head.contains("connection: close"), "only a hello keeps the connection open:\n{head}");
+    }
+
+    /// One sample of each kind of message Rust and the WebView exchange. The
+    /// engine's Playwright spec replays the same file from the other side.
+    const WIRE_SAMPLES: &str = include_str!("../../tests/fixtures/mcp-http-wire.json");
+
+    #[tokio::test]
+    async fn requests_reach_the_webview_and_its_answers_come_back_as_the_shared_samples_say() {
+        for sample in serde_json::from_str::<Vec<Value>>(WIRE_SAMPLES).unwrap() {
+            let (name, expected, reply) = (&sample["name"], &sample["envelope"], sample["reply"].clone());
+            let app = tauri::test::mock_app();
+            let token = "e".repeat(64);
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let delete_flag = Arc::new(AtomicBool::new(expected["deleteEnabled"] == true));
+            let mut cfg =
+                test_server_cfg(port, &token, expected["readEnabled"] == true, true, false, delete_flag);
+            let received = Arc::new(Mutex::new(Value::Null));
+            let (log, answer) = (received.clone(), reply.clone());
+            cfg.dispatcher = webview_dispatcher(&app, move |mut envelope| {
+                let fields = envelope.as_object_mut().unwrap();
+                let mut answer = answer.clone();
+                answer["requestId"] = fields.remove("requestId").unwrap();
+                assert!(fields.remove("deadlineEpochMs").unwrap().as_u64() > Some(now_epoch_ms()));
+                *log.lock().unwrap() = envelope;
+                answer
+            });
+            let (_tx, rx) = oneshot::channel();
+            tokio::spawn(run_public_accept_loop(listener, cfg, rx));
+
+            let body = expected["body"].as_str().unwrap();
+            let protocol = expected["protocolVersion"]
+                .as_str()
+                .map(|v| format!("Mcp-Protocol-Version: {v}\r\n"))
+                .unwrap_or_default();
+            let request = format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nAccept: {}\r\n{protocol}Content-Length: {}\r\n\r\n{body}",
+                expected["accept"].as_str().unwrap(),
+                body.len()
+            );
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let (status, _, body) = read_raw_response(&mut stream).await;
+
+            assert_eq!(&*received.lock().unwrap(), expected, "{name}");
+            assert_eq!(status, reply["status"], "{name}");
+            let expected_body = serde_json::from_str(reply["body"].as_str().unwrap());
+            assert_eq!(body, expected_body.unwrap_or(Value::Null), "{name}");
+        }
     }
 
     #[tokio::test]

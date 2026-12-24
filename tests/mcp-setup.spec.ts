@@ -417,6 +417,7 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
           deadlineEpochMs: Date.now() + 10_000,
           body: JSON.stringify(body),
           accept: 'application/json, text/event-stream',
+          readEnabled: true,
           deleteEnabled,
         });
         return { status: out.status, json: out.body ? JSON.parse(out.body) : null };

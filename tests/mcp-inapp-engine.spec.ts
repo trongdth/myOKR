@@ -1,0 +1,163 @@
+import { test, expect, type Page } from '@playwright/test';
+import wireSamples from './fixtures/mcp-http-wire.json' with { type: 'json' };
+
+// Thursday. Its week ends on Sunday 1 February, so February is already the Day plan's cycle.
+const NOW = Date.UTC(2026, 0, 29, 9, 0, 0);
+
+/** Every text a person typed into the seeded doc carries this. */
+const STORED = 'STORED';
+
+async function bootApp(page: Page) {
+  await page.addInitScript((ms) => {
+    const RealDate = Date;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    Date = class extends RealDate {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      constructor(...args: any[]) { super(...(args.length ? args : [ms])); }
+      static now() { return ms; }
+    } as unknown as DateConstructor;
+    window.localStorage.setItem('myokr_walkthrough_state', '"seen"');
+  }, NOW);
+  await page.goto('/');
+  await page.waitForLoadState('networkidle');
+  await expect(page.locator('text=Loading...')).toHaveCount(0, { timeout: 10_000 });
+}
+
+async function seedStoredTexts(page: Page) {
+  await page.evaluate(async (stored) => {
+    const at = '2026-01-01T00:00:00.000Z';
+    const cycle = (id: string, month: number) =>
+      ({ id, name: `${stored} cycle ${id}`, month, year: 2026, isActive: false, createdAt: at });
+    const objective = (id: string, cycleId: string) =>
+      ({ id, cycleId, title: `${stored} objective`, description: `${stored} why`, reward: `${stored} reward`, order: 0, createdAt: at });
+    const keyResult = (id: string, completionMode: string) => ({
+      id, objectiveId: 'o-jan', title: `${stored} key result`, targetValue: 10, currentValue: 2, unit: `${stored} unit`,
+      confidence: 'on_track', completionMode, order: 0, createdAt: at, updatedAt: at,
+    });
+    const task = (id: string) => ({
+      id, title: `${stored} task`, description: `${stored} notes`, estimatedPomodoros: 2, completedPomodoros: 0,
+      isCompleted: false, bucket: 'today', category: 'do', createdAt: at, updatedAt: at,
+      todos: [{ id: `${id}-todo`, text: `${stored} todo`, completed: false, createdAt: at }],
+      comments: [{ id: `${id}-comment`, text: `${stored} comment`, createdAt: at }],
+    });
+    const habit = (id: string) =>
+      ({ id, name: `${stored} habit`, status: 'in_progress', ticks: ['2026-01-20'], createdAt: at, updatedAt: at });
+    const review = (id: string, cycleId: string, weekStartDate: string, weekEndDate: string) => ({
+      id, cycleId, weekStartDate, weekEndDate, entries: [],
+      prompts: [{ id: `${id}-p`, type: 'one_change', text: `${stored} prompt`, answer: `${stored} answer` }],
+      pomodoroStats: { totalPomodoros: 0, totalFocusMinutes: 0, tasksCompleted: 0, pomodorosByKeyResult: {} },
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await window.__updateAutomergeDoc!('Seed', (d: any) => {
+      d.cycles = [cycle('c-jan', 0), cycle('c-feb', 1), cycle('c-mar', 2), cycle('c-apr', 3), cycle('c-jun', 5)];
+      d.objectives = [objective('o-jan', 'c-jan'), objective('o-empty', 'c-jan'), objective('o-mar', 'c-mar')];
+      d.keyResults = [keyResult('k-manual', 'manual'), keyResult('k-derived', 'focus_pomodoros'), keyResult('k-old', 'manual')];
+      d.tasks = [task('t-1'), task('t-old')];
+      d.habits = [habit('h-1'), habit('h-old')];
+      d.reviews = [review('r-apr', 'c-apr', '2026-04-06', '2026-04-12'), review('r-draft', 'c-jan', '2026-01-12', '2026-01-18')];
+    });
+  }, STORED);
+}
+
+/** Calls one tool through the channel the engine registered with Rust. */
+async function callTool(
+  page: Page,
+  name: string,
+  args: Record<string, unknown>,
+  permissions: { readEnabled: boolean; deleteEnabled: boolean },
+) {
+  const reply = await page.evaluate(
+    ({ name, args, permissions }) => window.__dispatchMockMcpHttpRequest!({
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+      ...permissions,
+    }),
+    { name, args, permissions },
+  );
+  const { result } = JSON.parse(reply.body) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+  return { raw: reply.body, isError: result.isError === true, text: result.content[0].text };
+}
+
+const WRITE_ONLY = { readEnabled: false, deleteEnabled: true };
+
+test.describe('In-app MCP engine', () => {
+  test.beforeEach(async ({ page }) => {
+    await bootApp(page);
+    await seedStoredTexts(page);
+  });
+
+  test('with reads off, every write answers with a receipt and nothing myOKR stores', async ({ page }) => {
+    // [tool, arguments, the id the receipt names]
+    const writes: Array<[string, Record<string, unknown>, string?]> = [
+      ['focus_update_day_plan', { action: 'pin_first', taskIds: ['t-1'] }],
+      ['focus_create_habit', { id: 'h-new', name: 'Stretch' }, 'h-new'],
+      ['focus_update_habit', { habitId: 'h-1', status: 'formed' }, 'h-1'],
+      ['focus_set_habit_tick', { habitId: 'h-1', date: '2026-01-28', ticked: true }, 'h-1'],
+      ['focus_delete_habit', { habitId: 'h-old', confirm: true }],
+      ['plan_create_task', { id: 't-new', title: 'Call the bank', keyResultId: 'k-manual' }, 't-new'],
+      ['plan_update_task', { taskId: 't-1', estimatedPomodoros: 3 }, 't-1'],
+      ['plan_delete_task', { taskId: 't-old', confirm: true }],
+      ['plan_create_cycle', { month: 0, year: 2026 }, 'c-jan'],
+      ['plan_clone_cycle', { sourceCycleId: 'c-jan', targetMonth: 5, targetYear: 2026 }, 'c-jun'],
+      ['plan_delete_cycle', { cycleId: 'c-jul', confirm: true }],
+      ['plan_create_objective', { id: 'o-new', cycleId: 'c-jan', title: 'Ship it' }, 'o-new'],
+      ['plan_update_objective', { objectiveId: 'o-jan', reward: null }, 'o-jan'],
+      ['plan_delete_objective', { objectiveId: 'o-empty', confirm: true }],
+      ['plan_create_key_result', { id: 'k-new', objectiveId: 'o-jan', title: 'Ten calls', targetValue: 10 }, 'k-new'],
+      ['plan_update_key_result', { keyResultId: 'k-manual', currentValue: 5 }, 'k-manual'],
+      ['plan_delete_key_result', { keyResultId: 'k-old', confirm: true }],
+      ['analytics_save_review_draft', { weekStart: '2026-01-12', entries: [{ keyResultId: 'k-manual', confidence: 'at_risk' }] }, 'r-draft'],
+      ['analytics_delete_review_draft', { weekStart: '2026-01-12', confirm: true }],
+      ['analytics_link_unlinked_tasks', { cycleId: 'c-jan', assignments: { 't-1': 'k-manual' } }],
+    ];
+    await callTool(page, 'plan_create_cycle', { id: 'c-jul', month: 6, year: 2026 }, WRITE_ONLY);
+
+    for (const [name, args, id] of writes) {
+      const reply = await callTool(page, name, args, WRITE_ONLY);
+      expect.soft(reply.isError, `${name}: ${reply.text}`).toBe(false);
+      expect.soft(reply.raw, name).not.toContain(STORED);
+      expect.soft(reply.text, name).toBe(JSON.stringify(id ? { ok: true, id } : { ok: true }));
+    }
+
+    const listed = await page.evaluate(() => window.__dispatchMockMcpHttpRequest!({
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      readEnabled: false,
+      deleteEnabled: false,
+    }));
+    const { result } = JSON.parse(listed.body) as {
+      result: { tools: Array<{ name: string; annotations: { readOnlyHint: boolean } }> };
+    };
+    const writeTools = result.tools.filter((t) => !t.annotations.readOnlyHint).map((t) => t.name);
+    expect(writes.map(([name]) => name).sort()).toEqual(writeTools.sort());
+  });
+
+  test('a refused write explains itself without naming what myOKR stores', async ({ page }) => {
+    const refusals: Array<[string, Record<string, unknown>, string]> = [
+      ['plan_delete_cycle', { cycleId: 'c-jan', confirm: true }, 'current or past cycle "c-jan"'],
+      ['plan_delete_cycle', { cycleId: 'c-feb', confirm: true }, 'cycle "c-feb" because it is the active Day plan cycle'],
+      ['plan_delete_cycle', { cycleId: 'c-mar', confirm: true }, 'cycle "c-mar" because it contains objectives'],
+      ['plan_delete_cycle', { cycleId: 'c-apr', confirm: true }, 'cycle "c-apr" because weekly reviews reference it'],
+      ['plan_clone_cycle', { sourceCycleId: 'c-jan', targetMonth: 2, targetYear: 2026 }, 'already has goals in cycle "c-mar"'],
+      [
+        'analytics_save_review_draft',
+        { weekStart: '2026-01-12', entries: [{ keyResultId: 'k-derived', currentValue: 4 }] },
+        'derived key result "k-derived"',
+      ],
+    ];
+
+    for (const [name, args, reason] of refusals) {
+      const reply = await callTool(page, name, args, WRITE_ONLY);
+      expect.soft(reply.isError, reply.text).toBe(true);
+      expect.soft(reply.text).toContain(reason);
+      expect.soft(reply.raw).not.toContain(STORED);
+    }
+  });
+
+  // Rust's own test sends these samples from its side, so the two halves cannot drift apart.
+  test('answers what Rust sends the way the shared samples say', async ({ page }) => {
+    for (const { name, envelope, reply } of wireSamples) {
+      const got = await page.evaluate((sent) => window.__dispatchMockMcpHttpRequest!(sent), envelope);
+      expect.soft({ ...got, requestId: undefined, body: got.body && JSON.parse(got.body) }, name)
+        .toEqual({ ...reply, body: reply.body && JSON.parse(reply.body) });
+    }
+  });
+});

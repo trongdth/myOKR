@@ -1,3 +1,5 @@
+import type { McpHttpWebEnvelope, McpHttpWebResponse } from '../lib/mcp-inapp-server';
+
 export type TauriEvent = { payload?: unknown };
 
 const MOCK_TAURI_STATE_SYMBOL = Symbol.for('myokr.mock.tauri_api_state');
@@ -24,6 +26,8 @@ interface MockBridgeState {
 }
 
 interface MockHttpState {
+  channel: Channel<McpHttpWebEnvelope> | null;
+  pending: Map<string, (response: McpHttpWebResponse) => void>;
   running: boolean;
   port: number;
   allowRead: boolean;
@@ -99,6 +103,8 @@ function getSharedMockState(): MockTauriRuntimeState {
         pending: new Map(),
       },
       http: {
+        channel: null,
+        pending: new Map(),
         running: false,
         port: 47821,
         allowRead: true,
@@ -198,6 +204,17 @@ function installMockMcpHelpers(): void {
         ...envelope,
         deleteEnabled: envelope.deleteEnabled ?? mockBridgeState.deleteEnabled,
       });
+    });
+  };
+  window.__dispatchMockMcpHttpRequest = (request) => {
+    const requestId = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      if (!mockHttpState.channel?.onmessage) {
+        reject(new Error('The MCP engine has not registered its channel.'));
+        return;
+      }
+      mockHttpState.pending.set(requestId, resolve);
+      mockHttpState.channel.onmessage({ deadlineEpochMs: Date.now() + 12_000, ...request, requestId });
     });
   };
   window.__resetMockMcpBridge = () => {
@@ -318,7 +335,14 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
   if (cmd === 'mcp_get_runtime_info') {
     return JSON.parse(JSON.stringify(sharedState.mockMcpRuntimeInfo)) as MockMcpRuntimeInfo;
   }
-  if (cmd === 'mcp_http_webview_ready' || cmd === 'mcp_http_response') {
+  if (cmd === 'mcp_http_webview_ready') {
+    mockHttpState.channel = (args?.channel as Channel<McpHttpWebEnvelope>) ?? null;
+    return undefined;
+  }
+  if (cmd === 'mcp_http_response') {
+    const response = args?.response as McpHttpWebResponse;
+    mockHttpState.pending.get(response.requestId)?.(response);
+    mockHttpState.pending.delete(response.requestId);
     return undefined;
   }
   if (cmd === 'mcp_http_status') {

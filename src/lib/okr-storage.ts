@@ -447,7 +447,7 @@ export async function deleteCycleInPlace(
 
     if ((cycle.year * 12 + cycle.month) <= currentMonthIdx) {
       throw new WriteValidationError(
-        `Cannot delete current or past cycle "${cycle.name}". Only future empty cycles can be deleted.`,
+        `Cannot delete current or past cycle "${resolvedId}". Only future empty cycles can be deleted.`,
         'CYCLE_NOT_FUTURE',
       );
     }
@@ -458,7 +458,7 @@ export async function deleteCycleInPlace(
       const activeTodayCycle = resolveTodayCycle(cycles, objectives, todayISO);
       if (activeTodayCycle?.id === resolvedId) {
         throw new WriteValidationError(
-          `Cannot delete cycle "${cycle.name}" because it is the active Day plan cycle for today's week.`,
+          `Cannot delete cycle "${resolvedId}" because it is the active Day plan cycle for today's week.`,
           'CYCLE_ACTIVE_TODAY',
         );
       }
@@ -466,7 +466,7 @@ export async function deleteCycleInPlace(
 
     if (objectives.some((o) => o.cycleId === resolvedId)) {
       throw new WriteValidationError(
-        `Cannot delete cycle "${cycle.name}" because it contains objectives.`,
+        `Cannot delete cycle "${resolvedId}" because it contains objectives.`,
         'CYCLE_NOT_EMPTY',
       );
     }
@@ -477,7 +477,7 @@ export async function deleteCycleInPlace(
     });
     if (hasReviews) {
       throw new WriteValidationError(
-        `Cannot delete cycle "${cycle.name}" because weekly reviews reference it.`,
+        `Cannot delete cycle "${resolvedId}" because weekly reviews reference it.`,
         'CYCLE_HAS_REVIEWS',
       );
     }
@@ -1265,7 +1265,7 @@ export async function upsertReviewDraftInPlace(
         const isManual = kr.completionMode === 'manual' || !kr.completionMode;
         if (!isManual && patch.currentValue !== undefined) {
           throw new WriteValidationError(
-            `Cannot set manual currentValue for derived key result "${kr.title}" (${kr.completionMode}).`,
+            `Cannot set manual currentValue for derived key result "${kr.id}" (${kr.completionMode}).`,
             'DERIVED_KR_READONLY',
           );
         }

@@ -55,5 +55,10 @@ interface Window {
     error?: string;
     code?: string;
   }>;
+  /** Sends one request down the channel the in-app MCP engine registered, as Rust would. */
+  __dispatchMockMcpHttpRequest?: (
+    request: Omit<import('./lib/mcp-inapp-server').McpHttpWebEnvelope, 'requestId' | 'deadlineEpochMs'>
+      & { deadlineEpochMs?: number },
+  ) => Promise<import('./lib/mcp-inapp-server').McpHttpWebResponse>;
   __resetMockMcpBridge?: () => void;
 }
