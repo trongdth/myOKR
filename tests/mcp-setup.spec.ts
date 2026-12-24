@@ -15,15 +15,18 @@ interface BootOptions {
   saved?: Record<string, string>;
   /** How many times each Tauri command fails before it works, from the first call of the launch. */
   failures?: Record<string, number>;
+  /** Tauri commands that do nothing until `window.__releaseMockMcpCommands` is called. */
+  held?: string[];
 }
 
 async function bootApp(page: Page, opts: BootOptions = {}) {
-  await page.addInitScript(({ saved, failures }: BootOptions) => {
+  await page.addInitScript(({ saved, failures, held }: BootOptions) => {
     if (window.sessionStorage.getItem('booted')) return;
     window.sessionStorage.setItem('booted', 'true');
     window.localStorage.setItem('myokr_walkthrough_state', '"seen"');
     for (const [key, value] of Object.entries(saved ?? {})) window.localStorage.setItem(key, value);
     window.__mockMcpPrebootFailures = failures;
+    window.__mockMcpHeldCommands = held;
   }, opts);
   await page.goto('/');
   await waitForApp(page);
@@ -70,6 +73,13 @@ function failCommand(page: Page, command: string, message: string | null) {
   return page.evaluate(([cmd, msg]) => window.__setMockMcpCommandFailure!(cmd, msg), [command, message] as const);
 }
 
+async function chooseClient(page: Page, client: string) {
+  await page.getByRole('combobox', { name: 'AI client preset' }).click();
+  await page.locator('.sel-panel .sel-row', { hasText: client }).click();
+}
+
+const clipboard = (page: Page) => page.evaluate(() => window.__mockClipboardText ?? '');
+
 /** What the app asked Rust to start the server with, most recent last. */
 function serverStarts(page: Page) {
   return page.evaluate(() =>
@@ -94,6 +104,7 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     await expect(port).toHaveValue('50123');
     await expect(reads).toHaveAttribute(...isOn(false));
     await expect(edits).toHaveAttribute(...isOn(true));
+    expect(await savedPrefs(page)).toEqual({ server: 'false', reads: 'false', edits: 'true' });
 
     await run.click();
     await expect(mcp).toContainText('Listening on http://127.0.0.1:50123/mcp');
@@ -126,6 +137,45 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     await expect(reads).toHaveAttribute(...isOn(false));
     await expect(edits).toHaveAttribute(...isOn(true));
     await expect(mcp.getByRole('switch', { name: 'Allow token in URL query' })).toHaveAttribute(...isOn(true));
+  });
+
+  test('until the server has started at launch, the tab shows the saved choices and takes no new ones', async ({ page }) => {
+    await bootApp(page, {
+      saved: {
+        myokr_mcp_http_enabled: 'true',
+        myokr_mcp_http_port: '50123',
+        myokr_mcp_allow_read: 'false',
+        myokr_mcp_bridge_enabled: 'true',
+      },
+      // As while macOS asks to unlock the keychain.
+      held: ['mcp_http_start'],
+    });
+    await openMcpTab(page);
+    const { mcp, reads, edits, port } = controls(page);
+
+    await expect(reads).toHaveAttribute(...isOn(false));
+    await expect(edits).toHaveAttribute(...isOn(true));
+    await expect(port).toHaveValue('50123');
+    await expect(port).toBeDisabled();
+
+    await page.evaluate(() => window.__releaseMockMcpCommands!());
+    await expect(mcp).toContainText('Listening on http://127.0.0.1:50123/mcp');
+  });
+
+  test('the tab notices a server that something else started', async ({ page }) => {
+    await bootApp(page);
+    await openMcpTab(page);
+    const { mcp, run } = controls(page);
+    await expect(run).toHaveAttribute(...isOn(false));
+
+    // Such as a start that this window asked for before it was reloaded.
+    await page.evaluate(async () => {
+      const { invoke } = await import('/src/mocks/tauri-api.ts');
+      await invoke('mcp_http_start', { port: 47821, allowRead: true, allowWrite: false, allowUrlToken: false });
+    });
+
+    await expect(mcp).toContainText('Listening on', { timeout: 5_000 });
+    await expect(run).toHaveAttribute(...isOn(true));
   });
 
   test('choices saved for the write bridge carry over when the server starts', async ({ page }) => {
@@ -166,10 +216,12 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     await run.click();
     await expect(mcp).toContainText('Local MCP server stopped');
     await expect(edits).toHaveAttribute(...isOn(true));
+    await expect(mcp.locator('.mcp-delete-row')).toContainText('Turn on the local MCP server to choose this.');
 
     await edits.click();
 
     await expect(edits).toHaveAttribute(...isOn(false));
+    await expect(mcp.locator('.mcp-delete-row')).toContainText('Turn on AI edits to choose this.');
     await run.click();
     await expect(mcp).toContainText('Listening on');
     await expect(edits).toHaveAttribute(...isOn(false));
@@ -199,14 +251,21 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
   });
 
   for (const command of ['mcp_http_status', 'mcp_bridge_status']) {
-    test(`a failed first ${command} read can be retried`, async ({ page }) => {
-      await bootApp(page, { failures: { [command]: 1 } });
+    test(`while ${command} cannot be read the tab says so, and it can be retried`, async ({ page }) => {
+      await bootApp(page, { failures: { [command]: 99 } });
       await openMcpTab(page);
       const { mcp, run } = controls(page);
-
       await expect(mcp.getByRole('alert')).toContainText('Could not read local MCP status');
-      await mcp.getByRole('button', { name: 'Try again' }).click();
 
+      // In one step, before the tab reads the status again by itself.
+      const reads = await mcp.getByRole('button', { name: 'Try again' }).evaluate((button: HTMLElement, cmd) => {
+        window.__mockMcpPrebootFailures = {};
+        window.__tauriInvokes = [];
+        button.click();
+        return window.__tauriInvokes.filter((called) => called === cmd).length;
+      }, command);
+
+      expect(reads).toBe(1);
       await expect(mcp.getByRole('alert')).toHaveCount(0);
       await run.click();
       await expect(mcp).toContainText('Listening on');
@@ -229,6 +288,21 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     await expect(mcp).toContainText('Listening on');
     await expect(edits).toHaveAttribute(...isOn(true));
     await expect(deletes).toBeEnabled();
+  });
+
+  test('an alert about the write bridge goes away once edits are turned off', async ({ page }) => {
+    await bootApp(page, {
+      saved: { myokr_mcp_bridge_enabled: 'true' },
+      failures: { mcp_bridge_start: 1 },
+    });
+    await openMcpTab(page);
+    const { mcp, edits } = controls(page);
+    await expect(mcp.getByRole('alert')).toContainText('Could not start the local write bridge');
+
+    await edits.click();
+
+    await expect(edits).toHaveAttribute(...isOn(false));
+    await expect(mcp.getByRole('alert')).toHaveCount(0);
   });
 
   const switches = [
@@ -345,6 +419,38 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     await waitForApp(page);
     await openMcpTab(page);
     await expect(mcp).toContainText('Listening on http://127.0.0.1:50999/mcp');
+  });
+
+  test('a token that will not outlive this session is announced', async ({ page }) => {
+    await bootApp(page, { saved: { myokr_mcp_http_enabled: 'true' } });
+    await openMcpTab(page);
+    const { mcp } = controls(page);
+    await expect(mcp).toContainText('Listening on');
+    await expect(mcp).not.toContainText('OS keychain unavailable');
+
+    await page.evaluate(() => window.__setMockMcpTokenPersisted!(false));
+
+    await expect(mcp).toContainText('Your HTTP access token is temporary for this session', { timeout: 5_000 });
+  });
+
+  test('copying says whether the token went along', async ({ page }) => {
+    await bootApp(page);
+    await openMcpTab(page);
+    const { mcp } = controls(page);
+    const copied = async (button: string) => {
+      await mcp.getByRole('button', { name: button, exact: true }).click();
+      const holdsToken = /[0-9a-f]{64}/.test(await clipboard(page));
+      await expect(mcp.locator('.mcp-copy-help')).toHaveText(
+        holdsToken ? 'Copied with your active access token.' : 'Copied. It holds no access token.');
+      return holdsToken;
+    };
+
+    expect(await copied('Copy config')).toBe(true);
+    await chooseClient(page, 'Codex CLI');
+    expect(await copied('Copy config')).toBe(false);
+    expect(await copied('Copy')).toBe(true);
+    await chooseClient(page, 'Claude Desktop');
+    expect(await copied('Copy config')).toBe(false);
   });
 
   test('a stdio proxy that was missing is found by checking again', async ({ page }) => {

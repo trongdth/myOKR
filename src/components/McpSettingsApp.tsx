@@ -74,6 +74,7 @@ export default function McpSettingsApp() {
   const [revealedToken, setRevealedToken] = useState<string | null>(null);
   const [tokenError, setTokenError] = useState<string | null>(null);
   const [copyTarget, setCopyTarget] = useState<CopyTarget>(null);
+  const [copiedToken, setCopiedToken] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [rotateOpen, setRotateOpen] = useState(false);
   const copyTimer = useRef<number | null>(null);
@@ -105,7 +106,6 @@ export default function McpSettingsApp() {
   }, []);
 
   useEffect(() => {
-    if (!httpRunning && !bridgeRunning) return;
     let cancelled = false;
     let timer: number | null = null;
 
@@ -131,7 +131,7 @@ export default function McpSettingsApp() {
       if (timer !== null) window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [httpRunning, bridgeRunning]);
+  }, []);
 
   useEffect(() => () => {
     if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
@@ -149,9 +149,10 @@ export default function McpSettingsApp() {
     });
   }, [setupMode, launch, configFormat, preset.id, activeUrl, allowUrlToken]);
 
-  const markCopied = (target: Exclude<CopyTarget, null>) => {
+  const markCopied = (target: Exclude<CopyTarget, null>, holdsToken = false) => {
     if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
     setCopyTarget(target);
+    setCopiedToken(holdsToken);
     setCopyError(null);
     copyTimer.current = window.setTimeout(() => {
       setCopyTarget(null);
@@ -187,13 +188,9 @@ export default function McpSettingsApp() {
         useUrlToken: allowUrlToken,
         format: configFormat,
       });
-      if (target === 'secondary' && realSnippet.secondaryContent) {
-        await copyTextToClipboard(realSnippet.secondaryContent);
-        markCopied('secondary');
-        return;
-      }
-      await copyTextToClipboard(realSnippet.content);
-      markCopied('config');
+      const text = (target === 'secondary' && realSnippet.secondaryContent) || realSnippet.content;
+      await copyTextToClipboard(text);
+      markCopied(target, text.includes(token));
     } catch (err) {
       setCopyTarget(null);
       setCopyError(err instanceof Error ? err.message : 'Could not write to the clipboard.');
@@ -380,7 +377,7 @@ export default function McpSettingsApp() {
               max={65535}
               className="settings-text-input mcp-port-input"
               value={portDraft}
-              disabled={httpRunning || busy}
+              disabled={httpRunning || controlDisabled}
               onChange={(e) => setPortDraft(e.target.value)}
               onBlur={handlePortBlur}
             />
@@ -453,7 +450,7 @@ export default function McpSettingsApp() {
                 <span className="settings-row-desc">
                   {bridgeRunning
                     ? 'Deletes still need explicit confirmation from the AI client. Resets to off every time writes stop or restart.'
-                    : 'Turn on AI edits to choose this. Delete access is never saved between sessions.'}
+                    : `Turn on ${allowWrite ? 'the local MCP server' : 'AI edits'} to choose this. Delete access is never saved between sessions.`}
                 </span>
               </div>
               <button
@@ -641,7 +638,7 @@ export default function McpSettingsApp() {
                 {copyError
                   ? copyError
                   : copyTarget === 'config' || copyTarget === 'secondary'
-                    ? 'Copied with your active access token.'
+                    ? copiedToken ? 'Copied with your active access token.' : 'Copied. It holds no access token.'
                     : copyTarget === 'url'
                       ? 'Copied endpoint URL.'
                       : setupMode === 'http'

@@ -116,6 +116,15 @@ function readPortPref(): number {
   }
 }
 
+function readPrefs(): McpPrefs {
+  return {
+    port: readPortPref(),
+    allowRead: readBoolPref(MCP_ALLOW_READ_KEY, true),
+    allowWrite: readBoolPref(MCP_BRIDGE_ENABLED_KEY, false),
+    allowUrlToken: readBoolPref(MCP_ALLOW_URL_TOKEN_KEY, false),
+  };
+}
+
 function writePortPref(port: number): boolean {
   try {
     localStorage.setItem(MCP_HTTP_PORT_KEY, String(port));
@@ -139,12 +148,7 @@ const initialState: McpBridgeSnapshot = {
   runtimeError: null,
   bridge: null,
   http: null,
-  prefs: {
-    port: DEFAULT_MCP_HTTP_PORT,
-    allowRead: true,
-    allowWrite: false,
-    allowUrlToken: false,
-  },
+  prefs: readPrefs(),
   httpTestResult: null,
   pending: null,
   httpPending: null,
@@ -245,23 +249,15 @@ async function bestEffortHttpStatus(): Promise<McpHttpStatus | null> {
 async function initialize(): Promise<void> {
   clearLegacyDeletePreference();
   const wantedHttp = readBoolPref(MCP_HTTP_ENABLED_KEY, false);
-  const prefs: McpPrefs = {
-    port: readPortPref(),
-    allowRead: readBoolPref(MCP_ALLOW_READ_KEY, true),
-    allowWrite: readBoolPref(MCP_BRIDGE_ENABLED_KEY, false),
-    allowUrlToken: readBoolPref(MCP_ALLOW_URL_TOKEN_KEY, false),
-  };
+  const { prefs } = snapshot;
 
   // Both Rust Channels must exist before either server can forward its first request.
   await Promise.all([ensureMcpBridgeHandler(), ensureMcpHttpHandler()]);
 
   let runtime: McpRuntimeInfo | null = null;
   let runtimeError: string | null = null;
-  let bridge: McpBridgeStatus | null = null;
-  let http: McpHttpStatus | null = null;
   let error: string | null = null;
   let httpError: string | null = null;
-  let statusFailure = '';
   let warning: string | null = null;
 
   try {
@@ -269,16 +265,9 @@ async function initialize(): Promise<void> {
   } catch (err) {
     runtimeError = errorMessage(err);
   }
-  try {
-    bridge = await fetchBridgeStatus();
-  } catch (err) {
-    statusFailure = errorMessage(err);
-  }
-  try {
-    http = await fetchHttpStatus();
-  } catch (err) {
-    statusFailure = errorMessage(err);
-  }
+  // An open tab reads these again and says so while they cannot be read.
+  let bridge = await bestEffortBridgeStatus();
+  let http = await bestEffortHttpStatus();
 
   if (wantedHttp) {
     try {
@@ -307,13 +296,11 @@ async function initialize(): Promise<void> {
     runtimeError,
     bridge,
     http,
-    prefs,
     httpTestResult: null,
     pending: null,
     httpPending: null,
     error,
     httpError,
-    statusError: bridge && http ? null : `Could not read local MCP status: ${statusFailure}`,
     warning,
     notice: null,
     statusStale: false,
@@ -468,6 +455,7 @@ export async function setWriteBridgeEnabled(enabled: boolean): Promise<boolean> 
     const saved = writeBoolPref(MCP_BRIDGE_ENABLED_KEY, enabled);
     update({
       prefs,
+      error: null,
       warning: saved ? null : 'myOKR could not save this preference for the next launch.',
     });
     return true;

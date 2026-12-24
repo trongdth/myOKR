@@ -30,6 +30,9 @@ interface Window {
   __mockClipboardText?: string;
   __mockClipboardShouldFail?: boolean;
   __mockMcpPrebootFailures?: Record<string, number>;
+  /** Commands that wait for `__releaseMockMcpCommands` before they do anything. */
+  __mockMcpHeldCommands?: string[];
+  __releaseMockMcpCommands?: () => void;
   __setMockMcpRuntimeInfo?: (patch: {
     platform?: string;
     available?: boolean;
@@ -39,6 +42,7 @@ interface Window {
   }) => void;
   __setMockMcpCommandFailure?: (cmd: string, message: string | null) => void;
   __setMockMcpDeleteEnabled?: (enabled: boolean) => void;
+  __setMockMcpTokenPersisted?: (persisted: boolean) => void;
   __dispatchMockMcpBridgeRequest?: (envelope: {
     requestId: string;
     deadlineEpochMs: number;

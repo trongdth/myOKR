@@ -67,6 +67,7 @@ interface MockTauriRuntimeState {
   mockMcpStatusDelayMs: number | null;
   mockMcpRuntimeInfo: MockMcpRuntimeInfo;
   mockCommandFailures: Record<string, string | null>;
+  heldCommands: Array<() => void>;
   bridge: MockBridgeState;
   http: MockHttpState;
 }
@@ -94,6 +95,7 @@ function getSharedMockState(): MockTauriRuntimeState {
         },
       },
       mockCommandFailures: {},
+      heldCommands: [],
       bridge: {
         channel: null,
         running: false,
@@ -148,6 +150,12 @@ function stopMockBridge(): void {
   mockBridgeState.running = false;
   mockBridgeState.port = null;
   mockBridgeState.deleteEnabled = false;
+}
+
+/** Tauri refuses a command that is missing one of its arguments. */
+function requireArgs(cmd: string, args: Record<string, unknown> | undefined, ...keys: string[]): void {
+  const missing = keys.find((key) => args?.[key] === undefined);
+  if (missing) throw new Error(`command ${cmd} missing required key ${missing}`);
 }
 
 function currentHttpStatus() {
@@ -253,6 +261,13 @@ function installMockMcpHelpers(): void {
   window.__setMockMcpCommandFailure = (cmd, message) => {
     sharedState.mockCommandFailures[cmd] = message;
   };
+  window.__releaseMockMcpCommands = () => {
+    window.__mockMcpHeldCommands = [];
+    for (const release of sharedState.heldCommands.splice(0)) release();
+  };
+  window.__setMockMcpTokenPersisted = (persisted) => {
+    mockHttpState.tokenPersisted = persisted;
+  };
   window.__setMockMcpDeleteEnabled = (enabled) => {
     mockBridgeState.deleteEnabled = enabled;
   };
@@ -276,6 +291,9 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
   }
 
   if (typeof window !== 'undefined') {
+    if (window.__mockMcpHeldCommands?.includes(cmd)) {
+      await new Promise<void>((release) => sharedState.heldCommands.push(release));
+    }
     const remaining = window.__mockMcpPrebootFailures?.[cmd] ?? 0;
     if (remaining > 0) {
       window.__mockMcpPrebootFailures![cmd] = remaining - 1;
@@ -349,14 +367,15 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     return currentHttpStatus();
   }
   if (cmd === 'mcp_http_start') {
-    const port = typeof args?.port === 'number' ? args.port : mockHttpState.port;
+    requireArgs(cmd, args, 'port', 'allowRead', 'allowWrite', 'allowUrlToken');
+    const port = args!.port as number;
     if (port < 1024 || port > 65535) {
       throw new Error('Port must be between 1024 and 65535.');
     }
     if (mockHttpState.running) return currentHttpStatus();
     mockHttpState.running = true;
     mockHttpState.port = port;
-    mockHttpState.allowRead = args?.allowRead !== false;
+    mockHttpState.allowRead = args?.allowRead === true;
     mockHttpState.allowWrite = args?.allowWrite === true;
     mockHttpState.allowUrlToken = args?.allowUrlToken === true;
     mockHttpState.lastRequestEpochMs = 0;
@@ -370,7 +389,8 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     return currentHttpStatus();
   }
   if (cmd === 'mcp_http_set_permissions') {
-    mockHttpState.allowRead = args?.allowRead !== false;
+    requireArgs(cmd, args, 'allowRead', 'allowWrite', 'allowUrlToken');
+    mockHttpState.allowRead = args?.allowRead === true;
     mockHttpState.allowWrite = args?.allowWrite === true;
     mockHttpState.allowUrlToken = args?.allowUrlToken === true;
     if (mockHttpState.running) {
