@@ -355,11 +355,12 @@ export function setHttpPortPreference(port: number): boolean {
     return false;
   }
   const saved = writePortPref(port);
+  // An alert stays until the next start: taking it away while the user is pressing a
+  // switch below would move that switch from under the pointer.
   update({
     prefs: { ...snapshot.prefs, port },
-    httpError: null,
     httpTestResult: null,
-    warning: saved ? null : 'Port updated for this session, but myOKR could not save it.',
+    ...(saved ? {} : { warning: 'Port updated for this session, but myOKR could not save it.' }),
   });
   return true;
 }

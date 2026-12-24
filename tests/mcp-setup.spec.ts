@@ -468,6 +468,22 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     await expect(mcp).toContainText('Listening on http://127.0.0.1:50999/mcp');
   });
 
+  test('after a port is refused, one click starts the server on the port just typed', async ({ page }) => {
+    await bootApp(page);
+    await openMcpTab(page);
+    const { mcp, run, port } = controls(page);
+    await failCommand(page, 'mcp_http_start', 'Another program is using port 47821.');
+    await run.click();
+    await expect(mcp.getByRole('alert')).toContainText('Another program is using port 47821.');
+    await failCommand(page, 'mcp_http_start', null);
+
+    await port.fill('47822');
+    await run.click();
+
+    await expect(mcp).toContainText('Listening on http://127.0.0.1:47822/mcp');
+    await expect(mcp.getByRole('alert')).toHaveCount(0);
+  });
+
   test('a token that will not outlive this session is announced', async ({ page }) => {
     await bootApp(page, { saved: { myokr_mcp_http_enabled: 'true' } });
     await openMcpTab(page);
