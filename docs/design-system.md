@@ -1789,7 +1789,10 @@ Decided in the Settings-revamp grilling session (2026-11-17); desktop only
     location differs per platform, so it is not shown until that is known.
   - **Access token** stays hidden until `Reveal`. `Rotate token` works with the
     server on or off, asks first in a non-danger `ConfirmModal`, and says
-    `Token rotated` only when it was.
+    `Token rotated` only when it was. It fails if the keychain does not let myOKR
+    look, or holds a token and does not take the new one. If the new one could be
+    saved nowhere, the neutral warning banner says that it counts for the current
+    session only.
   - Guarded by `tests/mcp-setup.spec.ts` and `tests/mcp-setup-config.spec.ts`.
 - Guarded by `tests/settings-revamp.spec.ts` as well.
 
