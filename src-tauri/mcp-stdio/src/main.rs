@@ -390,24 +390,15 @@ fn write_failure<W: Write>(writer: &mut W, line: &[u8], code: i64, message: &str
     answer.map_or(Ok(()), |answer| write_jsonrpc_line(writer, &answer))
 }
 
-fn forward_line(
-    disc_path: &PathBuf,
-    cached: &mut Option<DiscoveryFile>,
-    line: &[u8],
-) -> Result<Option<Value>, (i64, String)> {
+fn forward_line(disc_path: &PathBuf, line: &[u8]) -> Result<Option<Value>, (i64, String)> {
     let mut retried = false;
     loop {
-        let disc = match cached.take() {
-            Some(d) => d,
-            None => load_discovery(disc_path).map_err(|m| (-32000, m))?,
-        };
+        // Read for every request: a token that was rotated away proves nothing any more.
+        let disc = load_discovery(disc_path).map_err(|m| (-32000, m))?;
         match send_to_app(&disc, line) {
             // Rotated between the handshake and the request, which therefore did not run.
             Ok(resp) if resp.status == 401 && !retried => {}
-            Ok(resp) => {
-                *cached = Some(disc);
-                return read_reply(resp);
-            }
+            Ok(resp) => return read_reply(resp),
             Err(SendError::NotSent(_)) if !retried => {}
             Err(SendError::NotSent(msg)) => return Err((-32000, msg.to_string())),
             Err(SendError::Unanswered) => return Err((-32000, UNANSWERED_MSG.to_string())),
@@ -441,14 +432,13 @@ fn run_proxy_loop<R: BufRead, W: Write>(
     writer: &mut W,
     disc_path: &PathBuf,
 ) -> io::Result<()> {
-    let mut cached: Option<DiscoveryFile> = None;
     let mut line = Vec::new();
     while reader.read_until(b'\n', &mut line)? > 0 {
         let request = line.trim_ascii();
         if request.len() > MAX_REQUEST_BYTES {
             write_failure(writer, request, -32600, TOO_LARGE_MSG)?;
         } else if !request.is_empty() {
-            match forward_line(disc_path, &mut cached, request) {
+            match forward_line(disc_path, request) {
                 Ok(Some(val)) => write_jsonrpc_line(writer, &val)?,
                 Ok(None) => {}
                 Err((code, msg)) => write_failure(writer, request, code, &msg)?,

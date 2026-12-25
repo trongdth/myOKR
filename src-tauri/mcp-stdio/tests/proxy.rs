@@ -384,6 +384,33 @@ fn a_token_rotated_between_requests_is_picked_up_without_a_restart() {
     assert_eq!(replies[1]["result"]["method"], "tools/list");
 }
 
+/// Whoever read the old token can still sign with it, and may have taken the port.
+#[test]
+fn a_proxy_that_is_already_running_stops_trusting_a_token_once_it_is_rotated() {
+    let rotated = |file: &Discovery, port| file.write(port, TOKEN);
+    let rotated_while_the_server_is_off = |file: &Discovery, _| fs::remove_file(&file.file).unwrap();
+    let rotations: [(fn(&Discovery, u16), &str); 2] =
+        [(rotated, "nothing was sent"), (rotated_while_the_server_is_off, "Open myOKR")];
+    for (rotate, reason) in rotations {
+        let discovery = Arc::new(Discovery::new(1024, "old-token"));
+        let file = discovery.clone();
+        let (port, log) = fake_app(token("old-token"), token("old-token"), move |req| {
+            if req.message["id"] == 1 {
+                rotate(&file, req.port);
+            }
+            Answer::Json(result(&req.message))
+        });
+        discovery.write(port, "old-token");
+
+        let replies = run_proxy(&discovery.file, &[create_task_call(1), create_task_call(2)]);
+
+        let calls = log.lock().unwrap().iter().filter(|(_, what)| what == "tools/call").count();
+        assert_eq!(calls, 1, "a program with the old token received a request");
+        let error = replies[1]["error"]["message"].as_str().unwrap();
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
 #[test]
 fn a_token_rotated_between_the_proof_and_the_request_is_retried_once() {
     let discovery = Arc::new(Discovery::new(1024, "old-token"));
