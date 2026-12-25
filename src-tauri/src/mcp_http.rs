@@ -342,6 +342,16 @@ fn write_http_discovery_atomic(path: &Path, port: u16, token: &str) -> Result<()
     write_private_json_atomic(path, &bytes, ".mcp-http.json.tmp")
 }
 
+/// A crash leaves the file behind, and the proxy trusts whoever holds the token in it.
+fn remove_http_discovery(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("Failed to remove {}, which still holds the old token: {err}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn cleanup_http_discovery_if_owned(path: &Path) {
     let expected_pid = std::process::id();
     if let Ok(raw) = fs::read(path) {
@@ -1344,15 +1354,20 @@ pub async fn mcp_http_get_token(state: State<'_, Arc<McpHttpState>>) -> Result<S
 
 #[tauri::command]
 pub async fn mcp_http_rotate_token(
+    app: AppHandle,
     state: State<'_, Arc<McpHttpState>>,
 ) -> Result<McpHttpStatusDto, String> {
-    rotate_http_token(&state).await
+    rotate_http_token(&state, &resolve_http_discovery_path(&app)?).await
 }
 
 /// Replaces the token in the keychain, the discovery file and the running server,
-/// or in none of them. The two that can fail come first. Should the keychain then
-/// refuse to take the old token back, the next launch uses the new one.
-async fn rotate_http_token(state: &McpHttpState) -> Result<McpHttpStatusDto, String> {
+/// or in none of them. While the server is off, there must be no discovery file. The
+/// two that can fail come first. Should the keychain then refuse to take the old token
+/// back, the next launch uses the new one.
+async fn rotate_http_token(
+    state: &McpHttpState,
+    discovery_path: &Path,
+) -> Result<McpHttpStatusDto, String> {
     let _turn = state.turn.lock().await;
     let (old, was_persisted) = ensure_token_loaded(state)?;
     let saved = if was_persisted {
@@ -1379,13 +1394,17 @@ async fn rotate_http_token(state: &McpHttpState) -> Result<McpHttpStatusDto, Str
     };
 
     let mut inner = state.inner.lock().unwrap();
-    if let Some(running) = &inner.running {
-        if let Err(err) = write_http_discovery_atomic(&running.discovery_path, running.port, &fresh) {
-            if persisted {
-                let _ = state.token_store.save(saved.as_ref().unwrap_or(&old));
-            }
-            return Err(err);
+    let proxy_told = match &inner.running {
+        Some(running) => write_http_discovery_atomic(&running.discovery_path, running.port, &fresh),
+        None => remove_http_discovery(discovery_path),
+    };
+    if let Err(err) = proxy_told {
+        if persisted {
+            let _ = state.token_store.save(saved.as_ref().unwrap_or(&old));
         }
+        return Err(err);
+    }
+    if let Some(running) = &inner.running {
         let mut auth = running.auth.lock().unwrap();
         auth.token_hex = fresh.clone();
         auth.token_persisted = persisted;
@@ -1670,6 +1689,10 @@ mod tests {
             start_http(&self.http, &self.bridge, self.paths(), self.port, allow_read, allow_write, false).await
         }
 
+        async fn rotate(&self) -> Result<McpHttpStatusDto, String> {
+            rotate_http_token(&self.http, &self.paths().http).await
+        }
+
         async fn set_permissions(&self, allow_read: bool, allow_write: bool) -> McpHttpStatusDto {
             let bridge = self.paths().bridge;
             set_http_permissions(&self.http, &self.bridge, bridge, allow_read, allow_write, false).await.unwrap()
@@ -1708,6 +1731,13 @@ mod tests {
             let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
             // Past the token check, a request fails only because no WebView is connected.
             call(self.port, token, &ping).await.0 != 401
+        }
+
+        /// As after a crash: nobody removed the file, and the process that wrote it is gone.
+        fn leave_a_file_behind(&self, token: &str) {
+            let file = json!({ "version": 1, "port": self.port, "pid": 1, "token": token });
+            fs::create_dir_all(&self.dir).unwrap();
+            fs::write(self.paths().http, file.to_string()).unwrap();
         }
 
         /// The Node CLI finds the write bridge through this file.
@@ -1844,7 +1874,7 @@ mod tests {
         };
         until(|| desktop.keychain.asked.load(Ordering::Relaxed)).await;
 
-        let changes = (rotate_http_token(&desktop.http), desktop.set_permissions(false, false));
+        let changes = (desktop.rotate(), desktop.set_permissions(false, false));
         let (rotated, _) = tokio::join!(changes.0, changes.1);
 
         rotated.unwrap();
@@ -1862,7 +1892,7 @@ mod tests {
         desktop.start(true, false).await.unwrap();
         let old = desktop.published_token();
 
-        let status = rotate_http_token(&desktop.http).await.unwrap();
+        let status = desktop.rotate().await.unwrap();
 
         let new = desktop.published_token();
         assert_ne!(new, old);
@@ -1884,7 +1914,7 @@ mod tests {
         assert_eq!(second.published_token(), token);
         stop_http(&second.http, &second.bridge);
         // What RFC 0008 advises when another program holds the port, so the server is off.
-        rotate_http_token(&second.http).await.unwrap();
+        second.rotate().await.unwrap();
 
         let third = Desktop::with_keychain(first.keychain.clone());
         third.start(true, false).await.unwrap();
@@ -1910,6 +1940,33 @@ mod tests {
         assert_eq!(next.published_token(), token);
     }
 
+    /// The proxy takes whoever holds the token in that file for myOKR.
+    #[tokio::test]
+    async fn rotating_while_the_server_is_off_takes_the_old_token_out_of_a_file_left_behind() {
+        let desktop = Desktop::new();
+        let (old, _) = ensure_token_loaded(&desktop.http).unwrap();
+        desktop.leave_a_file_behind(&old);
+
+        desktop.rotate().await.unwrap();
+
+        assert!(!desktop.paths().http.exists(), "the proxy still trusts {}", desktop.published_token());
+        assert_ne!(ensure_token_loaded(&desktop.http).unwrap().0, old);
+    }
+
+    #[tokio::test]
+    async fn a_rotation_that_cannot_remove_a_file_left_behind_keeps_the_old_token() {
+        let desktop = Desktop::new();
+        let (old, _) = ensure_token_loaded(&desktop.http).unwrap();
+        // Something that cannot be removed the way a file can, on every OS.
+        fs::create_dir_all(desktop.paths().http).unwrap();
+
+        let error = desktop.rotate().await.unwrap_err();
+
+        assert!(error.contains("old token"), "{error}");
+        assert_eq!(ensure_token_loaded(&desktop.http).unwrap().0, old);
+        assert_eq!(desktop.keychain.load(), Ok(Some(old)), "the next launch would use another token");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_rotation_the_proxy_cannot_be_told_about_leaves_the_old_token_working() {
@@ -1918,7 +1975,7 @@ mod tests {
         let old = desktop.published_token();
         desktop.refuse_file_writes();
 
-        let rotated = rotate_http_token(&desktop.http).await;
+        let rotated = desktop.rotate().await;
 
         assert!(rotated.is_err(), "Settings would say the token was rotated");
         assert_eq!(desktop.published_token(), old);
@@ -1936,7 +1993,7 @@ mod tests {
         first.keychain.set_locked(false);
         denied.refuse_file_writes();
 
-        rotate_http_token(&denied.http).await.unwrap_err();
+        denied.rotate().await.unwrap_err();
 
         assert_eq!(first.keychain.load(), Ok(Some(saved)), "no client set up before would get in again");
     }
@@ -1949,7 +2006,7 @@ mod tests {
         desktop.keychain.refuses_saves.store(true, Ordering::Relaxed);
 
         // Rotating only this session would bring the old token back at the next launch.
-        let error = rotate_http_token(&desktop.http).await.unwrap_err();
+        let error = desktop.rotate().await.unwrap_err();
 
         assert!(error.contains("The keychain is locked."), "{error}");
         assert!(error.contains("Allow myOKR to use the keychain"), "{error}");
@@ -1967,7 +2024,7 @@ mod tests {
         let session = denied.published_token();
         first.keychain.refuses_reads.store(false, Ordering::Relaxed);
 
-        let error = rotate_http_token(&denied.http).await.unwrap_err();
+        let error = denied.rotate().await.unwrap_err();
 
         assert!(error.contains("The keychain is locked."), "{error}");
         assert_eq!(denied.published_token(), session);
@@ -1983,7 +2040,7 @@ mod tests {
         let denied = first.next_launch_with_a_locked_keychain().await;
         let session = denied.published_token();
 
-        let error = rotate_http_token(&denied.http).await.unwrap_err();
+        let error = denied.rotate().await.unwrap_err();
 
         assert!(error.contains("Allow myOKR to use the keychain"), "{error}");
         assert_eq!(denied.published_token(), session);
@@ -1991,7 +2048,7 @@ mod tests {
 
         // The user allows it and presses the button again.
         first.keychain.set_locked(false);
-        rotate_http_token(&denied.http).await.unwrap();
+        denied.rotate().await.unwrap();
         let new = denied.published_token();
         let next = Desktop::with_keychain(first.keychain.clone());
         next.start(true, false).await.unwrap();
@@ -2011,7 +2068,7 @@ mod tests {
             desktop.start(true, false).await.unwrap();
             let old = desktop.published_token();
 
-            let status = rotate_http_token(&desktop.http).await.unwrap();
+            let status = desktop.rotate().await.unwrap();
 
             let new = desktop.published_token();
             assert!(!status.token_persisted);
@@ -2556,7 +2613,7 @@ mod tests {
         desktop.start(true, true).await.unwrap();
         let half_sent = desktop.begin(&create_task(1)).await;
 
-        rotate_http_token(&desktop.http).await.unwrap();
+        desktop.rotate().await.unwrap();
 
         assert_eq!(finish(half_sent).await.0, 401);
     }
