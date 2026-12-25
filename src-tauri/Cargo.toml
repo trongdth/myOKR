@@ -31,7 +31,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 tokio = { version = "1", features = ["net", "io-util", "sync", "time", "rt", "macros"] }
-hyper = { version = "1", features = ["server", "http1"] }
+hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "server", "http1"] }
 http = "1"
 http-body-util = "0.1"
@@ -42,6 +42,11 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "linux-
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The ones that keyring uses, to tell its errors apart.
+dbus = "0.9"
+dbus-secret-service = "4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

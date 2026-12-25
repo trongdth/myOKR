@@ -11,6 +11,7 @@ use tauri::{
 use tauri_plugin_notification::NotificationExt;
 
 mod mcp_bridge;
+mod mcp_http;
 
 #[derive(Default)]
 pub struct QuitState {
@@ -783,6 +784,7 @@ pub fn run() {
             app.manage(Arc::new(TimerState::default()));
             app.manage(Arc::new(QuitState::default()));
             app.manage(Arc::new(mcp_bridge::McpBridgeState::default()));
+            app.manage(Arc::new(mcp_http::McpHttpState::default()));
 
             #[cfg(all(target_os = "macos", not(test)))]
             macos_terminate_hook::install(app.handle());
@@ -837,7 +839,16 @@ pub fn run() {
             mcp_bridge::mcp_bridge_status,
             mcp_bridge::mcp_rotate_token,
             mcp_bridge::mcp_set_delete_enabled,
-            mcp_bridge::mcp_get_runtime_info
+            mcp_bridge::mcp_get_runtime_info,
+            mcp_http::mcp_http_webview_ready,
+            mcp_http::mcp_http_response,
+            mcp_http::mcp_http_status,
+            mcp_http::mcp_http_start,
+            mcp_http::mcp_http_stop,
+            mcp_http::mcp_http_set_permissions,
+            mcp_http::mcp_http_get_token,
+            mcp_http::mcp_http_rotate_token,
+            mcp_http::mcp_http_test_connection
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -861,6 +872,7 @@ pub fn run() {
                 }
             }
             RunEvent::Exit => {
+                mcp_http::shutdown_sync(app_handle);
                 mcp_bridge::shutdown_sync(app_handle);
             }
             _ => {}
@@ -876,11 +888,11 @@ mod tests {
     fn secure_keychain_commands_enforce_dropbox_allowlist() {
         assert!(is_allowed_keychain_key("dropbox_client_id"));
         assert!(is_allowed_keychain_key("dropbox_refresh_token"));
-        assert!(!is_allowed_keychain_key("mcp_bridge_token"));
+        assert!(!is_allowed_keychain_key("mcp_http_token"));
         assert!(!is_allowed_keychain_key("arbitrary_secret"));
-        assert!(secure_get("mcp_bridge_token".into()).is_none());
-        assert!(secure_set("mcp_bridge_token".into(), "x".into()).is_err());
-        assert!(secure_delete("mcp_bridge_token".into()).is_err());
+        assert!(secure_get("arbitrary_secret".into()).is_none());
+        assert!(secure_set("arbitrary_secret".into(), "x".into()).is_err());
+        assert!(secure_delete("arbitrary_secret".into()).is_err());
     }
 
     // The frontend's window-focus sync detects a missed `timer-complete`

@@ -2279,6 +2279,8 @@ version = "0.3.2"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "dbus",
+ "dbus-secret-service",
  "getrandom 0.3.4",
  "http",
  "http-body-util",

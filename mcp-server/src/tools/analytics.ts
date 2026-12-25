@@ -43,6 +43,7 @@ import {
   weekReviewState,
 } from '../../../src/lib/review-weeks';
 import { getDailyPomodoroBudget } from '../../../src/lib/today-focus-pure';
+import type { McpToolHost } from '../host';
 import {
   CAP_LONG_TEXT,
   CAP_ONE_CHANGE,
@@ -153,7 +154,7 @@ function formatReviewSummary(
   };
 }
 
-export function registerAnalyticsTools(server: McpServer): void {
+export function registerAnalyticsTools(server: McpServer, host: McpToolHost): void {
   server.registerTool(
     'analytics_get_focus_summary',
     {
@@ -167,7 +168,7 @@ export function registerAnalyticsTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ exists, message, state }, args) => {
+    withReadState(host, ({ exists, message, state }, args) => {
       const { todayISO, todayDate } = resolveToday(args.today);
       const targetCycle = resolvePlanCycle(state, todayDate, args.cycleId);
       const validHistory = aggregateHistoryByDate(state.history);
@@ -279,7 +280,7 @@ export function registerAnalyticsTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ exists, message, state }, args) => {
+    withReadState(host, ({ exists, message, state }, args) => {
       const { todayISO, todayDate } = resolveToday(args.today);
       const targetCycle = resolvePlanCycle(state, todayDate, args.cycleId);
 
@@ -450,7 +451,7 @@ export function registerAnalyticsTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ exists, message, state }, args) => {
+    withReadState(host, ({ exists, message, state }, args) => {
       const { todayISO } = resolveToday(args.today);
       const explicitCycle = requireCycleIfGiven(state.cycles, args.cycleId);
       const targetCycles = sortCyclesNewestFirst(explicitCycle ? [explicitCycle] : state.cycles);
@@ -539,7 +540,7 @@ export function registerAnalyticsTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ exists, message, state }, args) => {
+    withReadState(host, ({ exists, message, state }, args) => {
       const { todayISO } = resolveToday(args.today);
       const weekStart = args.weekStart ?? addDaysStr(weekStartOf(todayISO), -7);
       assertMonday(weekStart, 'weekStart');

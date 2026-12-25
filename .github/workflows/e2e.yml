@@ -25,24 +25,22 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.2.16
-
       - name: Typecheck pure helpers and MCP server
         run: npm run mcp:typecheck
 
       - name: Build and run MCP server tests
         run: npm run mcp:test
 
-  mcp-sidecar:
+  # The stdio proxy that ships inside the app for Claude Desktop. Its tests run
+  # the real binary over real pipes and sockets, which differ on each OS.
+  mcp-stdio:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, macos-latest, windows-latest]
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -53,16 +51,74 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
         with:
-          bun-version: 1.2.16
+          workspaces: src-tauri/mcp-stdio -> target
 
-      - name: Build and verify the standalone MCP sidecar
-        run: npm run mcp:sidecar:test
+      - name: Test the stdio proxy
+        run: cargo test --locked --manifest-path src-tauri/mcp-stdio/Cargo.toml
+
+      - name: Build the bundled stdio proxy
+        run: npm run mcp:stdio:build
+
+  # The local MCP server, its permission gates and the write bridge.
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-latest]
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Tauri system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            src-tauri/mcp-stdio -> target
+
+      # The app does not compile without the proxy it bundles.
+      - name: Build the bundled stdio proxy
+        run: npm run mcp:stdio:build
+
+      - name: Run the desktop app's Rust tests
+        if: runner.os != 'Windows'
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Check that the desktop app compiles
+        if: runner.os == 'Windows'
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml
+
+      # tauri-build gives its manifest to the app only. Without one, Windows does not start
+      # a test program that uses Tauri's dialogs (STATUS_ENTRYPOINT_NOT_FOUND).
+      - name: Run the desktop app's Rust tests on Windows
+        if: runner.os == 'Windows'
+        env:
+          RUSTFLAGS: -Clink-arg=/MANIFEST:EMBED -Clink-arg=/MANIFESTINPUT:${{ github.workspace }}\src-tauri\windows-tests.manifest
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 
   e2e:
     runs-on: ubuntu-22.04

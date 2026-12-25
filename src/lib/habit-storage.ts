@@ -15,6 +15,7 @@ import {
   normalizeSettings as normalizeSettingsCore,
   normalizeTask as normalizeTaskCore,
 } from './normalizers';
+import { assertIdIsFree } from './mcp-write-validation';
 import { parseDateKey, addDays, getLocalDateString, getMondayOf } from './date-utils';
 import {
   newHabit,
@@ -87,11 +88,12 @@ function storedHabits(list: unknown): Habit[] {
 /** Append a habit in place. The list is created only when absent; an id that is already stored is not added twice. */
 export async function addHabit(
   habit: Habit,
-  opts: { deadlineEpochMs?: number } = {},
+  opts: { refuseUsedId?: boolean; deadlineEpochMs?: number } = {},
 ): Promise<Habit[]> {
   let updated: Habit[] = [];
   await updateAutomergeDocWithDeadline('Add habit', (d) => {
     if (!Array.isArray(d.habits)) d.habits = [];
+    if (opts.refuseUsedId) assertIdIsFree(d.habits, habit.id, plainId, 'Habit');
     if (!d.habits.some((h) => plainId(h) === habit.id)) {
       d.habits.push(sanitizeForAutomerge(habit));
     }

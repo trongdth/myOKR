@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import type { McpToolHost } from '../host';
 import {
   DELETE_ANNOTATIONS,
   ToolInputError,
@@ -23,7 +24,7 @@ const completionModeSchema = z.enum([
 ]);
 const confidenceSchema = z.enum(['on_track', 'at_risk', 'off_track', 'not_set']);
 
-export function registerWritePlanTools(server: McpServer): void {
+export function registerWritePlanTools(server: McpServer, host: McpToolHost): void {
   server.registerTool(
     'plan_create_task',
     {
@@ -52,7 +53,7 @@ export function registerWritePlanTools(server: McpServer): void {
       },
       annotations: WRITE_ANNOTATIONS,
     },
-    withWriteBridge('plan_create_task'),
+    withWriteBridge(host, 'plan_create_task'),
   );
 
   server.registerTool(
@@ -130,7 +131,7 @@ export function registerWritePlanTools(server: McpServer): void {
       },
       annotations: WRITE_ANNOTATIONS,
     },
-    withWriteBridge('plan_update_task', (args) => {
+    withWriteBridge(host, 'plan_update_task', (args) => {
       const todoOpsTotal =
         (args.todoOps?.add?.length ?? 0) +
         (args.todoOps?.toggleIds?.length ?? 0) +
@@ -183,7 +184,7 @@ export function registerWritePlanTools(server: McpServer): void {
       },
       annotations: DELETE_ANNOTATIONS,
     },
-    withWriteBridge('plan_delete_task'),
+    withWriteBridge(host, 'plan_delete_task'),
   );
 
   server.registerTool(
@@ -202,7 +203,7 @@ export function registerWritePlanTools(server: McpServer): void {
         idempotentHint: true,
       },
     },
-    withWriteBridge('plan_create_cycle'),
+    withWriteBridge(host, 'plan_create_cycle'),
   );
 
   server.registerTool(
@@ -219,7 +220,7 @@ export function registerWritePlanTools(server: McpServer): void {
       },
       annotations: WRITE_ANNOTATIONS,
     },
-    withWriteBridge('plan_clone_cycle'),
+    withWriteBridge(host, 'plan_clone_cycle'),
   );
 
   server.registerTool(
@@ -235,7 +236,7 @@ export function registerWritePlanTools(server: McpServer): void {
       },
       annotations: DELETE_ANNOTATIONS,
     },
-    withWriteBridge('plan_delete_cycle'),
+    withWriteBridge(host, 'plan_delete_cycle'),
   );
 
   server.registerTool(
@@ -253,7 +254,7 @@ export function registerWritePlanTools(server: McpServer): void {
       },
       annotations: WRITE_ANNOTATIONS,
     },
-    withWriteBridge('plan_create_objective'),
+    withWriteBridge(host, 'plan_create_objective'),
   );
 
   server.registerTool(
@@ -270,7 +271,7 @@ export function registerWritePlanTools(server: McpServer): void {
       },
       annotations: WRITE_ANNOTATIONS,
     },
-    withWriteBridge('plan_update_objective', (args) => {
+    withWriteBridge(host, 'plan_update_objective', (args) => {
       if (args.title === undefined && args.description === undefined && args.reward === undefined) {
         throw new ToolInputError('Provide at least one of title, description, or reward.');
       }
@@ -293,7 +294,7 @@ export function registerWritePlanTools(server: McpServer): void {
       },
       annotations: DELETE_ANNOTATIONS,
     },
-    withWriteBridge('plan_delete_objective'),
+    withWriteBridge(host, 'plan_delete_objective'),
   );
 
   server.registerTool(
@@ -315,7 +316,7 @@ export function registerWritePlanTools(server: McpServer): void {
       },
       annotations: WRITE_ANNOTATIONS,
     },
-    withWriteBridge('plan_create_key_result', (args) => {
+    withWriteBridge(host, 'plan_create_key_result', (args) => {
       if (args.habitId !== undefined && args.completionMode !== 'habit') {
         throw new ToolInputError('habitId can only be set when completionMode is "habit".');
       }
@@ -346,7 +347,7 @@ export function registerWritePlanTools(server: McpServer): void {
       },
       annotations: WRITE_ANNOTATIONS,
     },
-    withWriteBridge('plan_update_key_result', (args) => {
+    withWriteBridge(host, 'plan_update_key_result', (args) => {
       const hasChange =
         args.title !== undefined ||
         args.targetValue !== undefined ||
@@ -376,6 +377,6 @@ export function registerWritePlanTools(server: McpServer): void {
       },
       annotations: DELETE_ANNOTATIONS,
     },
-    withWriteBridge('plan_delete_key_result'),
+    withWriteBridge(host, 'plan_delete_key_result'),
   );
 }

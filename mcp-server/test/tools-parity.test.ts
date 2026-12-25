@@ -21,6 +21,7 @@ import { computeCyclePaceSnapshot, computeWhyRows } from '../../src/lib/pace';
 import { computeWeekGlance } from '../../src/lib/review-insights';
 import { buildTodayList, getCompletedPomodorosToday } from '../../src/lib/today-focus-pure';
 import { clearLoaderCache } from '../src/loader';
+import { createNodeMcpHost } from '../src/node-host';
 import { createMyOkrMcpServer } from '../src/server';
 
 function makeParityFixture(): AppState {
@@ -426,7 +427,7 @@ async function setupClient(state: AppState) {
   process.env.MYOKR_DATA_PATH = dataPath;
   clearLoaderCache();
 
-  const server = createMyOkrMcpServer();
+  const server = createMyOkrMcpServer(createNodeMcpHost());
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'test-client', version: '1.0.0' }, { capabilities: {} });
 

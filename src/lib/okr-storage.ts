@@ -14,7 +14,7 @@ import { pickMonthCycle, resolveCurrentCycle, resolveTodayCycle } from './month-
 import { getExclusiveCycleForDate, getExclusiveCycleMondays } from './cycle-windows';
 import { addDaysStr, toLocalDateKey } from './pace';
 import { buildReflectPrompts, type ReviewInsightsInput } from './review-insights';
-import { WriteValidationError, resolveEntityId } from './mcp-write-validation';
+import { WriteValidationError, assertIdIsFree, resolveEntityId } from './mcp-write-validation';
 import {
   COMPLETION_MODE_HELPER,
   COMPLETION_MODE_META,
@@ -447,7 +447,7 @@ export async function deleteCycleInPlace(
 
     if ((cycle.year * 12 + cycle.month) <= currentMonthIdx) {
       throw new WriteValidationError(
-        `Cannot delete current or past cycle "${cycle.name}". Only future empty cycles can be deleted.`,
+        `Cannot delete current or past cycle "${resolvedId}". Only future empty cycles can be deleted.`,
         'CYCLE_NOT_FUTURE',
       );
     }
@@ -458,7 +458,7 @@ export async function deleteCycleInPlace(
       const activeTodayCycle = resolveTodayCycle(cycles, objectives, todayISO);
       if (activeTodayCycle?.id === resolvedId) {
         throw new WriteValidationError(
-          `Cannot delete cycle "${cycle.name}" because it is the active Day plan cycle for today's week.`,
+          `Cannot delete cycle "${resolvedId}" because it is the active Day plan cycle for today's week.`,
           'CYCLE_ACTIVE_TODAY',
         );
       }
@@ -466,7 +466,7 @@ export async function deleteCycleInPlace(
 
     if (objectives.some((o) => o.cycleId === resolvedId)) {
       throw new WriteValidationError(
-        `Cannot delete cycle "${cycle.name}" because it contains objectives.`,
+        `Cannot delete cycle "${resolvedId}" because it contains objectives.`,
         'CYCLE_NOT_EMPTY',
       );
     }
@@ -477,7 +477,7 @@ export async function deleteCycleInPlace(
     });
     if (hasReviews) {
       throw new WriteValidationError(
-        `Cannot delete cycle "${cycle.name}" because weekly reviews reference it.`,
+        `Cannot delete cycle "${resolvedId}" because weekly reviews reference it.`,
         'CYCLE_HAS_REVIEWS',
       );
     }
@@ -505,14 +505,7 @@ export async function createObjectiveInPlace(
     }
 
     const objs = listOf(d, 'objectives');
-    const existingIdx = objs.findIndex((o) => plainId(o) === objId);
-    if (existingIdx !== -1) {
-      const norm = normalizeObjective(objs[existingIdx], existingIdx);
-      if (norm) {
-        outObj = JSON.parse(JSON.stringify(norm));
-        return;
-      }
-    }
+    assertIdIsFree(objs, objId, plainId, 'Objective');
 
     const existingForCycle = storedObjectives(d).filter((o) => o.cycleId === resolvedCycleId);
     const order = Math.max(-1, ...existingForCycle.map((o) => o.order)) + 1;
@@ -597,7 +590,7 @@ export async function deleteObjectiveInPlace(
 
     if (childKrIds.length > 0 && !opts.cascadeKeyResults) {
       throw new WriteValidationError(
-        `Objective "${resolvedId}" still has ${childKrIds.length} key result(s). Pass cascadeKeyResults: true to delete the objective and its key results.`,
+        `Objective "${resolvedId}" still has key results. Pass cascadeKeyResults: true to delete the objective and its key results.`,
         'OBJECTIVE_HAS_KRS',
       );
     }
@@ -657,14 +650,7 @@ export async function createKeyResultInPlace(
     }
 
     const krs = listOf(d, 'keyResults');
-    const existingIdx = krs.findIndex((k) => plainId(k) === krId);
-    if (existingIdx !== -1) {
-      const norm = normalizeKeyResult(krs[existingIdx], existingIdx);
-      if (norm) {
-        outKr = JSON.parse(JSON.stringify(norm));
-        return;
-      }
-    }
+    assertIdIsFree(krs, krId, plainId, 'Key result');
 
     let resolvedHabitId: string | undefined;
     if (input.habitId !== undefined) {
@@ -741,7 +727,7 @@ export async function updateKeyResultInPlace(
 
     if (patch.currentValue !== undefined && nextMode !== 'manual') {
       throw new WriteValidationError(
-        `Cannot set currentValue directly on derived key result (mode "${nextMode}"). Link tasks or habit ticks instead.`,
+        `Cannot set currentValue directly on derived key result "${resolvedId}". Link tasks or habit ticks instead.`,
         'DERIVED_KR_READONLY',
       );
     }
@@ -1265,7 +1251,7 @@ export async function upsertReviewDraftInPlace(
         const isManual = kr.completionMode === 'manual' || !kr.completionMode;
         if (!isManual && patch.currentValue !== undefined) {
           throw new WriteValidationError(
-            `Cannot set manual currentValue for derived key result "${kr.title}" (${kr.completionMode}).`,
+            `Cannot set manual currentValue for derived key result "${kr.id}".`,
             'DERIVED_KR_READONLY',
           );
         }

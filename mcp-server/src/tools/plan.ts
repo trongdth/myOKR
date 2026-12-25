@@ -10,6 +10,7 @@ import {
   isTaskInCycle,
 } from '../../../src/lib/okr-pure';
 import { computeCyclePaceSnapshot, getCycleSpan, isCycleClosed } from '../../../src/lib/pace';
+import type { McpToolHost } from '../host';
 import {
   CAP_TEXT,
   CAP_TITLE,
@@ -38,7 +39,7 @@ const BUCKET_RANK: Record<string, number> = {
 const MAX_OBJECTIVES = 50;
 const MAX_KRS_PER_OBJ = 100;
 
-export function registerPlanTools(server: McpServer): void {
+export function registerPlanTools(server: McpServer, host: McpToolHost): void {
   server.registerTool(
     'plan_list_tasks',
     {
@@ -62,7 +63,7 @@ export function registerPlanTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ exists, message, state }, args) => {
+    withReadState(host, ({ exists, message, state }, args) => {
       if (args.cycleId !== undefined && args.cycleScope === 'all') {
         throw new ToolInputError('Cannot combine explicit cycleId with cycleScope="all"');
       }
@@ -215,7 +216,7 @@ export function registerPlanTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ state }, args) => {
+    withReadState(host, ({ state }, args) => {
       const task = state.tasks.find((t) => t.id === args.taskId);
       if (!task) {
         throw new ToolInputError(`Task not found: ${args.taskId}`);
@@ -290,7 +291,7 @@ export function registerPlanTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ exists, message, state }, args) => {
+    withReadState(host, ({ exists, message, state }, args) => {
       const { todayISO, todayDate } = resolveToday(args.today);
       const currentPlanCycle = resolvePlanCycle(state, todayDate);
       const todayFocusCycle = resolveTodayCycle(state.cycles, state.objectives, todayISO);
@@ -360,7 +361,7 @@ export function registerPlanTools(server: McpServer): void {
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withReadState(({ exists, message, state }, args) => {
+    withReadState(host, ({ exists, message, state }, args) => {
       const { todayISO, todayDate } = resolveToday(args.today);
       const targetCycle = resolvePlanCycle(state, todayDate, args.cycleId);
 

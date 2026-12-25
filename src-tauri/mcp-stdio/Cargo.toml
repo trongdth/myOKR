@@ -1,0 +1,26 @@
+[package]
+name = "myokr-mcp-stdio"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight stdio-to-loopback-HTTP MCP proxy for Claude Desktop"
+
+# Intentionally console subsystem on Windows (no windows_subsystem = "windows")
+# so redirected stdin/stdout pipes from Claude Desktop always work reliably.
+# Intentionally zero Tauri, AppKit, WebKit, tokio, hyper, or TLS dependencies.
+
+[workspace]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Only for proving the loopback peer is myOKR before it is sent the access token.
+getrandom = "0.3"
+hmac = "0.12"
+sha2 = "0.10"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

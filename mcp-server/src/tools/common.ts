@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { z } from 'zod';
 import { getExclusiveCycleForDate } from '../../../src/lib/cycle-windows';
 import { getLocalDateString, parseDateKey, parseIsoDateParts } from '../../../src/lib/date-utils';
@@ -9,8 +8,7 @@ import { cycleDisplayName } from '../../../src/lib/okr-pure';
 import { addDaysStr, toLocalDateKey } from '../../../src/lib/pace';
 import { weekStartOf } from '../../../src/lib/review-nudge';
 import { weekReviewState, type WeekReviewState } from '../../../src/lib/review-weeks';
-import { BridgeHttpError, BridgeUnavailableError, callBridgeWrite } from '../bridge-client';
-import { LoaderError, clearLoaderCache, loadMyOkrState, type LoadedStateResult } from '../loader';
+import { McpHostError, type LoadedStateResult, type McpToolHost } from '../host';
 
 export const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -101,9 +99,11 @@ export function capText(raw: string, maxChars = CAP_TITLE): string {
   return truncateText(raw, maxChars).text;
 }
 
+const utf8Encoder = new TextEncoder();
+
 export function jsonResult(payload: unknown) {
   const text = JSON.stringify(payload);
-  if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) {
+  if (utf8Encoder.encode(text).byteLength > MAX_RESPONSE_BYTES) {
     throw new ToolInputError(
       'Response exceeds 200 KiB size budget. Narrow your query with cycleId, status, limit/offset, or a smaller notesMaxChars.',
     );
@@ -122,14 +122,14 @@ export function errorResult(message: string) {
 
 export type ReadHandler<TArgs> = (loaded: LoadedStateResult, args: TArgs) => unknown | Promise<unknown>;
 
-export function withReadState<TArgs>(fn: ReadHandler<TArgs>) {
+export function withReadState<TArgs>(host: McpToolHost, fn: ReadHandler<TArgs>) {
   return async (args: TArgs) => {
     try {
-      const loaded = await loadMyOkrState();
+      const loaded = await host.loadState();
       const payload = await fn(loaded, args);
       return jsonResult(payload);
     } catch (err) {
-      if (err instanceof ToolInputError || err instanceof LoaderError) {
+      if (err instanceof ToolInputError || err instanceof McpHostError) {
         return errorResult(err.message);
       }
       const msg = err instanceof Error ? err.message : String(err);
@@ -139,6 +139,7 @@ export function withReadState<TArgs>(fn: ReadHandler<TArgs>) {
 }
 
 export function withWriteBridge<TArgs extends { idempotencyKey?: string }>(
+  host: McpToolHost,
   op: string,
   mapParams: (args: TArgs) => unknown = (args) => {
     const { idempotencyKey: _ignored, ...rest } = args;
@@ -147,17 +148,13 @@ export function withWriteBridge<TArgs extends { idempotencyKey?: string }>(
 ) {
   return async (args: TArgs) => {
     try {
-      const idempotencyKey = args.idempotencyKey ?? crypto.randomUUID();
+      const idempotencyKey = args.idempotencyKey ?? globalThis.crypto.randomUUID();
       const params = mapParams(args);
-      const payload = await callBridgeWrite(op, params, idempotencyKey);
-      clearLoaderCache();
+      const payload = await host.executeWrite(op, params, idempotencyKey);
+      host.clearReadCache?.();
       return jsonResult(payload);
     } catch (err) {
-      if (
-        err instanceof ToolInputError
-        || err instanceof BridgeUnavailableError
-        || err instanceof BridgeHttpError
-      ) {
+      if (err instanceof ToolInputError || err instanceof McpHostError) {
         return errorResult(err.message);
       }
       const msg = err instanceof Error ? err.message : String(err);

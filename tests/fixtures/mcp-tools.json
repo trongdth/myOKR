@@ -1,0 +1,38 @@
+{
+  "read": [
+    "focus_get_day_plan",
+    "focus_list_habits",
+    "plan_list_tasks",
+    "plan_get_task",
+    "plan_list_cycles",
+    "plan_list_objectives",
+    "analytics_get_focus_summary",
+    "analytics_get_cycle_pace",
+    "analytics_list_weekly_reviews",
+    "analytics_get_week_review_context"
+  ],
+  "write": [
+    "focus_update_day_plan",
+    "focus_create_habit",
+    "focus_update_habit",
+    "focus_set_habit_tick",
+    "plan_create_task",
+    "plan_update_task",
+    "plan_create_cycle",
+    "plan_clone_cycle",
+    "plan_create_objective",
+    "plan_update_objective",
+    "plan_create_key_result",
+    "plan_update_key_result",
+    "analytics_save_review_draft",
+    "analytics_link_unlinked_tasks"
+  ],
+  "delete": [
+    "focus_delete_habit",
+    "plan_delete_task",
+    "plan_delete_cycle",
+    "plan_delete_objective",
+    "plan_delete_key_result",
+    "analytics_delete_review_draft"
+  ]
+}
