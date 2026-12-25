@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -165,7 +165,7 @@ struct HttpAuthAndPerms {
 enum DeleteAuthority {
     Bridge(Arc<McpBridgeState>),
     #[cfg(test)]
-    Fixed(Arc<std::sync::atomic::AtomicBool>),
+    Fixed(Arc<AtomicBool>),
 }
 
 impl DeleteAuthority {
@@ -1078,14 +1078,15 @@ async fn run_public_accept_loop(
                 tauri::async_runtime::spawn(async move {
                     let _permit = permit;
                     let io = TokioIo::new(stream);
+                    let is_first = AtomicBool::new(true);
                     let service = service_fn(move |req: Request<Incoming>| {
                         let c = cfg_clone.clone();
+                        // After the proof the proxy sends its request on this same
+                        // connection. Anything but a first hello ends it.
+                        let is_first_hello = is_first.swap(false, Ordering::Relaxed) && is_hello(&req);
                         async move {
-                            // After a proof the proxy sends its request on this same
-                            // connection. Everything else is one request per connection.
-                            let is_hello = is_hello(&req);
                             let mut resp = handle_public_http_request(req, c, client).await;
-                            if !(is_hello && resp.status() == StatusCode::OK) {
+                            if !(is_first_hello && resp.status() == StatusCode::OK) {
                                 resp.headers_mut().insert(
                                     http::header::CONNECTION,
                                     http::HeaderValue::from_static("close"),
@@ -1572,7 +1573,6 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::process::{Command, Stdio};
-    use std::sync::atomic::AtomicBool;
     use tauri::ipc::InvokeResponseBody;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -2474,6 +2474,23 @@ mod tests {
         let (status, head, _) = read_raw_response(&mut stream).await;
         assert_eq!(status, 200);
         assert!(head.contains("connection: close"), "only a hello keeps the connection open:\n{head}");
+    }
+
+    #[tokio::test]
+    async fn a_second_hello_ends_the_connection() {
+        let (port, _, _server) = serve(|_| {}).await;
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let hello = format!("GET /v1/hello?nonce=00112233445566778899aabbccddeeff HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+
+        stream.write_all(hello.as_bytes()).await.unwrap();
+        let (status, head, _) = read_raw_response(&mut stream).await;
+        assert_eq!(status, 200);
+        assert!(!head.contains("connection: close"), "{head}");
+
+        stream.write_all(hello.as_bytes()).await.unwrap();
+        let (_, head, _) = read_raw_response(&mut stream).await;
+        assert!(head.contains("connection: close"), "{head}");
+        assert_eq!(stream.read(&mut [0; 1]).await.unwrap(), 0, "the server hangs up");
     }
 
     /// One sample of each kind of message Rust and the WebView exchange. The
