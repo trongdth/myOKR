@@ -621,7 +621,7 @@ fn while_myokr_is_closed_whoever_waits_gets_an_answer_and_nobody_else() {
 }
 
 #[test]
-fn a_request_too_big_for_myokr_is_refused_by_its_id_and_the_next_one_still_runs() {
+fn a_request_too_big_for_myokr_is_refused_and_the_next_one_still_runs() {
     let shared = token(TOKEN);
     let (port, _) = fake_app(shared.clone(), shared, |req| Answer::Json(result(&req.message)));
     let discovery = Discovery::new(port, TOKEN);
@@ -632,15 +632,22 @@ fn a_request_too_big_for_myokr_is_refused_by_its_id_and_the_next_one_still_runs(
         format!("{start}{}{end}", "x".repeat(size - start.len() - end.len()))
     };
 
+    // The proxy looks for the id in the first 4 MiB only. A longer one gets an answer without it.
     let replies = run_proxy(
         &discovery.file,
-        &[request(1, 262_145), request(2, 4 << 20), request(3, 5 << 20), request(4, 262_144)],
+        &[
+            request(1, 262_145),
+            request(2, 4 << 20),
+            request(3, (4 << 20) + 1),
+            request(3, 5 << 20),
+            request(4, 262_144),
+        ],
     );
 
-    assert_eq!(replies.len(), 4, "{replies:?}");
-    for (reply, id) in replies.iter().zip(1..=3) {
+    assert_eq!(replies.len(), 5, "{replies:?}");
+    for (reply, id) in replies.iter().zip([json!(1), json!(2), Value::Null, Value::Null]) {
         assert_eq!(reply["id"], id);
         assert!(reply["error"]["message"].as_str().unwrap().contains("256 KB"));
     }
-    assert_eq!(replies[3], result(&create_task_call(4)));
+    assert_eq!(replies[4], result(&create_task_call(4)));
 }

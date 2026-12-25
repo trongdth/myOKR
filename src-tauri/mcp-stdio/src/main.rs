@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 use sha2::Sha256;
 
 const MAX_REQUEST_BYTES: usize = 262_144; // what the app accepts: 256 KB
+// Far more than that, to find the id of a request that is too big: clients put it last.
+const MAX_LINE_BYTES: u64 = 4 * 1024 * 1024; // 4 MiB
 const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
 const MAX_HTTP_HEAD_BYTES: u64 = 16 * 1024;
 const MAX_HELLO_BYTES: usize = 1024;
@@ -432,10 +434,18 @@ fn run_proxy_loop<R: BufRead, W: Write>(
     writer: &mut W,
     disc_path: &PathBuf,
 ) -> io::Result<()> {
-    let mut line = Vec::new();
-    while reader.read_until(b'\n', &mut line)? > 0 {
+    loop {
+        let mut line = Vec::new();
+        let read = reader.by_ref().take(MAX_LINE_BYTES).read_until(b'\n', &mut line)?;
+        if read == 0 {
+            return Ok(());
+        }
+        let is_cut_off = read as u64 == MAX_LINE_BYTES && !line.ends_with(b"\n");
+        if is_cut_off {
+            reader.skip_until(b'\n')?;
+        }
         let request = line.trim_ascii();
-        if request.len() > MAX_REQUEST_BYTES {
+        if is_cut_off || request.len() > MAX_REQUEST_BYTES {
             write_failure(writer, request, -32600, TOO_LARGE_MSG)?;
         } else if !request.is_empty() {
             match forward_line(disc_path, request) {
@@ -444,9 +454,7 @@ fn run_proxy_loop<R: BufRead, W: Write>(
                 Err((code, msg)) => write_failure(writer, request, code, &msg)?,
             }
         }
-        line.clear();
     }
-    Ok(())
 }
 
 fn main() {
