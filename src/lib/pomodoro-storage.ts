@@ -276,7 +276,7 @@ export async function assignTaskKeyResults(
       if (opts.onlyUnlinkedForCycleId && currentKrId && cycleKrIds.has(currentKrId) && currentKrId !== resolvedKrId) {
         if (opts.strict) {
           throw new WriteValidationError(
-            `Task "${resolvedTaskId}" is already linked to key result "${currentKrId}" in cycle "${opts.onlyUnlinkedForCycleId}".`,
+            `Task "${resolvedTaskId}" is already linked to a key result in cycle "${opts.onlyUnlinkedForCycleId}".`,
             'ALREADY_LINKED',
           );
         }
@@ -475,7 +475,7 @@ export async function updateTaskInPlace(
       const currentUpdatedAt = plainStr(raw.updatedAt);
       if (currentUpdatedAt !== opts.expectedUpdatedAt) {
         throw new WriteValidationError(
-          `Task "${resolvedId}" was modified concurrently (expected updatedAt="${opts.expectedUpdatedAt}", actual="${currentUpdatedAt}").`,
+          `Task "${resolvedId}" was modified concurrently: its updatedAt is not "${opts.expectedUpdatedAt}". Read it again before changing it.`,
           'CONFLICT',
         );
       }
@@ -656,7 +656,7 @@ export async function deleteTaskInPlace(
       });
       if (completedPomos > 0 || hasSessionInHistory) {
         throw new WriteValidationError(
-          `Cannot delete task "${resolvedId}" because it has logged Pomodoro focus history (${completedPomos} pomodoros). Complete or unlink it instead so derived KR progress and past weekly reviews stay intact.`,
+          `Cannot delete task "${resolvedId}" because it has logged Pomodoro focus history. Complete or unlink it instead so derived KR progress and past weekly reviews stay intact.`,
           'TASK_HAS_HISTORY',
         );
       }

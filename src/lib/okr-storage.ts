@@ -590,7 +590,7 @@ export async function deleteObjectiveInPlace(
 
     if (childKrIds.length > 0 && !opts.cascadeKeyResults) {
       throw new WriteValidationError(
-        `Objective "${resolvedId}" still has ${childKrIds.length} key result(s). Pass cascadeKeyResults: true to delete the objective and its key results.`,
+        `Objective "${resolvedId}" still has key results. Pass cascadeKeyResults: true to delete the objective and its key results.`,
         'OBJECTIVE_HAS_KRS',
       );
     }
@@ -727,7 +727,7 @@ export async function updateKeyResultInPlace(
 
     if (patch.currentValue !== undefined && nextMode !== 'manual') {
       throw new WriteValidationError(
-        `Cannot set currentValue directly on derived key result (mode "${nextMode}"). Link tasks or habit ticks instead.`,
+        `Cannot set currentValue directly on derived key result "${resolvedId}". Link tasks or habit ticks instead.`,
         'DERIVED_KR_READONLY',
       );
     }
@@ -1251,7 +1251,7 @@ export async function upsertReviewDraftInPlace(
         const isManual = kr.completionMode === 'manual' || !kr.completionMode;
         if (!isManual && patch.currentValue !== undefined) {
           throw new WriteValidationError(
-            `Cannot set manual currentValue for derived key result "${kr.id}" (${kr.completionMode}).`,
+            `Cannot set manual currentValue for derived key result "${kr.id}".`,
             'DERIVED_KR_READONLY',
           );
         }

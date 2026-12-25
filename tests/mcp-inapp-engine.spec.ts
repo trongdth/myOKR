@@ -53,7 +53,11 @@ async function seedStoredTexts(page: Page) {
       d.cycles = [cycle('c-jan', 0), cycle('c-feb', 1), cycle('c-mar', 2), cycle('c-apr', 3), cycle('c-jun', 5)];
       d.objectives = [objective('o-jan', 'c-jan'), objective('o-empty', 'c-jan'), objective('o-mar', 'c-mar')];
       d.keyResults = [keyResult('k-manual', 'manual'), keyResult('k-derived', 'focus_pomodoros'), keyResult('k-old', 'manual')];
-      d.tasks = [task('t-1'), task('t-old'), { ...task('t-focused'), completedPomodoros: 1 }];
+      d.tasks = [
+        task('t-1'), task('t-old'),
+        { ...task('t-focused'), completedPomodoros: 1 },
+        { ...task('t-linked'), keyResultId: 'k-derived' },
+      ];
       d.habits = [habit('h-1'), habit('h-old')];
       d.reviews = [review('r-apr', 'c-apr', '2026-04-06', '2026-04-12'), review('r-draft', 'c-jan', '2026-01-12', '2026-01-18')];
     });
@@ -217,28 +221,53 @@ test.describe('In-app MCP engine', () => {
     expect((await callTool(page, 'plan_get_task', { taskId: 't-1' }, silent)).isError).toBe(true);
   });
 
-  test('a refused write explains itself without naming what myOKR stores', async ({ page }) => {
+  test('a refused write explains itself without showing what myOKR stores', async ({ page }) => {
     const refusals: Array<[string, Record<string, unknown>, string]> = [
       ['plan_delete_cycle', { cycleId: 'c-jan', confirm: true }, 'current or past cycle "c-jan"'],
       ['plan_delete_cycle', { cycleId: 'c-feb', confirm: true }, 'cycle "c-feb" because it is the active Day plan cycle'],
       ['plan_delete_cycle', { cycleId: 'c-mar', confirm: true }, 'cycle "c-mar" because it contains objectives'],
       ['plan_delete_cycle', { cycleId: 'c-apr', confirm: true }, 'cycle "c-apr" because weekly reviews reference it'],
       ['plan_clone_cycle', { sourceCycleId: 'c-jan', targetMonth: 2, targetYear: 2026 }, 'already has goals in cycle "c-mar"'],
-      ['plan_delete_objective', { objectiveId: 'o-jan', confirm: true }, 'Objective "o-jan" still has 3 key result(s)'],
+      ['plan_delete_objective', { objectiveId: 'o-jan', confirm: true }, 'Objective "o-jan" still has key results'],
       ['plan_delete_task', { taskId: 't-focused', confirm: true }, 'task "t-focused" because it has logged Pomodoro focus history'],
+      ['plan_update_task', { taskId: 't-1', title: 'Call', expectedUpdatedAt: '2025-12-31' }, 'Task "t-1" was modified concurrently'],
+      ['plan_update_key_result', { keyResultId: 'k-derived', currentValue: 4 }, 'derived key result "k-derived"'],
       [
         'analytics_save_review_draft',
         { weekStart: '2026-01-12', entries: [{ keyResultId: 'k-derived', currentValue: 4 }] },
         'derived key result "k-derived"',
       ],
+      [
+        'analytics_link_unlinked_tasks',
+        { cycleId: 'c-jan', assignments: { 't-linked': 'k-manual' } },
+        'Task "t-linked" is already linked to a key result in cycle "c-jan"',
+      ],
     ];
+    const refuseAll = async () => {
+      const texts: string[] = [];
+      for (const [name, args, reason] of refusals) {
+        const reply = await callTool(page, name, args, WRITE_ONLY);
+        expect.soft(reply.isError, reply.text).toBe(true);
+        expect.soft(reply.text).toContain(reason);
+        expect.soft(reply.raw).not.toContain(STORED);
+        texts.push(reply.text);
+      }
+      return texts;
+    };
+    const before = await refuseAll();
 
-    for (const [name, args, reason] of refusals) {
-      const reply = await callTool(page, name, args, WRITE_ONLY);
-      expect.soft(reply.isError, reply.text).toBe(true);
-      expect.soft(reply.text).toContain(reason);
-      expect.soft(reply.raw).not.toContain(STORED);
-    }
+    // Dates, counts, modes and links are stored too. None of them may show.
+    await page.evaluate(() => window.__updateAutomergeDoc!('Change', (d: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const find = (list: any[], id: string) => list.find((item) => item.id === id);
+      find(d.tasks, 't-1').updatedAt = '2026-01-20T08:00:00.000Z';
+      find(d.tasks, 't-focused').completedPomodoros = 4;
+      find(d.tasks, 't-linked').keyResultId = 'k-old';
+      find(d.keyResults, 'k-derived').completionMode = 'completed_tasks';
+      d.keyResults.push({ ...JSON.parse(JSON.stringify(find(d.keyResults, 'k-old'))), id: 'k-more' });
+    }));
+
+    expect(await refuseAll()).toEqual(before);
   });
 
   // Rust's own test sends these samples from its side, so the two halves cannot drift apart.
