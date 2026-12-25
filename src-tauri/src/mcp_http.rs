@@ -264,20 +264,34 @@ fn validate_port(port: u16) -> Result<u16, String> {
 
 /// Where the access token outlives the app. The OS keychain, except in tests.
 trait TokenStore: Send + Sync {
-    /// `Ok(None)` only if no token was ever saved. A locked store is an error.
-    fn load(&self) -> Result<Option<String>, String>;
+    /// `Ok(None)` only if no token was ever saved.
+    fn load(&self) -> Result<Option<String>, LoadError>;
     fn save(&self, token: &str) -> Result<(), String>;
+}
+
+/// Why the keychain shows no token.
+#[derive(Debug, PartialEq)]
+enum LoadError {
+    /// This computer has no keychain, so it holds no token either.
+    NoKeychain,
+    /// It is locked or the user said no. It may hold a token.
+    Refused(String),
 }
 
 struct Keychain;
 
 impl TokenStore for Keychain {
-    fn load(&self) -> Result<Option<String>, String> {
+    fn load(&self) -> Result<Option<String>, LoadError> {
         let entry = keyring::Entry::new("myokr", HTTP_TOKEN_KEYCHAIN_KEY);
         match entry.and_then(|entry| entry.get_password()) {
             Ok(token) => Ok(Some(token)),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(err) => Err(err.to_string()),
+            // What Linux says when no keychain service runs. macOS and Windows always have
+            // a keychain, and say the same when the user refuses.
+            Err(keyring::Error::PlatformFailure(_)) if cfg!(target_os = "linux") => {
+                Err(LoadError::NoKeychain)
+            }
+            Err(err) => Err(LoadError::Refused(err.to_string())),
         }
     }
 
@@ -1341,14 +1355,24 @@ pub async fn mcp_http_rotate_token(
 async fn rotate_http_token(state: &McpHttpState) -> Result<McpHttpStatusDto, String> {
     let _turn = state.turn.lock().await;
     let (old, was_persisted) = ensure_token_loaded(state)?;
-    // A keychain that did not show its token at launch may still hold another one.
-    let hidden = if was_persisted { None } else { state.token_store.load().ok().flatten() };
+    let saved = if was_persisted {
+        Some(old.clone())
+    } else {
+        // A keychain that did not show its token at launch may still hold another one.
+        match state.token_store.load() {
+            Ok(saved) => saved,
+            Err(LoadError::NoKeychain) => None,
+            Err(LoadError::Refused(err)) => {
+                return Err(format!("The OS keychain did not let myOKR in ({err}). It may hold an earlier token, which would work again after the next launch. Allow myOKR to use the keychain, then rotate the token again."));
+            }
+        }
+    };
     let fresh = bytes_to_hex(&random_bytes::<32>()?);
     let persisted = match state.token_store.save(&fresh) {
         Ok(()) => true,
-        // The keychain still holds the old token and would bring it back at the next launch.
-        Err(err) if was_persisted => {
-            return Err(format!("The OS keychain did not save the new token: {err}"));
+        // The next launch would bring back the token that the keychain still holds.
+        Err(err) if saved.is_some() => {
+            return Err(format!("The OS keychain did not save the new token ({err}). Allow myOKR to use the keychain, then rotate the token again."));
         }
         // No usable keychain. Like the token before it, the new one lasts for this session.
         Err(_) => false,
@@ -1358,7 +1382,7 @@ async fn rotate_http_token(state: &McpHttpState) -> Result<McpHttpStatusDto, Str
     if let Some(running) = &inner.running {
         if let Err(err) = write_http_discovery_atomic(&running.discovery_path, running.port, &fresh) {
             if persisted {
-                let _ = state.token_store.save(hidden.as_ref().unwrap_or(&old));
+                let _ = state.token_store.save(saved.as_ref().unwrap_or(&old));
             }
             return Err(err);
         }
@@ -1541,28 +1565,43 @@ mod tests {
         }
     }
 
-    /// A keychain in memory that can be told to refuse every save.
+    /// A keychain in memory that can be told to refuse reads or saves, or to be missing.
     #[derive(Clone, Default)]
     struct FakeKeychain {
         saved: Arc<Mutex<Option<String>>>,
-        fails: Arc<AtomicBool>,
         refuses_reads: Arc<AtomicBool>,
+        refuses_saves: Arc<AtomicBool>,
+        /// As on a Linux computer without a keychain, where both of them fail.
+        missing: Arc<AtomicBool>,
         prompt: Duration,
         asked: Arc<AtomicBool>,
     }
 
+    impl FakeKeychain {
+        fn set_locked(&self, locked: bool) {
+            self.refuses_reads.store(locked, Ordering::Relaxed);
+            self.refuses_saves.store(locked, Ordering::Relaxed);
+        }
+    }
+
     impl TokenStore for FakeKeychain {
-        fn load(&self) -> Result<Option<String>, String> {
+        fn load(&self) -> Result<Option<String>, LoadError> {
             self.asked.store(true, Ordering::Relaxed);
             std::thread::sleep(self.prompt);
+            if self.missing.load(Ordering::Relaxed) {
+                return Err(LoadError::NoKeychain);
+            }
             if self.refuses_reads.load(Ordering::Relaxed) {
-                return Err("The user denied access.".into());
+                return Err(LoadError::Refused("The user denied access.".into()));
             }
             Ok(self.saved.lock().unwrap().clone())
         }
 
         fn save(&self, token: &str) -> Result<(), String> {
-            if self.fails.load(Ordering::Relaxed) {
+            if self.missing.load(Ordering::Relaxed) {
+                return Err("There is no keychain.".into());
+            }
+            if self.refuses_saves.load(Ordering::Relaxed) {
                 return Err("The keychain is locked.".into());
             }
             *self.saved.lock().unwrap() = Some(token.to_string());
@@ -1617,6 +1656,14 @@ mod tests {
                 http: self.dir.join(HTTP_DISCOVERY_FILENAME),
                 bridge: self.dir.join("mcp-bridge.json"),
             }
+        }
+
+        /// The keychain then stays locked.
+        async fn next_launch_with_a_locked_keychain(&self) -> Self {
+            self.keychain.set_locked(true);
+            let next = Self::with_keychain(self.keychain.clone());
+            next.start(true, false).await.unwrap();
+            next
         }
 
         async fn start(&self, allow_read: bool, allow_write: bool) -> Result<McpHttpStatusDto, String> {
@@ -1885,10 +1932,8 @@ mod tests {
         let first = Desktop::new();
         first.start(true, false).await.unwrap();
         let saved = first.published_token();
-        first.keychain.refuses_reads.store(true, Ordering::Relaxed);
-        let denied = Desktop::with_keychain(first.keychain.clone());
-        denied.start(true, false).await.unwrap();
-        first.keychain.refuses_reads.store(false, Ordering::Relaxed);
+        let denied = first.next_launch_with_a_locked_keychain().await;
+        first.keychain.set_locked(false);
         denied.refuse_file_writes();
 
         rotate_http_token(&denied.http).await.unwrap_err();
@@ -1901,28 +1946,77 @@ mod tests {
         let desktop = Desktop::new();
         desktop.start(true, false).await.unwrap();
         let old = desktop.published_token();
-        desktop.keychain.fails.store(true, Ordering::Relaxed);
+        desktop.keychain.refuses_saves.store(true, Ordering::Relaxed);
 
         // Rotating only this session would bring the old token back at the next launch.
         let error = rotate_http_token(&desktop.http).await.unwrap_err();
 
         assert!(error.contains("The keychain is locked."), "{error}");
+        assert!(error.contains("Allow myOKR to use the keychain"), "{error}");
         assert_eq!(desktop.published_token(), old);
         assert!(desktop.accepts(&old).await);
     }
 
+    /// The keychain could not be read at launch, so clients have a token for this session.
+    /// It can be read again by now, but still takes no new token.
+    #[tokio::test]
+    async fn a_rotation_is_refused_if_a_saved_token_would_come_back_at_the_next_launch() {
+        let first = Desktop::new();
+        first.start(true, false).await.unwrap();
+        let denied = first.next_launch_with_a_locked_keychain().await;
+        let session = denied.published_token();
+        first.keychain.refuses_reads.store(false, Ordering::Relaxed);
+
+        let error = rotate_http_token(&denied.http).await.unwrap_err();
+
+        assert!(error.contains("The keychain is locked."), "{error}");
+        assert_eq!(denied.published_token(), session);
+        assert!(denied.accepts(&session).await);
+    }
+
+    /// myOKR cannot know then whether a saved token would come back at the next launch.
+    #[tokio::test]
+    async fn a_token_is_not_rotated_until_the_keychain_lets_myokr_in() {
+        let first = Desktop::new();
+        first.start(true, false).await.unwrap();
+        let old = first.published_token();
+        let denied = first.next_launch_with_a_locked_keychain().await;
+        let session = denied.published_token();
+
+        let error = rotate_http_token(&denied.http).await.unwrap_err();
+
+        assert!(error.contains("Allow myOKR to use the keychain"), "{error}");
+        assert_eq!(denied.published_token(), session);
+        assert!(denied.accepts(&session).await);
+
+        // The user allows it and presses the button again.
+        first.keychain.set_locked(false);
+        rotate_http_token(&denied.http).await.unwrap();
+        let new = denied.published_token();
+        let next = Desktop::with_keychain(first.keychain.clone());
+        next.start(true, false).await.unwrap();
+        assert_eq!(next.published_token(), new);
+        assert!(!next.accepts(&old).await);
+    }
+
     #[tokio::test]
     async fn without_a_keychain_the_token_can_still_be_rotated_for_this_session() {
-        let desktop = Desktop::new();
-        desktop.keychain.fails.store(true, Ordering::Relaxed);
-        desktop.start(true, false).await.unwrap();
-        let old = desktop.published_token();
+        let missing = FakeKeychain::default();
+        missing.missing.store(true, Ordering::Relaxed);
+        let never_took_a_token = FakeKeychain::default();
+        never_took_a_token.refuses_saves.store(true, Ordering::Relaxed);
 
-        let status = rotate_http_token(&desktop.http).await.unwrap();
+        for keychain in [missing, never_took_a_token] {
+            let desktop = Desktop::with_keychain(keychain);
+            desktop.start(true, false).await.unwrap();
+            let old = desktop.published_token();
 
-        let new = desktop.published_token();
-        assert!(!status.token_persisted);
-        assert!(desktop.accepts(&new).await && !desktop.accepts(&old).await);
+            let status = rotate_http_token(&desktop.http).await.unwrap();
+
+            let new = desktop.published_token();
+            assert!(!status.token_persisted);
+            assert!(desktop.accepts(&new).await && !desktop.accepts(&old).await);
+        }
     }
 
     #[test]
