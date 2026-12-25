@@ -1152,8 +1152,9 @@ pub fn mcp_read_response(state: State<'_, Arc<McpBridgeState>>, response: Bridge
 pub async fn mcp_bridge_start(
     app: AppHandle,
     state: State<'_, Arc<McpBridgeState>>,
+    http_state: State<'_, Arc<crate::mcp_http::McpHttpState>>,
 ) -> Result<BridgeStatusDto, String> {
-    start_bridge_at(resolve_bridge_path(&app)?, &state).await
+    crate::mcp_http::open_write_bridge(&http_state, &state, resolve_bridge_path(&app)?).await
 }
 
 pub(crate) async fn start_bridge_at(

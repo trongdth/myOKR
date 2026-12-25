@@ -287,8 +287,10 @@ async function initialize(): Promise<void> {
     try {
       bridge = await invoke<McpBridgeStatus>('mcp_bridge_start');
     } catch (err) {
-      error = `Could not start the local write bridge: ${errorMessage(err)}`;
       bridge = (await bestEffortBridgeStatus()) ?? bridge;
+      http = (await bestEffortHttpStatus()) ?? http;
+      // Rust refuses while a server keeps edits off. The page may not know yet that one runs.
+      if (http && !http.running) error = `Could not start the local write bridge: ${errorMessage(err)}`;
     }
   }
 

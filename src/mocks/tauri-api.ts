@@ -334,6 +334,9 @@ async function runCommand(cmd: string, args?: Record<string, unknown>): Promise<
     return undefined;
   }
   if (cmd === 'mcp_bridge_start') {
+    if (mockHttpState.running && !mockHttpState.allowWrite) {
+      throw new Error('The local MCP server is running with Allow AI edits off.');
+    }
     startMockBridge();
     return currentBridgeStatus();
   }

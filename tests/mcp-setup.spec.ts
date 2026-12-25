@@ -81,6 +81,14 @@ async function chooseClient(page: Page, client: string) {
 
 const clipboard = (page: Page) => page.evaluate(() => window.__mockClipboardText ?? '');
 
+/** As a page did that was reloaded since. */
+function startServerElsewhere(page: Page) {
+  return page.evaluate(async () => {
+    const { invoke } = await import('/src/mocks/tauri-api.ts');
+    await invoke('mcp_http_start', { port: 47821, allowRead: true, allowWrite: false, allowUrlToken: false });
+  });
+}
+
 /** What the app asked Rust to start the server with, most recent last. */
 function serverStarts(page: Page) {
   return page.evaluate(() =>
@@ -203,11 +211,7 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     const { mcp, run } = controls(page);
     await expect(run).toHaveAttribute(...isOn(false));
 
-    // Such as a start that this window asked for before it was reloaded.
-    await page.evaluate(async () => {
-      const { invoke } = await import('/src/mocks/tauri-api.ts');
-      await invoke('mcp_http_start', { port: 47821, allowRead: true, allowWrite: false, allowUrlToken: false });
-    });
+    await startServerElsewhere(page);
 
     await expect(mcp).toContainText('Listening on', { timeout: 5_000 });
     await expect(run).toHaveAttribute(...isOn(true));
@@ -215,12 +219,9 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
 
   test('a page that finds the server running with edits off leaves the write bridge closed', async ({ page }) => {
     await bootApp(page, { saved: { myokr_mcp_bridge_enabled: 'true' }, held: ['mcp_get_runtime_info'] });
-    // As after a reload, when the last page could not save that it started the server.
-    await page.evaluate(async () => {
-      const { invoke } = await import('/src/mocks/tauri-api.ts');
-      await invoke('mcp_http_start', { port: 47821, allowRead: true, allowWrite: false, allowUrlToken: false });
-      window.__releaseMockMcpCommands!();
-    });
+    // The last page could not save that it started the server.
+    await startServerElsewhere(page);
+    await page.evaluate(() => window.__releaseMockMcpCommands!());
     await openMcpTab(page);
     const { mcp, edits } = controls(page);
 
@@ -229,6 +230,29 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     const calls = await page.evaluate(() => window.__tauriInvokeCalls!.map((c) => c.cmd));
     expect(calls).not.toContain('mcp_bridge_start');
   });
+
+  for (const failures of [1, 2]) {
+    test(`a page that failed ${failures}x to read whether the server runs leaves the write bridge closed`, async ({ page }) => {
+      await bootApp(page, {
+        saved: { myokr_mcp_bridge_enabled: 'true' },
+        failures: { mcp_http_status: failures },
+        held: ['mcp_get_runtime_info'],
+      });
+      await startServerElsewhere(page);
+      await page.evaluate(() => window.__releaseMockMcpCommands!());
+      await openMcpTab(page);
+      const { mcp, edits } = controls(page);
+
+      await expect(mcp).toContainText('Listening on');
+      await expect(edits).toHaveAttribute(...isOn(false));
+      await expect(mcp.getByRole('alert')).toHaveCount(0);
+      const bridge = await page.evaluate(async () => {
+        const { invoke } = await import('/src/mocks/tauri-api.ts');
+        return invoke<{ running: boolean }>('mcp_bridge_status');
+      });
+      expect(bridge.running).toBe(false);
+    });
+  }
 
   test('choices saved for the write bridge carry over when the server starts', async ({ page }) => {
     await bootApp(page, { saved: { myokr_mcp_bridge_enabled: 'true', myokr_mcp_allow_read: 'false' } });
@@ -340,7 +364,7 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
   test('a write bridge that fails to auto-start keeps the saved edits choice', async ({ page }) => {
     await bootApp(page, {
       saved: { myokr_mcp_bridge_enabled: 'true' },
-      failures: { mcp_bridge_start: 1 },
+      failures: { mcp_bridge_start: 1, mcp_http_status: 1 },
     });
     await openMcpTab(page);
     const { mcp, run, edits, deletes } = controls(page);

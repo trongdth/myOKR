@@ -1182,6 +1182,21 @@ async fn listen(port: u16) -> std::io::Result<TcpListener> {
     TcpListener::bind(("127.0.0.1", port)).await
 }
 
+/// Opens the write bridge on its own. While a server runs, its switch for edits decides,
+/// and a page may ask without knowing that one does.
+pub(crate) async fn open_write_bridge(
+    state: &McpHttpState,
+    bridge_state: &Arc<McpBridgeState>,
+    bridge_path: PathBuf,
+) -> Result<mcp_bridge::BridgeStatusDto, String> {
+    let _turn = state.turn.lock().await;
+    let server = status_from_inner(&state.inner.lock().unwrap());
+    if server.running && !server.allow_write {
+        return Err("The local MCP server is running with Allow AI edits off.".to_string());
+    }
+    mcp_bridge::start_bridge_at(bridge_path, bridge_state).await
+}
+
 async fn start_http(
     state: &McpHttpState,
     bridge_state: &Arc<McpBridgeState>,
@@ -1716,6 +1731,11 @@ mod tests {
             rotate_http_token(&self.http, &self.paths().http).await
         }
 
+        /// What a page asks for when it finds edits on and the server off.
+        async fn open_write_bridge(&self) -> Result<(), String> {
+            open_write_bridge(&self.http, &self.bridge, self.paths().bridge).await.map(|_| ())
+        }
+
         async fn set_permissions(&self, allow_read: bool, allow_write: bool) -> McpHttpStatusDto {
             let bridge = self.paths().bridge;
             set_http_permissions(&self.http, &self.bridge, bridge, allow_read, allow_write, false).await.unwrap()
@@ -2176,6 +2196,21 @@ mod tests {
             let report = String::from_utf8_lossy(&output.stdout);
             assert!(report.contains("1 passed"), "{service}: {report}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_write_bridge_stays_closed_while_the_server_keeps_edits_off() {
+        let desktop = Desktop::new();
+        desktop.start(true, false).await.unwrap();
+
+        let refused = desktop.open_write_bridge().await.unwrap_err();
+
+        assert!(refused.contains("Allow AI edits"), "{refused}");
+        assert!(!desktop.write_bridge_is_published());
+
+        stop_http(&desktop.http, &desktop.bridge);
+        desktop.open_write_bridge().await.unwrap();
+        assert!(desktop.write_bridge_is_published());
     }
 
     #[test]
