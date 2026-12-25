@@ -43,6 +43,11 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "linux-
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The ones that keyring uses, to tell its errors apart.
+dbus = "0.9"
+dbus-secret-service = "4"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSObject", "NSProcessInfo", "NSString"] }

@@ -272,9 +272,9 @@ trait TokenStore: Send + Sync {
 /// Why the keychain shows no token.
 #[derive(Debug, PartialEq)]
 enum LoadError {
-    /// This computer has no keychain, so it holds no token either.
+    /// No keychain answers. One that is only closed looks the same.
     NoKeychain,
-    /// It is locked or the user said no. It may hold a token.
+    /// It is locked, it failed or the user said no. It may hold a token.
     Refused(String),
 }
 
@@ -286,11 +286,7 @@ impl TokenStore for Keychain {
         match entry.and_then(|entry| entry.get_password()) {
             Ok(token) => Ok(Some(token)),
             Err(keyring::Error::NoEntry) => Ok(None),
-            // What Linux says when no keychain service runs. macOS and Windows always have
-            // a keychain, and say the same when the user refuses.
-            Err(keyring::Error::PlatformFailure(_)) if cfg!(target_os = "linux") => {
-                Err(LoadError::NoKeychain)
-            }
+            Err(err) if has_no_keychain(&err) => Err(LoadError::NoKeychain),
             Err(err) => Err(LoadError::Refused(err.to_string())),
         }
     }
@@ -300,6 +296,33 @@ impl TokenStore for Keychain {
             .and_then(|entry| entry.set_password(token))
             .map_err(|e| e.to_string())
     }
+}
+
+/// A keychain service that is there but does not start or answer gives other errors, and may
+/// hold a token.
+#[cfg(target_os = "linux")]
+fn has_no_keychain(err: &keyring::Error) -> bool {
+    use dbus_secret_service::Error::{Dbus, NoResult};
+    use keyring::Error::{NoStorageAccess, PlatformFailure};
+    let (NoStorageAccess(cause) | PlatformFailure(cause)) = err else {
+        return false;
+    };
+    match cause.downcast_ref() {
+        // The service has no default keyring, so it takes no token either.
+        Some(NoResult) => true,
+        Some(Dbus(cause)) => {
+            cause.name() == Some("org.freedesktop.DBus.Error.ServiceUnknown")
+                // Without a D-Bus session there is no service either.
+                || dbus::blocking::Connection::new_session().is_err()
+        }
+        _ => false,
+    }
+}
+
+/// macOS and Windows always have one.
+#[cfg(not(target_os = "linux"))]
+fn has_no_keychain(_: &keyring::Error) -> bool {
+    false
 }
 
 fn load_or_create_persistent_token(store: &dyn TokenStore) -> Result<(String, bool), String> {
@@ -2073,6 +2096,85 @@ mod tests {
             let new = desktop.published_token();
             assert!(!status.token_persisted);
             assert!(desktop.accepts(&new).await && !desktop.accepts(&old).await);
+        }
+    }
+
+    /// Answers as a service does that has no default keyring, for example under WSL.
+    #[cfg(target_os = "linux")]
+    fn offer_a_keychain_service_without_a_keyring() {
+        use dbus::{arg::Variant, blocking::Connection, channel::MatchingReceiver, channel::Sender, message::MatchRule, Path};
+
+        let bus = Connection::new_session().unwrap();
+        bus.request_name("org.freedesktop.secrets", false, false, true).unwrap();
+        bus.start_receive(MatchRule::new_method_call(), Box::new(|call, bus| {
+            let (answer, nothing) = (call.method_return(), Path::from("/"));
+            let _ = bus.send(match call.member().as_deref() {
+                Some("OpenSession") => answer.append2(Variant(""), nothing),
+                Some("SearchItems") => answer.append2(Vec::<Path>::new(), Vec::<Path>::new()),
+                _ => answer.append1(nothing),
+            });
+            true
+        }));
+        std::thread::spawn(move || while bus.process(Duration::from_secs(1)).is_ok() {});
+    }
+
+    /// Asks the real keychain library. It runs itself again in a D-Bus session of its own,
+    /// so that it never reaches the keychain of whoever runs the tests.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_a_missing_or_empty_keychain_service_allows_a_rotation_and_a_broken_one_does_not() {
+        if let Ok(service) = std::env::var("MYOKR_TEST_KEYCHAIN_SERVICE") {
+            if service == "empty" {
+                offer_a_keychain_service_without_a_keyring();
+            }
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let mut desktop = Desktop::new();
+                desktop.http = Arc::new(McpHttpState::default());
+                assert!(!desktop.start(true, false).await.unwrap().token_persisted);
+
+                let rotated = desktop.rotate().await.map(|status| status.token_persisted);
+
+                assert_eq!(rotated.is_ok(), service != "broken", "{rotated:?}");
+            });
+            return;
+        }
+        for service in ["missing", "empty", "broken", "without D-Bus"] {
+            let dir = std::env::temp_dir().join(format!("myokr-dbus-{service}-{}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            let session = dir.join("session.conf");
+            fs::write(&session, format!(
+                r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+                    "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+                <busconfig>
+                  <type>session</type>
+                  <listen>unix:tmpdir=/tmp</listen>
+                  <servicedir>{}</servicedir>
+                  <policy context="default">
+                    <allow send_destination="*" eavesdrop="true"/>
+                    <allow eavesdrop="true"/>
+                    <allow own="*"/>
+                  </policy>
+                </busconfig>"#,
+                dir.display(),
+            )).unwrap();
+            if service == "broken" {
+                let ends_at_once = "[D-BUS Service]\nName=org.freedesktop.secrets\nExec=/bin/false\n";
+                fs::write(dir.join("org.freedesktop.secrets.service"), ends_at_once).unwrap();
+            }
+            let mut again = Command::new("dbus-run-session");
+            again.arg(format!("--config-file={}", session.display())).arg("--").arg(std::env::current_exe().unwrap());
+            if service == "without D-Bus" {
+                again = Command::new(std::env::current_exe().unwrap());
+                again.env_remove("DBUS_SESSION_BUS_ADDRESS").env_remove("XDG_RUNTIME_DIR").env("DISPLAY", ":77");
+            }
+            let output = again
+                .args(["--exact", "mcp_http::tests::on_linux_a_missing_or_empty_keychain_service_allows_a_rotation_and_a_broken_one_does_not"])
+                .env("MYOKR_TEST_KEYCHAIN_SERVICE", service)
+                .output()
+                .unwrap();
+            let _ = fs::remove_dir_all(&dir);
+            let report = String::from_utf8_lossy(&output.stdout);
+            assert!(report.contains("1 passed"), "{service}: {report}");
         }
     }
 

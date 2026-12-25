@@ -524,13 +524,15 @@ export async function fetchHttpToken(): Promise<string> {
 export async function rotateHttpToken(): Promise<boolean> {
   if (snapshot.httpPending) return false;
   actionEpoch += 1;
-  update({ httpPending: 'rotate', httpError: null, notice: null, httpTestResult: null });
+  update({ httpPending: 'rotate', httpError: null, notice: null, warning: null, httpTestResult: null });
   try {
     const http = await invoke<McpHttpStatus>('mcp_http_rotate_token');
     update({
       http,
       httpPending: null,
-      notice: 'Token rotated. Update any AI client using the previous token.',
+      ...(http.tokenPersisted
+        ? { notice: 'Token rotated. Update any AI client using the previous token.' }
+        : { warning: 'Token rotated for this session only. If your OS keychain holds an earlier token, it works again the next time myOKR starts with the keychain available. Rotate again then.' }),
     });
     return true;
   } catch (err) {

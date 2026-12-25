@@ -546,6 +546,29 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     await expect(mcp).toContainText('Your HTTP access token is temporary for this session', { timeout: 5_000 });
   });
 
+  test('a rotation the keychain could not take warns that an earlier token may come back', async ({ page }) => {
+    await bootApp(page, { saved: { myokr_mcp_http_enabled: 'true' } });
+    await openMcpTab(page);
+    const { mcp } = controls(page);
+    await expect(mcp).toContainText('Listening on');
+    const rotate = async (saved: boolean) => {
+      await page.evaluate((persisted) => window.__setMockMcpTokenPersisted!(persisted), saved);
+      await mcp.getByRole('button', { name: 'Rotate token' }).click();
+      await page.locator('.confirm-modal').getByRole('button', { name: 'Rotate token' }).click();
+    };
+
+    await rotate(false);
+
+    const caveat = mcp.getByText('Token rotated for this session only.');
+    await expect(caveat).toContainText('an earlier token, it works again the next time myOKR starts');
+    await expect(caveat).not.toHaveCSS('color', 'rgb(16, 185, 129)'); // var(--color-success)
+
+    await rotate(true);
+
+    await expect(mcp).toContainText('Token rotated. Update any AI client');
+    await expect(caveat).toHaveCount(0);
+  });
+
   test('Codex gets TOML for the stdio proxy, which is all its config file takes', async ({ page }) => {
     await bootApp(page);
     await page.evaluate(() => window.__setMockMcpRuntimeInfo!({
