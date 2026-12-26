@@ -2275,7 +2275,7 @@ dependencies = [
 
 [[package]]
 name = "myokr"
-version = "0.3.2"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",

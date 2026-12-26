@@ -7,7 +7,7 @@ import { registerPlanTools } from './tools/plan';
 import { registerWriteAnalyticsTools } from './tools/write-analytics';
 import { registerWritePlanTools } from './tools/write-plan';
 
-export const MCP_SERVER_VERSION = '0.1.0';
+export const MCP_SERVER_VERSION = '1.0.0';
 
 export function createMyOkrMcpServer(host: McpToolHost): McpServer {
   const server = new McpServer({
