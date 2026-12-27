@@ -20,6 +20,17 @@ import {
 import { computeCyclePaceSnapshot, computeWhyRows } from '../../src/lib/pace';
 import { computeWeekGlance } from '../../src/lib/review-insights';
 import { buildTodayList, getCompletedPomodorosToday } from '../../src/lib/today-focus-pure';
+import {
+  getAccessPermissionState,
+  getToolRuntimeState,
+  getToolStateLabel,
+  getToolStateReason,
+  matchesCatalogQuery,
+  MCP_PROMPT_CATALOG,
+  MCP_TOOL_CATALOG,
+  MCP_TOOL_DOMAINS,
+  summarizeMcpCatalog,
+} from '../../src/lib/mcp-tool-catalog';
 import { clearLoaderCache } from '../src/loader';
 import { createNodeMcpHost } from '../src/node-host';
 import { createMyOkrMcpServer } from '../src/server';
@@ -1096,5 +1107,187 @@ test('Size budgets and privacy: 2 MiB IDs stay correlated & compact, huge payloa
     assert.match((bloatRes.content as Array<{ text: string }>)[0].text, /budget|size|exceeds/i);
   } finally {
     await bloatCtx.cleanup();
+  }
+});
+
+test('MCP tool and prompt catalog matches live tools/list and prompts/list 1-to-1 and enforces permission state rules', async () => {
+  const ctx = await setupClient(makeParityFixture());
+  try {
+    const listedTools = await ctx.client.listTools();
+    const listedPrompts = await ctx.client.listPrompts();
+
+    assert.equal(MCP_TOOL_CATALOG.length, 30);
+    assert.equal(listedTools.tools.length, MCP_TOOL_CATALOG.length);
+    assert.equal(MCP_PROMPT_CATALOG.length, 3);
+    assert.equal(listedPrompts.prompts.length, MCP_PROMPT_CATALOG.length);
+
+    // Unique names and domain metadata integrity.
+    const catalogToolNames = MCP_TOOL_CATALOG.map((t) => t.name);
+    assert.equal(new Set(catalogToolNames).size, MCP_TOOL_CATALOG.length, 'Duplicate tool name in catalog');
+    const domainIds = new Set(MCP_TOOL_DOMAINS.map((d) => d.id));
+    for (const tool of MCP_TOOL_CATALOG) {
+      assert.ok(domainIds.has(tool.domain), `Unknown domain ${tool.domain} for ${tool.name}`);
+      assert.ok(tool.name.startsWith(`${tool.domain}_`), `Domain mismatch for ${tool.name}: ${tool.domain}`);
+      assert.equal(
+        tool.access === 'delete',
+        tool.name.includes('_delete_'),
+        `Delete classification mismatch for ${tool.name}`,
+      );
+      assert.ok(tool.summary.trim().length > 0, `Empty summary for ${tool.name}`);
+      assert.equal(tool.title.includes('—'), false, `Prose em-dash in title of ${tool.name}`);
+      assert.equal(tool.summary.includes('—'), false, `Prose em-dash in summary of ${tool.name}`);
+      if (tool.note) {
+        assert.equal(tool.note.includes('—'), false, `Prose em-dash in note of ${tool.name}`);
+      }
+    }
+
+    const conditionalDeleteTools = MCP_TOOL_CATALOG
+      .filter((t) => t.requiresDeleteForSubActions)
+      .map((t) => t.name)
+      .sort();
+    assert.deepEqual(conditionalDeleteTools, ['focus_update_day_plan', 'plan_update_task']);
+    for (const name of conditionalDeleteTools) {
+      const entry = MCP_TOOL_CATALOG.find((t) => t.name === name);
+      assert.ok(entry?.note && entry.note.trim().length > 0, `Missing conditional delete note for ${name}`);
+    }
+
+    // 1-to-1 tool name, title, and access parity via (readOnlyHint, destructiveHint) tuple.
+    const catalogByTool = new Map(MCP_TOOL_CATALOG.map((t) => [t.name, t]));
+    for (const serverTool of listedTools.tools) {
+      const entry = catalogByTool.get(serverTool.name);
+      assert.ok(entry, `Server tool missing from MCP_TOOL_CATALOG: ${serverTool.name}`);
+      assert.equal(entry.title, serverTool.title, `Title mismatch for ${serverTool.name}`);
+
+      const readOnly = serverTool.annotations?.readOnlyHint === true;
+      const destructive = serverTool.annotations?.destructiveHint === true;
+      let expectedAccess: 'read' | 'write' | 'delete';
+      if (readOnly && !destructive) expectedAccess = 'read';
+      else if (!readOnly && !destructive) expectedAccess = 'write';
+      else if (!readOnly && destructive) expectedAccess = 'delete';
+      else assert.fail(`Unexpected annotation tuple for ${serverTool.name}: (${readOnly}, ${destructive})`);
+      assert.equal(entry.access, expectedAccess, `Access mismatch for ${serverTool.name}`);
+    }
+
+    // 1-to-1 prompt name and title parity.
+    const catalogPromptNames = MCP_PROMPT_CATALOG.map((p) => p.name);
+    assert.equal(new Set(catalogPromptNames).size, MCP_PROMPT_CATALOG.length, 'Duplicate prompt name in catalog');
+    const catalogByPrompt = new Map(MCP_PROMPT_CATALOG.map((p) => [p.name, p]));
+    for (const serverPrompt of listedPrompts.prompts) {
+      const entry = catalogByPrompt.get(serverPrompt.name);
+      assert.ok(entry, `Server prompt missing from MCP_PROMPT_CATALOG: ${serverPrompt.name}`);
+      assert.equal(entry.title, serverPrompt.title, `Title mismatch for prompt ${serverPrompt.name}`);
+      assert.ok(entry.summary.trim().length > 0, `Empty summary for prompt ${serverPrompt.name}`);
+      assert.equal(entry.title.includes('—'), false, `Prose em-dash in title of prompt ${serverPrompt.name}`);
+      assert.equal(entry.summary.includes('—'), false, `Prose em-dash in summary of prompt ${serverPrompt.name}`);
+    }
+
+    // Pure permission and lifecycle state machine checks.
+    const readOnly = summarizeMcpCatalog({
+      serverPhase: 'running',
+      allowRead: true,
+      allowWrite: false,
+      deleteState: 'disabled',
+    });
+    assert.equal(readOnly.activeTools, 10);
+    assert.equal(readOnly.activePrompts, 3);
+    assert.equal(readOnly.hasUnknownDeleteCount, false);
+
+    const writeOnly = summarizeMcpCatalog({
+      serverPhase: 'running',
+      allowRead: false,
+      allowWrite: true,
+      deleteState: 'enabled',
+    });
+    assert.equal(writeOnly.activeTools, 20);
+    assert.equal(writeOnly.activePrompts, 0);
+
+    const deleteUnknown = summarizeMcpCatalog({
+      serverPhase: 'running',
+      allowRead: true,
+      allowWrite: true,
+      deleteState: 'unknown',
+    });
+    assert.equal(deleteUnknown.activeTools, 24);
+    assert.equal(deleteUnknown.hasUnknownDeleteCount, true);
+    assert.equal(deleteUnknown.byAccess.delete.unknown, true);
+    assert.equal(
+      getToolRuntimeState('delete', {
+        serverPhase: 'running',
+        allowRead: true,
+        allowWrite: true,
+        deleteState: 'unknown',
+      }),
+      'unknown',
+    );
+
+    // Rust short-circuits delete to denied when allowWrite is false even if bridge status is unknown.
+    assert.equal(
+      getAccessPermissionState('delete', {
+        allowRead: true,
+        allowWrite: false,
+        deleteState: 'unknown',
+      }),
+      'denied',
+    );
+    assert.match(
+      getToolStateReason('delete', {
+        serverPhase: 'running',
+        allowRead: true,
+        allowWrite: false,
+        deleteState: 'disabled',
+      }),
+      /Allow AI edits.*Allow AI to delete items/,
+    );
+
+    assert.equal(
+      getToolRuntimeState('read', {
+        serverPhase: 'checking',
+        allowRead: true,
+        allowWrite: false,
+        deleteState: 'disabled',
+      }),
+      'unknown',
+    );
+    assert.equal(
+      getToolRuntimeState('read', {
+        serverPhase: 'starting',
+        allowRead: true,
+        allowWrite: false,
+        deleteState: 'disabled',
+      }),
+      'starting',
+    );
+    assert.equal(
+      getToolRuntimeState('read', {
+        serverPhase: 'stopping',
+        allowRead: true,
+        allowWrite: false,
+        deleteState: 'disabled',
+      }),
+      'stopping',
+    );
+    assert.equal(
+      getToolRuntimeState('read', {
+        serverPhase: 'unknown',
+        allowRead: true,
+        allowWrite: false,
+        deleteState: 'disabled',
+      }),
+      'unknown',
+    );
+    assert.equal(getToolStateLabel('active'), 'Active');
+    assert.equal(getToolStateLabel('blocked'), 'Off');
+    assert.equal(getToolStateLabel('ready'), 'On start');
+    assert.equal(getToolStateLabel('off'), 'Off');
+    assert.equal(getToolStateLabel('starting'), 'Starting');
+    assert.equal(getToolStateLabel('stopping'), 'Stopping');
+    assert.equal(getToolStateLabel('unknown'), 'Unknown');
+
+    const updatePlan = MCP_TOOL_CATALOG.find((t) => t.name === 'focus_update_day_plan')!;
+    assert.equal(matchesCatalogQuery(updatePlan, 'reset_auto'), true);
+    assert.equal(matchesCatalogQuery(updatePlan, 'weekly-review'), false);
+    assert.equal(matchesCatalogQuery(MCP_PROMPT_CATALOG[0], 'one change'), true);
+  } finally {
+    await ctx.cleanup();
   }
 });

@@ -1793,7 +1793,24 @@ Decided in the Settings-revamp grilling session (2026-11-17); desktop only
     look, or holds a token and does not take the new one. If the new one could be
     saved nowhere, the neutral warning banner says that it counts for the current
     session only.
-  - Guarded by `tests/mcp-setup.spec.ts` and `tests/mcp-setup-config.spec.ts`.
+  - **Tool availability footer & catalog**: A flat hairline footer below the
+    four switches shows factual permission-aware counts across server phases
+    (`checking`, `unknown`, `starting`, `stopping`, `running`, `stopped`, plus
+    `deleteState === 'unknown'` and `statusStale`) with a `View tools` jump
+    action (`preferredScrollBehavior()`, moving focus to `#mcp-tools-heading`
+    with `scroll-margin-top: 68px` below `900px`). Below the 2-column grid sits
+    a full-width `Supported MCP tools & prompts` card listing all 30 tools and
+    3 built-in prompts from the pure ES2020 `src/lib/mcp-tool-catalog.ts`
+    module (keeping `@modelcontextprotocol/sdk` and `zod` strictly lazy-loaded).
+    Rows use flat hairline dividers (no nested inner scrollbox or card-in-card
+    cage), zero row-level `opacity` dimming (step foreground tokens for WCAG AA
+    contrast `>= 4.5:1`), zero-amber semantic badges (`Read` neutral slate,
+    `Write` `--color-focus`, `Delete` blended `--color-risk`), filter pills,
+    cross-cutting IME-safe prompt search, and `Copy config` as the tab's sole
+    solid primary CTA. `Test connection` reads `Connection OK. 30 tools listed
+    (X ms).` so listing count never contradicts active permission counts.
+  - Guarded by `tests/mcp-setup.spec.ts`, `tests/mcp-setup-config.spec.ts`,
+    `tests/mcp-inapp-engine.spec.ts`, and `mcp-server/test/tools-parity.test.ts`.
 - Guarded by `tests/settings-revamp.spec.ts` as well.
 
 ## Help & tour screen — per-screen rules

@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import wireSamples from './fixtures/mcp-http-wire.json' with { type: 'json' };
 import tools from './fixtures/mcp-tools.json' with { type: 'json' };
+import { MCP_PROMPT_CATALOG, MCP_TOOL_CATALOG } from '../src/lib/mcp-tool-catalog';
 
 // Thursday. Its week ends on Sunday 1 February, so February is already the Day plan's cycle.
 const NOW = Date.UTC(2026, 0, 29, 9, 0, 0);
@@ -135,6 +136,29 @@ test.describe('In-app MCP engine', () => {
     expect([...tools.write].sort()).toEqual(names(false, false));
     expect([...tools.delete].sort()).toEqual(names(false, true));
     expect(writes.map(([name]) => name).sort()).toEqual([...tools.write, ...tools.delete].sort());
+
+    // Pure UI catalog must match the live in-app engine's tools/list and prompts/list.
+    const catalogNames = (access: 'read' | 'write' | 'delete') =>
+      MCP_TOOL_CATALOG.filter((t) => t.access === access).map((t) => t.name).sort();
+    expect(catalogNames('read')).toEqual(names(true, false));
+    expect(catalogNames('write')).toEqual(names(false, false));
+    expect(catalogNames('delete')).toEqual(names(false, true));
+
+    const listedPrompts = await page.evaluate(() => window.__dispatchMockMcpHttpRequest!({
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'prompts/list' }),
+      readEnabled: false,
+      deleteEnabled: false,
+    }));
+    const promptsJson = JSON.parse(listedPrompts.body) as {
+      result: { prompts: Array<{ name: string; title: string }> };
+    };
+    const livePromptMap = Object.fromEntries(
+      promptsJson.result.prompts.map((p) => [p.name, p.title]).sort(([a], [b]) => a.localeCompare(b)),
+    );
+    const catalogPromptMap = Object.fromEntries(
+      MCP_PROMPT_CATALOG.map((p) => [p.name, p.title]).sort(([a], [b]) => a.localeCompare(b)),
+    );
+    expect(catalogPromptMap).toEqual(livePromptMap);
   });
 
   // A receipt says only "ok", so nobody would notice that nothing was created.

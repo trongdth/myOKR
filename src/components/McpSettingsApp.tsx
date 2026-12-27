@@ -10,8 +10,15 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import ConfirmModal from './ConfirmModal';
+import McpToolsCatalog from './settings/McpToolsCatalog';
 import { Select } from './shared/Select';
+import { preferredScrollBehavior } from '../lib/a11y';
 import { copyTextToClipboard } from '../lib/clipboard';
+import {
+  summarizeMcpCatalog,
+  type McpDeleteGateState,
+  type McpServerPhase,
+} from '../lib/mcp-tool-catalog';
 import {
   errorMessage,
   fetchHttpToken,
@@ -98,6 +105,87 @@ export default function McpSettingsApp() {
   );
   const busy = state.pending !== null || state.httpPending !== null;
   const controlDisabled = !state.initialized || busy || !state.http;
+
+  const serverPhase: McpServerPhase =
+    state.httpPending === 'start'
+      ? 'starting'
+      : state.httpPending === 'stop'
+        ? 'stopping'
+        : !state.initialized
+          ? 'checking'
+          : !state.http
+            ? 'unknown'
+            : state.http.running
+              ? 'running'
+              : 'stopped';
+
+  const deleteState: McpDeleteGateState = !allowWrite
+    ? 'disabled'
+    : !state.bridge
+      ? serverPhase === 'stopped'
+        ? 'disabled'
+        : 'unknown'
+      : state.bridge.running && state.bridge.deleteEnabled
+        ? 'enabled'
+        : 'disabled';
+
+  const summaryBusy =
+    serverPhase === 'checking' ||
+    serverPhase === 'starting' ||
+    serverPhase === 'stopping' ||
+    state.httpPending === 'perms' ||
+    state.pending === 'start' ||
+    state.pending === 'stop' ||
+    state.pending === 'delete';
+
+  const toolSummary = useMemo(
+    () => summarizeMcpCatalog({ serverPhase, allowRead, allowWrite, deleteState }),
+    [serverPhase, allowRead, allowWrite, deleteState],
+  );
+  const unknownSuffix = toolSummary.hasUnknownDeleteCount ? '+' : '';
+
+  const summaryTitle =
+    serverPhase === 'checking'
+      ? 'Checking server status...'
+      : serverPhase === 'unknown'
+        ? 'Server status unavailable'
+        : serverPhase === 'starting'
+          ? `Starting local MCP server · ${toolSummary.permittedTools}${unknownSuffix} of ${toolSummary.totalTools} tools pending`
+          : serverPhase === 'stopping'
+            ? 'Stopping local MCP server...'
+            : serverPhase === 'running'
+              ? `${toolSummary.activeTools}${unknownSuffix} of ${toolSummary.totalTools} tools active${state.statusStale ? ' · Status may be stale' : ''}`
+              : `${toolSummary.totalTools} tools supported · ${toolSummary.permittedTools}${unknownSuffix} on start${state.statusStale ? ' · Status may be stale' : ''}`;
+
+  const summarySegments =
+    serverPhase === 'checking' || serverPhase === 'unknown' || serverPhase === 'stopping'
+      ? [`${toolSummary.totalTools} tools`, `${toolSummary.totalPrompts} prompts`]
+      : serverPhase === 'running'
+        ? [
+            `Read ${toolSummary.byAccess.read.active}/${toolSummary.byAccess.read.total}`,
+            `Write ${toolSummary.byAccess.write.active}/${toolSummary.byAccess.write.total}`,
+            toolSummary.byAccess.delete.unknown
+              ? `Delete ?/${toolSummary.byAccess.delete.total}`
+              : `Delete ${toolSummary.byAccess.delete.active}/${toolSummary.byAccess.delete.total}`,
+            `Prompts ${toolSummary.activePrompts}/${toolSummary.totalPrompts}`,
+          ]
+        : [
+            `Read ${toolSummary.byAccess.read.permitted}/${toolSummary.byAccess.read.total}`,
+            `Write ${toolSummary.byAccess.write.permitted}/${toolSummary.byAccess.write.total}`,
+            toolSummary.byAccess.delete.unknown
+              ? `Delete ?/${toolSummary.byAccess.delete.total}`
+              : `Delete ${toolSummary.byAccess.delete.permitted}/${toolSummary.byAccess.delete.total}`,
+            `Prompts ${toolSummary.permittedPrompts}/${toolSummary.totalPrompts}`,
+          ];
+
+  const scrollToToolsCatalog = () => {
+    const catalog = document.getElementById('mcp-tools-catalog');
+    if (catalog) {
+      catalog.scrollIntoView({ block: 'start', behavior: preferredScrollBehavior() });
+    }
+    const heading = document.getElementById('mcp-tools-heading');
+    heading?.focus({ preventScroll: true });
+  };
 
   useEffect(() => {
     setPortDraft(String(activePort));
@@ -368,7 +456,7 @@ export default function McpSettingsApp() {
               role={state.httpTestResult.ok ? 'status' : 'alert'}
             >
               {state.httpTestResult.ok
-                ? `Connection OK. ${state.httpTestResult.toolCount ?? 0} tools ready (${state.httpTestResult.latencyMs} ms).`
+                ? `Connection OK. ${state.httpTestResult.toolCount ?? 0} tools listed (${state.httpTestResult.latencyMs} ms).`
                 : `Connection failed: ${state.httpTestResult.error ?? 'Unknown error.'}`}
             </div>
           )}
@@ -468,6 +556,26 @@ export default function McpSettingsApp() {
                 onClick={() => { void setMcpDeleteEnabled(!(state.bridge?.deleteEnabled === true)); }}
               />
             </div>
+          </div>
+
+          <div className="mcp-tool-summary-bar" aria-busy={summaryBusy}>
+            <div className="mcp-tool-summary-copy">
+              <span className="mcp-tool-summary-title">{summaryTitle}</span>
+              <span className="mcp-tool-summary-meta">
+                {summarySegments.map((seg) => (
+                  <span key={seg} className="mcp-tool-summary-seg">
+                    {seg}
+                  </span>
+                ))}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn-ghost mcp-view-tools-btn"
+              onClick={scrollToToolsCatalog}
+            >
+              View tools
+            </button>
           </div>
         </section>
 
@@ -714,13 +822,21 @@ export default function McpSettingsApp() {
         <section className="settings-panel-card" aria-labelledby="mcp-access-heading">
           <h2 id="mcp-access-heading" className="panel-eyebrow">How access works</h2>
           <ol className="mcp-access-list">
-            <li>HTTP URL mode serves all 30 MCP tools at {activeUrl} while myOKR is open or running in the menu bar.</li>
+            <li>HTTP URL mode serves all {toolSummary.totalTools} MCP tools and {toolSummary.totalPrompts} prompts at {activeUrl} while myOKR is open or running in the menu bar.</li>
             <li>Read, write and delete permissions are enforced independently in real time.</li>
             <li>Delete access always resets to off whenever writes stop or myOKR restarts.</li>
             <li>Claude Desktop connects over stdio via the bundled proxy with no Node.js or token in config.</li>
           </ol>
         </section>
       </div>
+
+      <McpToolsCatalog
+        serverPhase={serverPhase}
+        allowRead={allowRead}
+        allowWrite={allowWrite}
+        deleteState={deleteState}
+        statusStale={state.statusStale}
+      />
 
       <ConfirmModal
         isOpen={rotateOpen}
