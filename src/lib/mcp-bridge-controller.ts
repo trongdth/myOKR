@@ -327,6 +327,35 @@ export async function refreshMcpRuntimeInfo(): Promise<void> {
   }
 }
 
+function sameBridgeStatus(a: McpBridgeStatus | null, b: McpBridgeStatus | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.running === b.running &&
+    a.port === b.port &&
+    a.deleteEnabled === b.deleteEnabled &&
+    a.lastRequestEpochMs === b.lastRequestEpochMs &&
+    a.bridgePath === b.bridgePath
+  );
+}
+
+function sameHttpStatus(a: McpHttpStatus | null, b: McpHttpStatus | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.running === b.running &&
+    a.port === b.port &&
+    a.allowRead === b.allowRead &&
+    a.allowWrite === b.allowWrite &&
+    a.allowUrlToken === b.allowUrlToken &&
+    a.tokenConfigured === b.tokenConfigured &&
+    a.tokenPersisted === b.tokenPersisted &&
+    a.lastRequestEpochMs === b.lastRequestEpochMs &&
+    a.sidecarAvailable === b.sidecarAvailable &&
+    a.serverError === b.serverError
+  );
+}
+
 /** Polling seam used by the mounted Settings tab; no overlapping requests. */
 export async function refreshMcpBridgeStatus(): Promise<void> {
   if (statusRefreshPromise) return statusRefreshPromise;
@@ -336,15 +365,24 @@ export async function refreshMcpBridgeStatus(): Promise<void> {
     try {
       const [bridge, http] = await Promise.all([fetchBridgeStatus(), fetchHttpStatus()]);
       if (epoch !== actionEpoch || snapshot.pending || snapshot.httpPending) return;
+      if (
+        sameBridgeStatus(snapshot.bridge, bridge) &&
+        sameHttpStatus(snapshot.http, http) &&
+        snapshot.statusStale === false &&
+        snapshot.statusError === null
+      ) {
+        return;
+      }
       update({ bridge, http, statusStale: false, statusError: null });
     } catch (err) {
       if (epoch !== actionEpoch || snapshot.pending || snapshot.httpPending) return;
-      update({
-        statusStale: true,
-        statusError: snapshot.bridge && snapshot.http
-          ? snapshot.statusError
-          : `Could not read local MCP status: ${errorMessage(err)}`,
-      });
+      const nextStatusError = snapshot.bridge && snapshot.http
+        ? snapshot.statusError
+        : `Could not read local MCP status: ${errorMessage(err)}`;
+      if (snapshot.statusStale === true && snapshot.statusError === nextStatusError) {
+        return;
+      }
+      update({ statusStale: true, statusError: nextStatusError });
     } finally {
       statusRefreshPromise = null;
     }

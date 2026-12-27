@@ -1793,7 +1793,29 @@ Decided in the Settings-revamp grilling session (2026-11-17); desktop only
     look, or holds a token and does not take the new one. If the new one could be
     saved nowhere, the neutral warning banner says that it counts for the current
     session only.
-  - Guarded by `tests/mcp-setup.spec.ts` and `tests/mcp-setup-config.spec.ts`.
+  - **Sub-views, tool availability footer & API-directory catalog**: A compact
+    `.mcp-subview-bar` toggles between `Setup` (default) and `Tools & prompts`
+    via a connected `.mcp-segmented-bar` alongside one quiet live status line.
+    `Setup` pairs `Local MCP server` (left) with `Access token` and `How access
+    works` (right), followed by full-width `Client setup` below (zero dead rail
+    void, single-line `Copy URL` + sole primary CTA `Copy config`). The flat
+    hairline footer below the four switches shows factual counts across server
+    phases (`checking`, `unknown`, `starting`, `stopping`, `running`, `stopped`,
+    plus `deleteState === 'unknown'` and `statusStale`) with `View tools`
+    switching straight to `Tools & prompts` at `scrollTop = 0` and focusing
+    `#mcp-tools-heading`. `Tools & prompts` renders a top-anchored 3-column
+    API-directory (`title + plain monospace ID`, `summary`, plain semantic
+    `Read`/`Write`/`Delete` label + live status text) using connected underline
+    filter tabs and IME-safe cross-cutting prompt search, eliminating scroll
+    snap and pill clutter. `McpToolsCatalog` unmounts when on `Setup` and
+    `refreshMcpBridgeStatus()` skips no-op polls to prevent idle 2s churn;
+    `src/lib/mcp-tool-catalog.ts` stays pure ES2020 with precomputed domain
+    groups and lowercase search cache (keeping `@modelcontextprotocol/sdk` and
+    `zod` strictly lazy-loaded). Zero raw hex, zero amber, stepped foreground
+    tokens for WCAG AA contrast `>= 4.5:1` (no row `opacity`). `Test connection`
+    reads `Connection OK. 30 tools listed (X ms).`.
+  - Guarded by `tests/mcp-setup.spec.ts`, `tests/mcp-setup-config.spec.ts`,
+    `tests/mcp-inapp-engine.spec.ts`, and `mcp-server/test/tools-parity.test.ts`.
 - Guarded by `tests/settings-revamp.spec.ts` as well.
 
 ## Help & tour screen — per-screen rules

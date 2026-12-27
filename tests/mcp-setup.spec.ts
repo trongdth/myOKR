@@ -769,7 +769,7 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     await expect(runSwitch).toHaveAttribute('aria-checked', 'true');
     await expect(mcp).toContainText('Listening on http://127.0.0.1:47821/mcp');
     await mcp.getByRole('button', { name: 'Test connection' }).click();
-    await expect(mcp).toContainText('Connection OK. 30 tools ready (12 ms).');
+    await expect(mcp).toContainText('Connection OK. 30 tools listed (12 ms).');
 
     // Enabling Write starts internal bridge & enables session-only Delete switch.
     await writeSwitch.click();
@@ -939,9 +939,21 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
   test('runs lazy in-app MCP engine end-to-end (30 tools, live read, write, and delete gate)', async ({ page }) => {
     const engineFiles: string[] = [];
     page.on('request', (request) => {
-      if (/mcp-server\/src\/server|modelcontextprotocol/.test(request.url())) engineFiles.push(request.url());
+      if (/mcp-server\/src\/|modelcontextprotocol|\/zod\b/.test(request.url())) engineFiles.push(request.url());
     });
     await bootApp(page);
+    expect(engineFiles).toEqual([]);
+
+    // Opening AI & MCP defaults to Setup (catalog unmounted), and switching to Tools & prompts
+    // + interacting with tabs/search keeps MCP SDK & Zod strictly unloaded.
+    await openMcpTab(page);
+    await expect(page.locator('#mcp-tools-catalog')).toHaveCount(0);
+    await page.getByRole('button', { name: 'View tools' }).click();
+    const catalog = page.locator('#mcp-tools-catalog');
+    await expect(catalog).toBeVisible();
+    await catalog.getByRole('button', { name: 'Prompts 3' }).click();
+    await catalog.getByRole('textbox', { name: 'Filter MCP tools and prompts' }).fill('clone');
+    await catalog.getByRole('button', { name: 'Search all tools & prompts' }).click();
     expect(engineFiles).toEqual([]);
 
     const res = await page.evaluate(async () => {
@@ -1015,5 +1027,375 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
       deleteAllowedIsError: false,
     });
     expect(engineFiles).not.toEqual([]);
+  });
+
+  test('shows live permission-aware tool counts across Setup and Tools & prompts sub-views', async ({ page }) => {
+    await bootApp(page);
+    await openMcpTab(page);
+    const mcp = page.locator('.mcp-settings');
+    const summaryBar = mcp.locator('.mcp-tool-summary-bar');
+    const subviewStatus = mcp.locator('.mcp-subview-status');
+
+    // Defaults to Setup view with catalog unmounted and Client setup spanning full width.
+    await expect(mcp.getByRole('tab', { name: 'Setup' })).toHaveAttribute('aria-selected', 'true');
+    await expect(mcp.locator('#mcp-tools-catalog')).toHaveCount(0);
+    await expect(summaryBar).toContainText('30 tools supported · 10 on start');
+    await expect(summaryBar).toContainText('Read 10/10');
+    await expect(summaryBar).toContainText('Write 0/14');
+    await expect(summaryBar).toContainText('Delete 0/6');
+    await expect(summaryBar).toContainText('Prompts 3/3');
+    await expect(subviewStatus).toContainText('Stopped · 10 of 30 on start');
+    await expect(mcp.locator('.mcp-access-list')).toContainText('all 30 MCP tools and 3 prompts');
+
+    // Client setup spans full grid width with Copy URL + Copy config on one line,
+    // and Local MCP server aligns flush at its bottom edge with How access works across desktop widths.
+    for (const width of [1440, 1280, 1024]) {
+      await page.setViewportSize({ width, height: 900 });
+      const rowBottomDelta = await page.evaluate(() => {
+        const left = document.querySelector('[aria-labelledby="mcp-server-heading"]');
+        const right = document.querySelector('[aria-labelledby="mcp-access-heading"]');
+        if (!left || !right) return null;
+        return Math.abs(Math.round(left.getBoundingClientRect().bottom - right.getBoundingClientRect().bottom));
+      });
+      expect(rowBottomDelta, `bottom edge parity at ${width}px`).toBe(0);
+    }
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const setupMetrics = await page.evaluate(() => {
+      const grid = document.querySelector('.mcp-settings');
+      const clientCard = document.querySelector('.mcp-client-setup-card');
+      const copyUrl = [...document.querySelectorAll('.mcp-copy-actions button')].find((b) => b.textContent?.includes('Copy URL'));
+      const copyCfg = [...document.querySelectorAll('.mcp-copy-actions button')].find((b) => b.textContent?.includes('Copy config'));
+      const caption = document.querySelector('.mcp-config-head .mcp-config-caption');
+      if (!grid || !clientCard || !copyUrl || !copyCfg || !caption) return null;
+      return {
+        gridWidth: Math.round(grid.getBoundingClientRect().width),
+        clientCardWidth: Math.round(clientCard.getBoundingClientRect().width),
+        captionY: Math.round(caption.getBoundingClientRect().y),
+        copyUrlY: Math.round(copyUrl.getBoundingClientRect().y),
+        copyCfgY: Math.round(copyCfg.getBoundingClientRect().y),
+      };
+    });
+    expect(setupMetrics).not.toBeNull();
+    expect(setupMetrics!.gridWidth).toBeGreaterThan(500);
+    expect(setupMetrics!.clientCardWidth).toBe(setupMetrics!.gridWidth);
+    expect(Math.abs(setupMetrics!.copyUrlY - setupMetrics!.copyCfgY)).toBeLessThanOrEqual(4);
+    expect(Math.abs(setupMetrics!.captionY - setupMetrics!.copyCfgY)).toBeLessThanOrEqual(16);
+
+    // All 4 permission switches AND the Local MCP server footer fit above the fold at 1280x800.
+    const footerBox = await summaryBar.boundingBox();
+    expect(footerBox).not.toBeNull();
+    expect(footerBox!.y + footerBox!.height).toBeLessThanOrEqual(800);
+
+    // View tools switches to Tools & prompts anchored at scrollTop = 0 and focuses heading.
+    await page.evaluate(() => {
+      const main = document.querySelector('.app-main');
+      if (main) main.scrollTop = 400;
+    });
+    expect(await page.evaluate(() => document.querySelector('.app-main')?.scrollTop ?? 0)).toBeGreaterThan(0);
+    await summaryBar.getByRole('button', { name: 'View tools' }).click();
+    const catalog = mcp.locator('#mcp-tools-catalog');
+    await expect(catalog).toBeVisible();
+    await expect(catalog.locator('#mcp-tools-heading')).toBeFocused();
+    expect(await page.evaluate(() => document.querySelector('.app-main')?.scrollTop ?? -1)).toBe(0);
+    await expect(catalog.getByRole('button', { name: 'All 30' })).toBeVisible();
+    await expect(catalog.getByRole('button', { name: 'On start 10' })).toBeVisible();
+    await expect(catalog.getByRole('button', { name: 'Read 10' })).toBeVisible();
+    await expect(catalog.getByRole('button', { name: 'Write 14' })).toBeVisible();
+    await expect(catalog.getByRole('button', { name: 'Delete 6' })).toBeVisible();
+    await expect(catalog.getByRole('button', { name: 'Prompts 3' })).toBeVisible();
+
+    // Manage permissions returns to Setup and focuses Local MCP server heading.
+    await catalog.getByRole('button', { name: 'Manage permissions' }).click();
+    await expect(mcp.locator('#mcp-server-heading')).toBeFocused();
+    await expect(mcp.locator('#mcp-tools-catalog')).toHaveCount(0);
+
+    // Keyboard ArrowRight/ArrowLeft/Home/End roves between Setup and Tools & prompts with zero dangling aria-controls.
+    const setupTab = mcp.getByRole('tab', { name: 'Setup' });
+    const toolsTab = mcp.getByRole('tab', { name: 'Tools & prompts' });
+    await expect(setupTab).toHaveAttribute('aria-controls', 'mcp-view-panel-setup');
+    expect(await toolsTab.getAttribute('aria-controls')).toBeNull();
+    await setupTab.focus();
+    await setupTab.press('ArrowRight');
+    await expect(toolsTab).toHaveAttribute('aria-selected', 'true');
+    await expect(toolsTab).toHaveAttribute('aria-controls', 'mcp-view-panel-tools');
+    expect(await setupTab.getAttribute('aria-controls')).toBeNull();
+    await expect(toolsTab).toBeFocused();
+    await toolsTab.press('ArrowRight');
+    await expect(setupTab).toHaveAttribute('aria-selected', 'true');
+    await toolsTab.press('End');
+    await expect(toolsTab).toHaveAttribute('aria-selected', 'true');
+    await toolsTab.press('Home');
+    await expect(setupTab).toHaveAttribute('aria-selected', 'true');
+    await expect(setupTab).toBeFocused();
+
+    // Start server -> Read 10/10 active.
+    await controls(page).run.click();
+    await expect(summaryBar).toContainText('10 of 30 tools active');
+    await expect(subviewStatus).toContainText('10 of 30 tools active');
+
+    // Staying on Active while stopping (via held command) holds 10 rows with zero 10->30->10 flash.
+    await toolsTab.click();
+    await catalog.getByRole('button', { name: 'Active 10' }).click();
+    await expect(catalog.locator('.mcp-tool-row')).toHaveCount(10);
+    await expect(catalog.locator('.mcp-sr-only[aria-live="polite"]')).toHaveText('Showing 10 of 30 tools');
+    await setupTab.click();
+    await page.evaluate(() => { window.__mockMcpHeldCommands = ['mcp_http_stop']; });
+    await controls(page).run.click();
+    await expect(summaryBar).toContainText('Stopping local MCP server...');
+    await toolsTab.click();
+    await expect(catalog.getByRole('button', { name: 'Stopping' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(catalog.locator('.mcp-tool-row')).toHaveCount(10);
+    await expect(catalog.locator('.mcp-tool-state', { hasText: 'Stopping' })).toHaveCount(10);
+    await page.evaluate(() => window.__releaseMockMcpCommands!());
+    await expect(subviewStatus).toContainText('Stopped · 10 of 30 on start');
+    await expect(catalog.getByRole('button', { name: 'On start 10' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(catalog.locator('.mcp-tool-row')).toHaveCount(10);
+
+    // Start again, toggle Write ON -> 24, Delete ON -> 30, Read OFF -> 20 (Prompts 0/3).
+    await setupTab.click();
+    await controls(page).run.click();
+    await expect(summaryBar).toContainText('10 of 30 tools active');
+    await controls(page).edits.click();
+    await expect(summaryBar).toContainText('24 of 30 tools active');
+    await toolsTab.click();
+    await expect(catalog.getByRole('button', { name: 'On start 24' })).toHaveCount(0);
+    await expect(catalog.getByRole('button', { name: 'Active 24' })).toBeVisible();
+    await expect(catalog.locator('.mcp-tool-row')).toHaveCount(24);
+    await expect(catalog.locator('.mcp-sr-only[aria-live="polite"]')).toHaveText('Showing 24 of 30 tools');
+
+    await setupTab.click();
+    await controls(page).deletes.click();
+    await expect(summaryBar).toContainText('30 of 30 tools active');
+    await controls(page).reads.click();
+    await expect(summaryBar).toContainText('20 of 30 tools active');
+    await expect(summaryBar).toContainText('Read 0/10');
+    await expect(summaryBar).toContainText('Prompts 0/3');
+
+    await toolsTab.click();
+    await expect(catalog).toContainText('Reads are off: active write tools return minimal ok/id receipts without returning stored data.');
+    await catalog.getByRole('button', { name: 'Prompts 3' }).click();
+    await expect(catalog.locator('.mcp-tool-row')).toHaveCount(3);
+    await expect(catalog.locator('.mcp-tool-state', { hasText: 'Off' })).toHaveCount(3);
+    expect(await catalog.locator('.mcp-tool-state').first().getAttribute('aria-label')).toBeNull();
+    await expect(catalog.locator('.mcp-tool-state .mcp-sr-only').first()).toContainText('Allow AI reads');
+  });
+
+  test('shows starting state while launch auto-start waits on keychain', async ({ page }) => {
+    await bootApp(page, {
+      saved: { myokr_mcp_http_enabled: 'true', myokr_mcp_allow_read: 'true' },
+      held: ['mcp_http_start'],
+    });
+    await openMcpTab(page);
+    const { mcp } = controls(page);
+    const summaryBar = mcp.locator('.mcp-tool-summary-bar');
+    await expect(summaryBar).toContainText('Starting local MCP server · 10 of 30 tools pending');
+    await mcp.getByRole('tab', { name: 'Tools & prompts' }).click();
+    await expect(mcp.locator('#mcp-tools-catalog')).not.toContainText('Turn on Run local MCP server in Setup');
+    await page.evaluate(() => window.__releaseMockMcpCommands!());
+    await expect(mcp.locator('.mcp-subview-status')).toContainText('10 of 30 tools active');
+  });
+
+  test('hides Active/On start tab when server status is unavailable', async ({ page }) => {
+    await bootApp(page, { failures: { mcp_http_status: 99 } });
+    await openMcpTab(page);
+    const mcp = page.locator('.mcp-settings');
+    await expect(mcp.locator('.mcp-tool-summary-bar')).toContainText('Server status unavailable');
+    await mcp.getByRole('tab', { name: 'Tools & prompts' }).click();
+    await expect(mcp.locator('#mcp-tools-catalog').getByRole('button', { name: /^(Active|On start) / })).toHaveCount(0);
+  });
+
+  test('marks delete tools Unknown when bridge status fails while writes are enabled', async ({ page }) => {
+    await bootApp(page, {
+      saved: { myokr_mcp_http_enabled: 'true', myokr_mcp_bridge_enabled: 'true' },
+      failures: { mcp_bridge_status: 99 },
+    });
+    await openMcpTab(page);
+    const mcp = page.locator('.mcp-settings');
+    await expect(mcp.locator('.mcp-tool-summary-bar')).toContainText('24+ of 30 tools active');
+    await expect(mcp.locator('.mcp-tool-summary-bar')).toContainText('Delete ?/6');
+    await mcp.getByRole('tab', { name: 'Tools & prompts' }).click();
+    const catalog = mcp.locator('#mcp-tools-catalog');
+    await expect(catalog).toContainText('Could not read write bridge status; delete tools are marked Unknown.');
+    await catalog.getByRole('button', { name: 'Active 24+' }).click();
+    await expect(catalog.locator('.mcp-tools-unknown-note')).toContainText('6 delete tools are not included');
+    await catalog.getByRole('button', { name: 'Delete 6' }).click();
+    await expect(catalog.locator('.mcp-tool-state', { hasText: 'Unknown' })).toHaveCount(6);
+  });
+
+  test('reports Delete 0/6 (not Unknown) when server is stopped and bridge status fails', async ({ page }) => {
+    await bootApp(page, {
+      saved: { myokr_mcp_bridge_enabled: 'true' },
+      failures: { mcp_bridge_status: 99 },
+    });
+    await openMcpTab(page);
+    const mcp = page.locator('.mcp-settings');
+    await expect(mcp.locator('.mcp-tool-summary-bar')).toContainText('Delete 0/6');
+    await expect(mcp.locator('.mcp-tool-summary-bar')).not.toContainText('Delete ?/6');
+  });
+
+  test('deduplicates unchanged status polls while still emitting real status changes', async ({ page }) => {
+    await bootApp(page, { saved: { myokr_mcp_http_enabled: 'true' } });
+    await openMcpTab(page);
+    await expect(page.locator('.mcp-subview-status')).toContainText('10 of 30 tools active');
+
+    const emissions = await page.evaluate(async () => {
+      const controller = await import('/src/lib/mcp-bridge-controller.ts');
+      let count = 0;
+      const unsub = controller.subscribeMcpBridge(() => { count += 1; });
+      await controller.refreshMcpBridgeStatus();
+      await controller.refreshMcpBridgeStatus();
+      await controller.refreshMcpBridgeStatus();
+      const unchangedEmissions = count;
+
+      await window.__dispatchMockMcpHttpRequest!({
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+        readEnabled: true,
+        deleteEnabled: false,
+      });
+      await controller.refreshMcpBridgeStatus();
+      const afterChangeEmissions = count;
+
+      // Repeated poll failures emit once on stale transition, then dedup identical failures.
+      window.__setMockMcpCommandFailure!('mcp_http_status', 'Temporary failure.');
+      await controller.refreshMcpBridgeStatus();
+      await controller.refreshMcpBridgeStatus();
+      const afterFailureEmissions = count;
+
+      // Recovery back to clean status emits even though bridge/http payload matches prior good status.
+      window.__setMockMcpCommandFailure!('mcp_http_status', null);
+      await controller.refreshMcpBridgeStatus();
+      const afterRecoveryEmissions = count;
+      unsub();
+      return { unchangedEmissions, afterChangeEmissions, afterFailureEmissions, afterRecoveryEmissions };
+    });
+
+    expect(emissions).toEqual({
+      unchangedEmissions: 0,
+      afterChangeEmissions: 1,
+      afterFailureEmissions: 2,
+      afterRecoveryEmissions: 3,
+    });
+  });
+
+  test('supports cross-cutting prompt search, zero scroll-snap filtering, IME-safe Escape, and overflow-free responsive layout', async ({ page }) => {
+    await bootApp(page);
+    await openMcpTab(page);
+    await page.getByRole('tab', { name: 'Tools & prompts' }).click();
+    const catalog = page.locator('#mcp-tools-catalog');
+    const search = catalog.getByRole('textbox', { name: 'Filter MCP tools and prompts' });
+
+    // Cross-cutting search finds prompts right from default All 30 with singular grammar & scrollTop 0.
+    await search.fill('plan-my-day');
+    await expect(catalog.locator('.mcp-tools-group-title', { hasText: 'Built-in prompts' })).toBeVisible();
+    await expect(catalog.locator('.mcp-tool-row')).toHaveCount(1);
+    await expect(catalog.locator('.mcp-tool-name')).toHaveText('plan-my-day');
+    await expect(catalog.locator('.mcp-sr-only[aria-live="polite"]')).toHaveText('Showing 0 tools and 1 prompt');
+    expect(await page.evaluate(() => document.querySelector('.app-main')?.scrollTop ?? -1)).toBe(0);
+
+    // Note search matches conditional delete-gate note.
+    await search.fill('reset_auto');
+    await expect(catalog.locator('.mcp-tool-row')).toHaveCount(1);
+    await expect(catalog.locator('.mcp-tool-name')).toHaveText('focus_update_day_plan');
+
+    // Narrow filter empty state offers one-click cross-filter recovery, keeps scrollTop 0, and restores focus.
+    await catalog.getByRole('button', { name: 'Prompts 3' }).click();
+    await search.fill('clone');
+    await expect(catalog).toContainText('1 matching item found in other filters.');
+    expect(await page.evaluate(() => document.querySelector('.app-main')?.scrollTop ?? -1)).toBe(0);
+    await catalog.getByRole('button', { name: 'Search all tools & prompts' }).click();
+    await expect(catalog.getByRole('button', { name: 'All 30' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(search).toBeFocused();
+    await expect(catalog.locator('.mcp-tool-row').first()).toBeVisible();
+
+    // IME-composing Escape (keyCode 229 and isComposing: true) must NOT clear search; regular Escape clears it.
+    await search.evaluate((el) => {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, keyCode: 229 }));
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: true }));
+    });
+    await expect(search).toHaveValue('clone');
+    await search.press('Escape');
+    await expect(search).toHaveValue('');
+
+    // Query persists across Tools & prompts -> Setup -> Tools & prompts.
+    await search.fill('weekly');
+    await page.getByRole('tab', { name: 'Setup' }).click();
+    await page.getByRole('tab', { name: 'Tools & prompts' }).click();
+    await expect(search).toHaveValue('weekly');
+
+    // Clear X button clears query and returns focus to the search input.
+    await catalog.getByRole('button', { name: 'Clear tool filter' }).click();
+    await expect(search).toHaveValue('');
+    await expect(search).toBeFocused();
+
+    // Zero horizontal overflow AND zero outer-document vertical scroll across viewports.
+    // Regression guard: .mcp-sr-only must never escape .app-layout { overflow: hidden } to BODY.
+    for (const viewport of [
+      { width: 1280, height: 800 },
+      { width: 1024, height: 720 },
+      { width: 820, height: 640 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(viewport);
+      const overflow = await page.evaluate(() => {
+        const main = document.querySelector('.app-main');
+        const card = document.querySelector('#mcp-tools-catalog');
+        if (!main || !card) return null;
+        const escapedSr = [...document.querySelectorAll('.mcp-sr-only')].filter(
+          (el) => (el as HTMLElement).offsetParent === document.body,
+        ).length;
+        return {
+          docX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          docY: document.documentElement.scrollHeight - window.innerHeight,
+          mainX: main.scrollWidth - main.clientWidth,
+          cardX: card.scrollWidth - card.clientWidth,
+          escapedSr,
+        };
+      });
+      expect(overflow, `${viewport.width}x${viewport.height}`).toEqual({
+        docX: 0,
+        docY: 0,
+        mainX: 0,
+        cardX: 0,
+        escapedSr: 0,
+      });
+    }
+
+    // Scrolling to the bottom of the 30-tool list at desktop width keeps the sidebar pinned at y = 0.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const pinnedAfterBottomScroll = await page.evaluate(() => {
+      const main = document.querySelector('.app-main');
+      const sidebar = document.querySelector('.app-sidebar');
+      if (!main || !sidebar) return null;
+      main.scrollTop = main.scrollHeight;
+      return {
+        windowScrollY: window.scrollY,
+        docScrollYOverflow: document.documentElement.scrollHeight - window.innerHeight,
+        sidebarTop: Math.round(sidebar.getBoundingClientRect().top),
+        sidebarHeight: Math.round(sidebar.getBoundingClientRect().height),
+      };
+    });
+    expect(pinnedAfterBottomScroll).toEqual({
+      windowScrollY: 0,
+      docScrollYOverflow: 0,
+      sidebarTop: 0,
+      sidebarHeight: 800,
+    });
+
+    // Also verify Setup has zero horizontal overflow and zero outer vertical scroll at 390x844.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole('tab', { name: 'Setup' }).click();
+    const setupOverflow = await page.evaluate(() => {
+      const main = document.querySelector('.app-main');
+      const clientCard = document.querySelector('.mcp-client-setup-card');
+      if (!main || !clientCard) return null;
+      return {
+        docX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        docY: document.documentElement.scrollHeight - window.innerHeight,
+        mainX: main.scrollWidth - main.clientWidth,
+        clientCardX: clientCard.scrollWidth - clientCard.clientWidth,
+      };
+    });
+    expect(setupOverflow, 'Setup 390x844').toEqual({ docX: 0, docY: 0, mainX: 0, clientCardX: 0 });
   });
 });
