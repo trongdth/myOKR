@@ -1047,7 +1047,19 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     await expect(subviewStatus).toContainText('Stopped · 10 of 30 on start');
     await expect(mcp.locator('.mcp-access-list')).toContainText('all 30 MCP tools and 3 prompts');
 
-    // Client setup spans full grid width with Copy URL + Copy config on one line at 1280x800.
+    // Client setup spans full grid width with Copy URL + Copy config on one line,
+    // and Local MCP server aligns flush at its bottom edge with How access works across desktop widths.
+    for (const width of [1440, 1280, 1024]) {
+      await page.setViewportSize({ width, height: 900 });
+      const rowBottomDelta = await page.evaluate(() => {
+        const left = document.querySelector('[aria-labelledby="mcp-server-heading"]');
+        const right = document.querySelector('[aria-labelledby="mcp-access-heading"]');
+        if (!left || !right) return null;
+        return Math.abs(Math.round(left.getBoundingClientRect().bottom - right.getBoundingClientRect().bottom));
+      });
+      expect(rowBottomDelta, `bottom edge parity at ${width}px`).toBe(0);
+    }
+
     await page.setViewportSize({ width: 1280, height: 800 });
     const setupMetrics = await page.evaluate(() => {
       const grid = document.querySelector('.mcp-settings');

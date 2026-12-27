@@ -1260,8 +1260,13 @@
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
   gap: 18px;
-  align-items: start;
+  align-items: stretch;
   min-width: 0;
+}
+
+.mcp-setup-tabpanel > .settings-col-main > .settings-panel-card,
+.mcp-setup-tabpanel > .settings-col-rail > .settings-panel-card:last-child {
+  flex: 1;
 }
 
 .mcp-tools-tabpanel {
@@ -1314,6 +1319,7 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+  margin-top: auto;
   padding-top: 14px;
   border-top: 1px solid var(--border-subtle);
 }
@@ -1741,6 +1747,16 @@
   .settings-grid-body,
   .mcp-setup-tabpanel {
     grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .mcp-setup-tabpanel > .settings-col-main > .settings-panel-card,
+  .mcp-setup-tabpanel > .settings-col-rail > .settings-panel-card:last-child {
+    flex: none;
+  }
+
+  .mcp-tool-summary-bar {
+    margin-top: 0;
   }
 
   .settings-shell .plan-tab-strip .settings-strip-meta {
