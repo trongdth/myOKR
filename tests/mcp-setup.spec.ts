@@ -1316,7 +1316,8 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
     await expect(search).toHaveValue('');
     await expect(search).toBeFocused();
 
-    // Zero horizontal overflow across 1280x800, 1024x720, 820x640, and 390x844 on Tools & prompts.
+    // Zero horizontal overflow AND zero outer-document vertical scroll across viewports.
+    // Regression guard: .mcp-sr-only must never escape .app-layout { overflow: hidden } to BODY.
     for (const viewport of [
       { width: 1280, height: 800 },
       { width: 1024, height: 720 },
@@ -1328,27 +1329,61 @@ test.describe('AI & MCP settings (HTTP URL + stdio fallback)', () => {
         const main = document.querySelector('.app-main');
         const card = document.querySelector('#mcp-tools-catalog');
         if (!main || !card) return null;
+        const escapedSr = [...document.querySelectorAll('.mcp-sr-only')].filter(
+          (el) => (el as HTMLElement).offsetParent === document.body,
+        ).length;
         return {
-          doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-          main: main.scrollWidth - main.clientWidth,
-          card: card.scrollWidth - card.clientWidth,
+          docX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          docY: document.documentElement.scrollHeight - window.innerHeight,
+          mainX: main.scrollWidth - main.clientWidth,
+          cardX: card.scrollWidth - card.clientWidth,
+          escapedSr,
         };
       });
-      expect(overflow, `${viewport.width}x${viewport.height}`).toEqual({ doc: 0, main: 0, card: 0 });
+      expect(overflow, `${viewport.width}x${viewport.height}`).toEqual({
+        docX: 0,
+        docY: 0,
+        mainX: 0,
+        cardX: 0,
+        escapedSr: 0,
+      });
     }
 
-    // Also verify Setup has zero horizontal overflow at 390x844.
+    // Scrolling to the bottom of the 30-tool list at desktop width keeps the sidebar pinned at y = 0.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const pinnedAfterBottomScroll = await page.evaluate(() => {
+      const main = document.querySelector('.app-main');
+      const sidebar = document.querySelector('.app-sidebar');
+      if (!main || !sidebar) return null;
+      main.scrollTop = main.scrollHeight;
+      return {
+        windowScrollY: window.scrollY,
+        docScrollYOverflow: document.documentElement.scrollHeight - window.innerHeight,
+        sidebarTop: Math.round(sidebar.getBoundingClientRect().top),
+        sidebarHeight: Math.round(sidebar.getBoundingClientRect().height),
+      };
+    });
+    expect(pinnedAfterBottomScroll).toEqual({
+      windowScrollY: 0,
+      docScrollYOverflow: 0,
+      sidebarTop: 0,
+      sidebarHeight: 800,
+    });
+
+    // Also verify Setup has zero horizontal overflow and zero outer vertical scroll at 390x844.
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole('tab', { name: 'Setup' }).click();
     const setupOverflow = await page.evaluate(() => {
       const main = document.querySelector('.app-main');
       const clientCard = document.querySelector('.mcp-client-setup-card');
       if (!main || !clientCard) return null;
       return {
-        doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-        main: main.scrollWidth - main.clientWidth,
-        clientCard: clientCard.scrollWidth - clientCard.clientWidth,
+        docX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        docY: document.documentElement.scrollHeight - window.innerHeight,
+        mainX: main.scrollWidth - main.clientWidth,
+        clientCardX: clientCard.scrollWidth - clientCard.clientWidth,
       };
     });
-    expect(setupOverflow, 'Setup 390x844').toEqual({ doc: 0, main: 0, clientCard: 0 });
+    expect(setupOverflow, 'Setup 390x844').toEqual({ docX: 0, docY: 0, mainX: 0, clientCardX: 0 });
   });
 });

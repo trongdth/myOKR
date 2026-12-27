@@ -5,6 +5,7 @@
 
 /* ===== APP LAYOUT ===== */
 .app-layout {
+  position: relative;
   display: flex;
   /* Fixed-viewport app shell: sidebar stays put, .app-main is the single
      scroller so sticky in-content affordances (Tasks quick-add, Review rail) pin. */
