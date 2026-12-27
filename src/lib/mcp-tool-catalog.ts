@@ -478,14 +478,31 @@ export function summarizeMcpCatalog(input: McpToolAvailabilityInput): McpCatalog
   };
 }
 
+export const MCP_TOOLS_BY_DOMAIN: Readonly<Record<McpToolDomain, readonly McpToolCatalogEntry[]>> = {
+  focus: MCP_TOOL_CATALOG.filter((tool) => tool.domain === 'focus'),
+  plan: MCP_TOOL_CATALOG.filter((tool) => tool.domain === 'plan'),
+  analytics: MCP_TOOL_CATALOG.filter((tool) => tool.domain === 'analytics'),
+};
+
+const SEARCH_TEXT_CACHE = new WeakMap<object, string>();
+
+function buildSearchText(entry: { name: string; title: string; summary: string; note?: string }): string {
+  return `${entry.name}\n${entry.title}\n${entry.summary}\n${entry.note ?? ''}`.toLowerCase();
+}
+
+// Cache only immutable static catalog entries; ad-hoc objects compute directly so mutations stay fresh.
+for (let i = 0; i < MCP_TOOL_CATALOG.length; i++) {
+  SEARCH_TEXT_CACHE.set(MCP_TOOL_CATALOG[i], buildSearchText(MCP_TOOL_CATALOG[i]));
+}
+for (let i = 0; i < MCP_PROMPT_CATALOG.length; i++) {
+  SEARCH_TEXT_CACHE.set(MCP_PROMPT_CATALOG[i], buildSearchText(MCP_PROMPT_CATALOG[i]));
+}
+
 export function matchesCatalogQuery(
   entry: { name: string; title: string; summary: string; note?: string },
   normalizedQuery: string,
 ): boolean {
   if (!normalizedQuery) return true;
-  if (entry.name.toLowerCase().indexOf(normalizedQuery) !== -1) return true;
-  if (entry.title.toLowerCase().indexOf(normalizedQuery) !== -1) return true;
-  if (entry.summary.toLowerCase().indexOf(normalizedQuery) !== -1) return true;
-  if (entry.note && entry.note.toLowerCase().indexOf(normalizedQuery) !== -1) return true;
-  return false;
+  const text = SEARCH_TEXT_CACHE.get(entry) ?? buildSearchText(entry);
+  return text.indexOf(normalizedQuery) !== -1;
 }

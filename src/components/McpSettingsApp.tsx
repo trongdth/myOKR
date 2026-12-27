@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   Check,
   Copy,
@@ -10,9 +10,8 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import ConfirmModal from './ConfirmModal';
-import McpToolsCatalog from './settings/McpToolsCatalog';
+import McpToolsCatalog, { type CatalogFilter } from './settings/McpToolsCatalog';
 import { Select } from './shared/Select';
-import { preferredScrollBehavior } from '../lib/a11y';
 import { copyTextToClipboard } from '../lib/clipboard';
 import {
   summarizeMcpCatalog,
@@ -72,9 +71,13 @@ function serverStatus(
 }
 
 type CopyTarget = 'config' | 'secondary' | 'url' | 'token' | null;
+type McpView = 'setup' | 'tools';
 
 export default function McpSettingsApp() {
   const state = useMcpBridgeController();
+  const [activeView, setActiveView] = useState<McpView>('setup');
+  const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>('all');
+  const [catalogQuery, setCatalogQuery] = useState('');
   const [setupMode, setSetupMode] = useState<McpSetupMode>('http');
   const [presetId, setPresetId] = useState<McpSetupPresetId>('antigravity');
   const [configFormat, setConfigFormat] = useState<McpConfigFormat>('full');
@@ -86,6 +89,25 @@ export default function McpSettingsApp() {
   const [copyError, setCopyError] = useState<string | null>(null);
   const [rotateOpen, setRotateOpen] = useState(false);
   const copyTimer = useRef<number | null>(null);
+  const pendingFocusRafRef = useRef<number | null>(null);
+  const latestViewRef = useRef<McpView>('setup');
+
+  latestViewRef.current = activeView;
+
+  const cancelPendingFocus = useCallback(() => {
+    if (pendingFocusRafRef.current !== null) {
+      window.cancelAnimationFrame(pendingFocusRafRef.current);
+      pendingFocusRafRef.current = null;
+    }
+  }, []);
+
+  const scheduleFocus = useCallback((elementId: string, preventScroll = false) => {
+    cancelPendingFocus();
+    pendingFocusRafRef.current = window.requestAnimationFrame(() => {
+      pendingFocusRafRef.current = null;
+      document.getElementById(elementId)?.focus({ preventScroll });
+    });
+  }, [cancelPendingFocus]);
 
   const platform = state.runtime?.platform ?? null;
   const presets = useMemo(() => getMcpSetupPresets(platform), [platform]);
@@ -178,14 +200,57 @@ export default function McpSettingsApp() {
             `Prompts ${toolSummary.permittedPrompts}/${toolSummary.totalPrompts}`,
           ];
 
-  const scrollToToolsCatalog = () => {
-    const catalog = document.getElementById('mcp-tools-catalog');
-    if (catalog) {
-      catalog.scrollIntoView({ block: 'start', behavior: preferredScrollBehavior() });
-    }
-    const heading = document.getElementById('mcp-tools-heading');
-    heading?.focus({ preventScroll: true });
+  const resetMainScroll = () => {
+    const main = document.querySelector('.app-main');
+    if (main) main.scrollTop = 0;
   };
+
+  const switchView = useCallback((next: McpView, focusTargetId?: string, preventScroll = false) => {
+    latestViewRef.current = next;
+    setActiveView(next);
+    resetMainScroll();
+    if (focusTargetId) scheduleFocus(focusTargetId, preventScroll);
+    else cancelPendingFocus();
+  }, [cancelPendingFocus, scheduleFocus]);
+
+  const openToolsView = useCallback(() => {
+    switchView('tools', 'mcp-tools-heading', true);
+  }, [switchView]);
+
+  const openSetupView = useCallback(() => {
+    switchView('setup', 'mcp-server-heading', true);
+  }, [switchView]);
+
+  const handleSubviewKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') {
+      return;
+    }
+    e.preventDefault();
+    const current = latestViewRef.current;
+    const next: McpView =
+      e.key === 'Home'
+        ? 'setup'
+        : e.key === 'End'
+          ? 'tools'
+          : current === 'setup'
+            ? 'tools'
+            : 'setup';
+    switchView(next, next === 'setup' ? 'mcp-view-tab-setup' : 'mcp-view-tab-tools');
+  };
+
+  const subviewStatusText =
+    serverPhase === 'running'
+      ? `${toolSummary.activeTools}${unknownSuffix} of ${toolSummary.totalTools} tools active${state.statusStale ? ' · Status may be stale' : ''}`
+      : serverPhase === 'stopped'
+        ? `Stopped · ${toolSummary.permittedTools}${unknownSuffix} of ${toolSummary.totalTools} on start${state.statusStale ? ' · Status may be stale' : ''}`
+        : serverPhase === 'starting'
+          ? `Starting · ${toolSummary.permittedTools}${unknownSuffix} pending`
+          : serverPhase === 'stopping'
+            ? 'Stopping...'
+            : `${toolSummary.totalTools} tools · ${toolSummary.totalPrompts} prompts`;
+
+  const subviewStatusActive =
+    serverPhase === 'running' && (toolSummary.activeTools > 0 || toolSummary.activePrompts > 0);
 
   useEffect(() => {
     setPortDraft(String(activePort));
@@ -225,7 +290,8 @@ export default function McpSettingsApp() {
 
   useEffect(() => () => {
     if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
-  }, []);
+    cancelPendingFocus();
+  }, [cancelPendingFocus]);
 
   const previewSnippet = useMemo(() => {
     if (setupMode === 'stdio') {
@@ -340,50 +406,102 @@ export default function McpSettingsApp() {
 
   const showStdioHintForHttp = setupMode === 'http' && preset.prefersStdio;
 
+  const hasAlerts =
+    Boolean(state.error) ||
+    Boolean(state.httpError) ||
+    Boolean(state.statusError) ||
+    Boolean(state.warning) ||
+    Boolean(state.http && !state.http.tokenPersisted && state.http.tokenConfigured) ||
+    Boolean(state.notice);
+
   return (
     <div className="settings-grid-body mcp-settings">
-      <div className="settings-col-main">
-        {state.error && (
-          <div className="settings-error-banner" role="alert">
-            {state.error}
-          </div>
-        )}
-        {state.httpError && (
-          <div className="settings-error-banner" role="alert">
-            {state.httpError}
-          </div>
-        )}
-        {state.statusError && (
-          <div className="settings-error-banner mcp-status-error" role="alert">
-            <span>{state.statusError}</span>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() => { void refreshMcpBridgeStatus(); }}
-            >
-              <RefreshCw size={16} aria-hidden="true" /> Try again
-            </button>
-          </div>
-        )}
-        {state.warning && (
-          <div className="mcp-warning-banner" role="status">
-            {state.warning}
-          </div>
-        )}
-        {state.http && !state.http.tokenPersisted && state.http.tokenConfigured && (
-          <div className="mcp-warning-banner" role="status">
-            OS keychain unavailable. Your HTTP access token is temporary for this session and will reset on the next launch.
-          </div>
-        )}
-        {state.notice && (
-          <div className="mcp-notice" role="status">
-            {state.notice}
-          </div>
-        )}
+      <div className="mcp-subview-bar">
+        <div
+          className="mcp-segmented-bar"
+          role="tablist"
+          aria-label="AI & MCP view"
+          onKeyDown={handleSubviewKeyDown}
+        >
+          <button
+            id="mcp-view-tab-setup"
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'setup'}
+            aria-controls={activeView === 'setup' ? 'mcp-view-panel-setup' : undefined}
+            tabIndex={activeView === 'setup' ? 0 : -1}
+            className={`mcp-segment-btn${activeView === 'setup' ? ' is-active' : ''}`}
+            onClick={() => switchView('setup')}
+          >
+            Setup
+          </button>
+          <button
+            id="mcp-view-tab-tools"
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'tools'}
+            aria-controls={activeView === 'tools' ? 'mcp-view-panel-tools' : undefined}
+            tabIndex={activeView === 'tools' ? 0 : -1}
+            className={`mcp-segment-btn${activeView === 'tools' ? ' is-active' : ''}`}
+            onClick={() => switchView('tools')}
+          >
+            Tools &amp; prompts
+          </button>
+        </div>
+        <span className={`mcp-subview-status${subviewStatusActive ? ' is-active' : ''}`}>
+          {subviewStatusActive && <span className="mcp-tool-state-dot" aria-hidden="true" />}
+          {subviewStatusText}
+        </span>
+      </div>
 
-        <section className="settings-panel-card" aria-labelledby="mcp-server-heading">
-          <div className="panel-header-row">
-            <h2 id="mcp-server-heading" className="panel-eyebrow">Local MCP server</h2>
+      {hasAlerts && (
+        <div className="mcp-alerts-stack">
+          {state.error && (
+            <div className="settings-error-banner" role="alert">
+              {state.error}
+            </div>
+          )}
+          {state.httpError && (
+            <div className="settings-error-banner" role="alert">
+              {state.httpError}
+            </div>
+          )}
+          {state.statusError && (
+            <div className="settings-error-banner mcp-status-error" role="alert">
+              <span>{state.statusError}</span>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => { void refreshMcpBridgeStatus(); }}
+              >
+                <RefreshCw size={16} aria-hidden="true" /> Try again
+              </button>
+            </div>
+          )}
+          {state.warning && (
+            <div className="mcp-warning-banner" role="status">
+              {state.warning}
+            </div>
+          )}
+          {state.http && !state.http.tokenPersisted && state.http.tokenConfigured && (
+            <div className="mcp-warning-banner" role="status">
+              OS keychain unavailable. Your HTTP access token is temporary for this session and will reset on the next launch.
+            </div>
+          )}
+          {state.notice && (
+            <div className="mcp-notice" role="status">
+              {state.notice}
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeView === 'setup' ? (
+          <div id="mcp-view-panel-setup" role="tabpanel" aria-labelledby="mcp-view-tab-setup" className="mcp-setup-tabpanel">
+            <div className="settings-col-main">
+              <section className="settings-panel-card" aria-labelledby="mcp-server-heading">
+                <div className="panel-header-row">
+                  <h2 id="mcp-server-heading" tabIndex={-1} className="panel-eyebrow mcp-panel-heading">Local MCP server</h2>
             <span className={`mcp-runtime-badge is-${runtimeStatus}`}>
               <span className="mcp-runtime-dot" aria-hidden="true" />
               {runtimeBadgeText}
@@ -572,14 +690,78 @@ export default function McpSettingsApp() {
             <button
               type="button"
               className="btn-ghost mcp-view-tools-btn"
-              onClick={scrollToToolsCatalog}
+              onClick={openToolsView}
             >
               View tools
             </button>
           </div>
         </section>
+      </div>
 
-        <section className="settings-panel-card" aria-labelledby="mcp-client-setup-heading">
+      <div className="settings-col-rail">
+        <section className="settings-panel-card" aria-labelledby="mcp-token-heading">
+          <div className="panel-header-row">
+            <h2 id="mcp-token-heading" className="panel-eyebrow">Access token</h2>
+            <span className="mcp-local-badge">
+              <ShieldCheck size={16} aria-hidden="true" /> Local only
+            </span>
+          </div>
+          <p className="settings-row-desc">
+            Protects your local HTTP MCP server. Stored in your OS keychain (never synced to
+            Dropbox or Automerge).
+          </p>
+          <div className="mcp-token-box">
+            <code className="mcp-token-value">
+              {revealedToken ?? '••••••••••••••••••••••••••••••••'}
+            </code>
+          </div>
+          {tokenError && <p className="settings-row-desc">{tokenError}</p>}
+          <div className="mcp-token-actions">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={!state.initialized}
+              onClick={() => { void handleToggleReveal(); }}
+            >
+              {revealedToken ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+              {revealedToken ? 'Hide' : 'Reveal'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={!state.initialized}
+              onClick={() => { void handleCopyWithToken('token'); }}
+            >
+              {copyTarget === 'token' ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+              {copyTarget === 'token' ? 'Copied' : 'Copy token'}
+            </button>
+          </div>
+          <button
+            type="button"
+            className="btn btn-ghost mcp-rotate-btn"
+            disabled={!state.initialized || busy}
+            onClick={() => setRotateOpen(true)}
+          >
+            <RotateCcw size={16} aria-hidden="true" /> Rotate token
+          </button>
+          <p className="mcp-card-footnote">
+            Rotating takes effect immediately without restarting the server. Clients using the
+            old token will need the updated config.
+          </p>
+        </section>
+
+        <section className="settings-panel-card" aria-labelledby="mcp-access-heading">
+          <h2 id="mcp-access-heading" className="panel-eyebrow">How access works</h2>
+          <ol className="mcp-access-list">
+            <li>HTTP URL mode serves all {toolSummary.totalTools} MCP tools and {toolSummary.totalPrompts} prompts at {activeUrl} while myOKR is open or running in the menu bar.</li>
+            <li>Read, write and delete permissions are enforced independently in real time.</li>
+            <li>Delete access always resets to off whenever writes stop or myOKR restarts.</li>
+            <li>Claude Desktop connects over stdio via the bundled proxy with no Node.js or token in config.</li>
+          </ol>
+        </section>
+      </div>
+
+      <section className="settings-panel-card mcp-client-setup-card" aria-labelledby="mcp-client-setup-heading">
           <div className="panel-header-row">
             <h2 id="mcp-client-setup-heading" className="panel-eyebrow">Client setup</h2>
             <span className="settings-autosave-hint">Copy only. myOKR never edits other apps.</span>
@@ -766,77 +948,22 @@ export default function McpSettingsApp() {
           )}
         </section>
       </div>
-
-      <div className="settings-col-rail">
-        <section className="settings-panel-card" aria-labelledby="mcp-token-heading">
-          <div className="panel-header-row">
-            <h2 id="mcp-token-heading" className="panel-eyebrow">Access token</h2>
-            <span className="mcp-local-badge">
-              <ShieldCheck size={16} aria-hidden="true" /> Local only
-            </span>
-          </div>
-          <p className="settings-row-desc">
-            Protects your local HTTP MCP server. Stored in your OS keychain (never synced to
-            Dropbox or Automerge).
-          </p>
-          <div className="mcp-token-box">
-            <code className="mcp-token-value">
-              {revealedToken ?? '••••••••••••••••••••••••••••••••'}
-            </code>
-          </div>
-          {tokenError && <p className="settings-row-desc">{tokenError}</p>}
-          <div className="mcp-token-actions">
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={!state.initialized}
-              onClick={() => { void handleToggleReveal(); }}
-            >
-              {revealedToken ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
-              {revealedToken ? 'Hide' : 'Reveal'}
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={!state.initialized}
-              onClick={() => { void handleCopyWithToken('token'); }}
-            >
-              {copyTarget === 'token' ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
-              {copyTarget === 'token' ? 'Copied' : 'Copy token'}
-            </button>
-          </div>
-          <button
-            type="button"
-            className="btn btn-ghost mcp-rotate-btn"
-            disabled={!state.initialized || busy}
-            onClick={() => setRotateOpen(true)}
-          >
-            <RotateCcw size={16} aria-hidden="true" /> Rotate token
-          </button>
-          <p className="mcp-card-footnote">
-            Rotating takes effect immediately without restarting the server. Clients using the
-            old token will need the updated config.
-          </p>
-        </section>
-
-        <section className="settings-panel-card" aria-labelledby="mcp-access-heading">
-          <h2 id="mcp-access-heading" className="panel-eyebrow">How access works</h2>
-          <ol className="mcp-access-list">
-            <li>HTTP URL mode serves all {toolSummary.totalTools} MCP tools and {toolSummary.totalPrompts} prompts at {activeUrl} while myOKR is open or running in the menu bar.</li>
-            <li>Read, write and delete permissions are enforced independently in real time.</li>
-            <li>Delete access always resets to off whenever writes stop or myOKR restarts.</li>
-            <li>Claude Desktop connects over stdio via the bundled proxy with no Node.js or token in config.</li>
-          </ol>
-        </section>
-      </div>
-
-      <McpToolsCatalog
-        serverPhase={serverPhase}
-        allowRead={allowRead}
-        allowWrite={allowWrite}
-        deleteState={deleteState}
-        statusStale={state.statusStale}
-      />
+      ) : (
+        <div id="mcp-view-panel-tools" role="tabpanel" aria-labelledby="mcp-view-tab-tools" className="mcp-tools-tabpanel">
+          <McpToolsCatalog
+            serverPhase={serverPhase}
+            allowRead={allowRead}
+            allowWrite={allowWrite}
+            deleteState={deleteState}
+            statusStale={state.statusStale}
+            filter={catalogFilter}
+            onFilterChange={setCatalogFilter}
+            query={catalogQuery}
+            onQueryChange={setCatalogQuery}
+            onManagePermissions={openSetupView}
+          />
+        </div>
+      )}
 
       <ConfirmModal
         isOpen={rotateOpen}

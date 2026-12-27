@@ -29,6 +29,7 @@ import {
   MCP_PROMPT_CATALOG,
   MCP_TOOL_CATALOG,
   MCP_TOOL_DOMAINS,
+  MCP_TOOLS_BY_DOMAIN,
   summarizeMcpCatalog,
 } from '../../src/lib/mcp-tool-catalog';
 import { clearLoaderCache } from '../src/loader';
@@ -1287,6 +1288,15 @@ test('MCP tool and prompt catalog matches live tools/list and prompts/list 1-to-
     assert.equal(matchesCatalogQuery(updatePlan, 'reset_auto'), true);
     assert.equal(matchesCatalogQuery(updatePlan, 'weekly-review'), false);
     assert.equal(matchesCatalogQuery(MCP_PROMPT_CATALOG[0], 'one change'), true);
+    assert.equal(
+      MCP_TOOLS_BY_DOMAIN.focus.length +
+        MCP_TOOLS_BY_DOMAIN.plan.length +
+        MCP_TOOLS_BY_DOMAIN.analytics.length,
+      MCP_TOOL_CATALOG.length,
+    );
+    assert.deepEqual(MCP_TOOLS_BY_DOMAIN.focus.map((t) => t.name), MCP_TOOL_CATALOG.filter((t) => t.domain === 'focus').map((t) => t.name));
+    assert.deepEqual(MCP_TOOLS_BY_DOMAIN.plan.map((t) => t.name), MCP_TOOL_CATALOG.filter((t) => t.domain === 'plan').map((t) => t.name));
+    assert.deepEqual(MCP_TOOLS_BY_DOMAIN.analytics.map((t) => t.name), MCP_TOOL_CATALOG.filter((t) => t.domain === 'analytics').map((t) => t.name));
   } finally {
     await ctx.cleanup();
   }

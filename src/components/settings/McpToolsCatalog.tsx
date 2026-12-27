@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, type KeyboardEvent } from 'react';
 import {
   BarChart3,
   Clock,
@@ -16,6 +16,7 @@ import {
   MCP_PROMPT_CATALOG,
   MCP_TOOL_CATALOG,
   MCP_TOOL_DOMAINS,
+  MCP_TOOLS_BY_DOMAIN,
   summarizeMcpCatalog,
   type McpDeleteGateState,
   type McpPromptCatalogEntry,
@@ -27,15 +28,20 @@ import {
   type McpToolRuntimeState,
 } from '../../lib/mcp-tool-catalog';
 
+export type CatalogFilter = 'all' | 'available' | McpToolAccess | 'prompts';
+
 export interface McpToolsCatalogProps {
   serverPhase: McpServerPhase;
   allowRead: boolean;
   allowWrite: boolean;
   deleteState: McpDeleteGateState;
   statusStale: boolean;
+  filter: CatalogFilter;
+  onFilterChange: (next: CatalogFilter) => void;
+  query: string;
+  onQueryChange: (next: string) => void;
+  onManagePermissions?: () => void;
 }
-
-type CatalogFilter = 'all' | 'available' | McpToolAccess | 'prompts';
 
 const ACCESS_LABEL: Record<McpToolAccess, string> = {
   read: 'Read',
@@ -58,23 +64,22 @@ function stateBadgeClass(state: McpToolRuntimeState): string {
   return 'is-unknown';
 }
 
-function stateDotVisible(state: McpToolRuntimeState): boolean {
-  return state === 'active';
-}
-
 function pluralize(count: number, singular: string, plural: string): string {
   return count === 1 ? singular : plural;
 }
 
-export default function McpToolsCatalog({
+function McpToolsCatalogInner({
   serverPhase,
   allowRead,
   allowWrite,
   deleteState,
   statusStale,
+  filter,
+  onFilterChange,
+  query,
+  onQueryChange,
+  onManagePermissions,
 }: McpToolsCatalogProps) {
-  const [filter, setFilter] = useState<CatalogFilter>('all');
-  const [query, setQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const hasInteractedRef = useRef(false);
 
@@ -85,38 +90,77 @@ export default function McpToolsCatalog({
 
   const summary = useMemo(() => summarizeMcpCatalog(availability), [availability]);
 
-  // Keep the availability pill visible across transient `stopping` transitions
+  // Keep the availability tab visible across transient `stopping` transitions
   // so running -> stopping -> stopped stays on the same rows with zero 10->30->10 flash.
-  const hasAvailabilityPill =
+  const hasAvailabilityTab =
     serverPhase === 'running' ||
     serverPhase === 'stopped' ||
     serverPhase === 'starting' ||
     serverPhase === 'stopping';
 
   useEffect(() => {
-    if (!hasAvailabilityPill && filter === 'available') {
-      setFilter('all');
+    if (!hasAvailabilityTab && filter === 'available') {
+      onFilterChange('all');
     }
-  }, [hasAvailabilityPill, filter]);
+  }, [hasAvailabilityTab, filter, onFilterChange]);
 
   const activeFilter: CatalogFilter =
-    !hasAvailabilityPill && filter === 'available' ? 'all' : filter;
+    !hasAvailabilityTab && filter === 'available' ? 'all' : filter;
 
   const normalizedQuery = query.trim().toLowerCase();
   const hasQuery = normalizedQuery.length > 0;
   const unknownSuffix = summary.hasUnknownDeleteCount ? '+' : '';
 
-  const filteredTools = useMemo(() => {
+  const groupedTools = useMemo(() => {
     if (activeFilter === 'prompts') return [];
-    return MCP_TOOL_CATALOG.filter((tool) => {
-      if (activeFilter === 'read' || activeFilter === 'write' || activeFilter === 'delete') {
-        if (tool.access !== activeFilter) return false;
-      } else if (activeFilter === 'available') {
-        if (getAccessPermissionState(tool.access, availability) !== 'permitted') return false;
+    const groups: Array<{
+      meta: (typeof MCP_TOOL_DOMAINS)[number];
+      items: McpToolCatalogEntry[];
+      totalInDomain: number;
+      activeInDomain: number;
+      hasUnknownInDomain: boolean;
+    }> = [];
+
+    for (let d = 0; d < MCP_TOOL_DOMAINS.length; d++) {
+      const meta = MCP_TOOL_DOMAINS[d];
+      const domainAll = MCP_TOOLS_BY_DOMAIN[meta.id];
+      const items: McpToolCatalogEntry[] = [];
+      let activeInDomain = 0;
+      let hasUnknownInDomain = false;
+
+      for (let i = 0; i < domainAll.length; i++) {
+        const tool = domainAll[i];
+        const perm = getAccessPermissionState(tool.access, availability);
+        if (perm === 'permitted' && serverPhase === 'running') activeInDomain += 1;
+        else if (perm === 'unknown') hasUnknownInDomain = true;
+
+        if (activeFilter === 'read' || activeFilter === 'write' || activeFilter === 'delete') {
+          if (tool.access !== activeFilter) continue;
+        } else if (activeFilter === 'available') {
+          if (perm !== 'permitted') continue;
+        }
+        if (!matchesCatalogQuery(tool, normalizedQuery)) continue;
+        items.push(tool);
       }
-      return matchesCatalogQuery(tool, normalizedQuery);
-    });
-  }, [activeFilter, availability, normalizedQuery]);
+
+      if (items.length > 0) {
+        groups.push({
+          meta,
+          items,
+          totalInDomain: domainAll.length,
+          activeInDomain,
+          hasUnknownInDomain,
+        });
+      }
+    }
+    return groups;
+  }, [activeFilter, availability, normalizedQuery, serverPhase]);
+
+  const filteredToolCount = useMemo(() => {
+    let count = 0;
+    for (let i = 0; i < groupedTools.length; i++) count += groupedTools[i].items.length;
+    return count;
+  }, [groupedTools]);
 
   const filteredPrompts = useMemo(() => {
     const includePrompts =
@@ -129,60 +173,19 @@ export default function McpToolsCatalog({
     });
   }, [activeFilter, hasQuery, allowRead, normalizedQuery]);
 
-  const groupedTools = useMemo(() => {
-    const byDomain = new Map<McpToolDomain, McpToolCatalogEntry[]>();
-    for (const domain of MCP_TOOL_DOMAINS) {
-      byDomain.set(domain.id, []);
-    }
-    for (const tool of filteredTools) {
-      byDomain.get(tool.domain)?.push(tool);
-    }
-    return MCP_TOOL_DOMAINS
-      .map((meta) => {
-        const items = byDomain.get(meta.id) ?? [];
-        const domainAll = MCP_TOOL_CATALOG.filter((t) => t.domain === meta.id);
-        let domainActive = 0;
-        let domainUnknown = false;
-        for (const t of domainAll) {
-          const perm = getAccessPermissionState(t.access, availability);
-          if (perm === 'permitted' && serverPhase === 'running') domainActive += 1;
-          else if (perm === 'unknown') domainUnknown = true;
-        }
-        return {
-          meta,
-          items,
-          totalInDomain: domainAll.length,
-          activeInDomain: domainActive,
-          hasUnknownInDomain: domainUnknown,
-        };
-      })
-      .filter((group) => group.items.length > 0);
-  }, [filteredTools, availability, serverPhase]);
-
   const crossFilterMatchCount = useMemo(() => {
     if (!hasQuery) return 0;
-    const toolMatches = MCP_TOOL_CATALOG.filter((t) => matchesCatalogQuery(t, normalizedQuery)).length;
-    const promptMatches = MCP_PROMPT_CATALOG.filter((p) => matchesCatalogQuery(p, normalizedQuery)).length;
-    return toolMatches + promptMatches;
+    let count = 0;
+    for (let i = 0; i < MCP_TOOL_CATALOG.length; i++) {
+      if (matchesCatalogQuery(MCP_TOOL_CATALOG[i], normalizedQuery)) count += 1;
+    }
+    for (let i = 0; i < MCP_PROMPT_CATALOG.length; i++) {
+      if (matchesCatalogQuery(MCP_PROMPT_CATALOG[i], normalizedQuery)) count += 1;
+    }
+    return count;
   }, [hasQuery, normalizedQuery]);
 
-  const totalVisible = filteredTools.length + filteredPrompts.length;
-
-  const badgeText = useMemo(() => {
-    if (serverPhase === 'running') {
-      return `${summary.activeTools}${unknownSuffix} / ${summary.totalTools} tools · ${summary.activePrompts} / ${summary.totalPrompts} prompts active`;
-    }
-    if (serverPhase === 'starting') {
-      return `Starting · ${summary.permittedTools}${unknownSuffix} / ${summary.totalTools} tools`;
-    }
-    if (serverPhase === 'stopping') {
-      return 'Stopping...';
-    }
-    return `${summary.totalTools} tools · ${summary.totalPrompts} prompts`;
-  }, [serverPhase, summary, unknownSuffix]);
-
-  const badgeActive =
-    serverPhase === 'running' && (summary.activeTools > 0 || summary.activePrompts > 0);
+  const totalVisible = filteredToolCount + filteredPrompts.length;
 
   const isNarrowFilterOrSearch =
     hasQuery || (activeFilter !== 'all' && activeFilter !== 'available');
@@ -198,7 +201,7 @@ export default function McpToolsCatalog({
     } else if (serverPhase === 'stopping') {
       notes.push('Stopping local MCP server.');
     } else if (serverPhase === 'stopped') {
-      notes.push('Turn on Run local MCP server above to serve these tools to connected AI clients.');
+      notes.push('Turn on Run local MCP server in Setup to serve these tools to connected AI clients.');
     }
     if (serverPhase === 'running' && !allowRead && allowWrite) {
       notes.push('Reads are off: active write tools return minimal ok/id receipts without returning stored data.');
@@ -214,7 +217,7 @@ export default function McpToolsCatalog({
 
   // Announce filter/search count changes politely without chattering on 2s status polls.
   const liveAnnouncement = useMemo(() => {
-    if (!hasInteractedRef.current) return '';
+    if (!hasInteractedRef.current && !hasQuery && activeFilter === 'all') return '';
     if (!hasQuery && activeFilter === 'all') {
       return `Showing all ${summary.totalTools} tools`;
     }
@@ -225,58 +228,58 @@ export default function McpToolsCatalog({
       return `Showing ${filteredPrompts.length} of ${summary.totalPrompts} ${pluralize(summary.totalPrompts, 'prompt', 'prompts')}`;
     }
     if (hasQuery && filteredPrompts.length > 0) {
-      return `Showing ${filteredTools.length} ${pluralize(filteredTools.length, 'tool', 'tools')} and ${filteredPrompts.length} ${pluralize(filteredPrompts.length, 'prompt', 'prompts')}`;
+      return `Showing ${filteredToolCount} ${pluralize(filteredToolCount, 'tool', 'tools')} and ${filteredPrompts.length} ${pluralize(filteredPrompts.length, 'prompt', 'prompts')}`;
     }
-    return `Showing ${filteredTools.length} of ${summary.totalTools} ${pluralize(summary.totalTools, 'tool', 'tools')}`;
+    return `Showing ${filteredToolCount} of ${summary.totalTools} ${pluralize(summary.totalTools, 'tool', 'tools')}`;
   }, [
     hasQuery,
     activeFilter,
     totalVisible,
     crossFilterMatchCount,
     filteredPrompts.length,
-    filteredTools.length,
+    filteredToolCount,
     summary.totalPrompts,
     summary.totalTools,
   ]);
 
   const handleSelectFilter = (next: CatalogFilter) => {
     hasInteractedRef.current = true;
-    setFilter(next);
+    onFilterChange(next);
   };
 
   const handleSearchChange = (value: string) => {
     hasInteractedRef.current = true;
-    setQuery(value);
+    onQueryChange(value);
   };
 
   const handleSearchKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape' && query.length > 0 && !e.nativeEvent.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       hasInteractedRef.current = true;
-      setQuery('');
+      onQueryChange('');
     }
   };
 
   const handleClearQuery = () => {
     hasInteractedRef.current = true;
-    setQuery('');
+    onQueryChange('');
     searchInputRef.current?.focus();
   };
 
   const handleShowAllTools = () => {
     hasInteractedRef.current = true;
-    setFilter('all');
+    onFilterChange('all');
     searchInputRef.current?.focus();
   };
 
   const handleResetFilters = () => {
     hasInteractedRef.current = true;
-    setFilter('all');
-    setQuery('');
+    onFilterChange('all');
+    onQueryChange('');
     searchInputRef.current?.focus();
   };
 
-  const renderStatePill = (access: McpToolAccess, kind: 'tool' | 'prompt') => {
+  const renderStateCell = (access: McpToolAccess, kind: 'tool' | 'prompt') => {
     const runtimeState = getToolRuntimeState(access, availability);
     const label = getToolStateLabel(runtimeState);
     const reason = getToolStateReason(access, availability, kind);
@@ -285,7 +288,7 @@ export default function McpToolsCatalog({
         className={`mcp-tool-state ${stateBadgeClass(runtimeState)}`}
         title={reason}
       >
-        {stateDotVisible(runtimeState) && (
+        {runtimeState === 'active' && (
           <span className="mcp-tool-state-dot" aria-hidden="true" />
         )}
         {label}
@@ -299,19 +302,19 @@ export default function McpToolsCatalog({
     const dimmed = runtimeState === 'blocked' || runtimeState === 'off';
     return (
       <li key={tool.name} className={`mcp-tool-row${dimmed ? ' is-dimmed' : ''}`}>
-        <div className="mcp-tool-main">
-          <div className="mcp-tool-head">
-            <span className="mcp-tool-title">{tool.title}</span>
-            <code className="mcp-tool-name">{tool.name}</code>
-          </div>
+        <div className="mcp-tool-id-col">
+          <span className="mcp-tool-title">{tool.title}</span>
+          <code className="mcp-tool-name">{tool.name}</code>
+        </div>
+        <div className="mcp-tool-desc-col">
           <p className="mcp-tool-summary">{tool.summary}</p>
           {tool.note && <p className="mcp-tool-note">{tool.note}</p>}
         </div>
         <div className="mcp-tool-meta">
-          <span className={`mcp-access-badge is-${tool.access}`}>
+          <span className={`mcp-access-label is-${tool.access}`}>
             {ACCESS_LABEL[tool.access]}
           </span>
-          {renderStatePill(tool.access, 'tool')}
+          {renderStateCell(tool.access, 'tool')}
         </div>
       </li>
     );
@@ -322,27 +325,33 @@ export default function McpToolsCatalog({
     const dimmed = runtimeState === 'blocked' || runtimeState === 'off';
     return (
       <li key={prompt.name} className={`mcp-tool-row${dimmed ? ' is-dimmed' : ''}`}>
-        <div className="mcp-tool-main">
-          <div className="mcp-tool-head">
-            <span className="mcp-tool-title">{prompt.title}</span>
-            <code className="mcp-tool-name">{prompt.name}</code>
-          </div>
+        <div className="mcp-tool-id-col">
+          <span className="mcp-tool-title">{prompt.title}</span>
+          <code className="mcp-tool-name">{prompt.name}</code>
+        </div>
+        <div className="mcp-tool-desc-col">
           <p className="mcp-tool-summary">{prompt.summary}</p>
         </div>
         <div className="mcp-tool-meta">
-          <span className="mcp-access-badge is-read">Read</span>
-          {renderStatePill(prompt.access, 'prompt')}
+          <span className="mcp-access-label is-read">Read</span>
+          {renderStateCell(prompt.access, 'prompt')}
         </div>
       </li>
     );
   };
 
-  const availabilityPillLabel =
+  const availabilityLabel =
     serverPhase === 'running'
-      ? `Active (${summary.activeTools}${unknownSuffix})`
+      ? 'Active'
       : serverPhase === 'stopping'
         ? 'Stopping'
-        : `On start (${summary.permittedTools}${unknownSuffix})`;
+        : 'On start';
+  const availabilityCount =
+    serverPhase === 'running'
+      ? `${summary.activeTools}${unknownSuffix}`
+      : serverPhase === 'stopping'
+        ? null
+        : `${summary.permittedTools}${unknownSuffix}`;
 
   return (
     <section
@@ -354,17 +363,21 @@ export default function McpToolsCatalog({
         <h2 id="mcp-tools-heading" tabIndex={-1} className="panel-eyebrow mcp-tools-heading">
           Supported MCP tools &amp; prompts
         </h2>
-        <span className={`mcp-tools-count-badge${badgeActive ? ' is-active' : ''}`}>
-          {badgeActive && <span className="mcp-tool-state-dot" aria-hidden="true" />}
-          {badgeText}
-        </span>
+        {onManagePermissions && (
+          <button
+            type="button"
+            className="mcp-link-action"
+            onClick={onManagePermissions}
+          >
+            Manage permissions
+          </button>
+        )}
       </div>
 
       <div className="mcp-tools-intro">
         <p className="settings-card-intro">
           All {summary.totalTools} tools and {summary.totalPrompts} prompts are listed to connected
-          clients over HTTP URL and the bundled stdio proxy; myOKR enforces your Read, Write, and
-          Delete switches live on every call.
+          clients; myOKR enforces your Read, Write, and Delete switches live on every call.
         </p>
         {secondaryNotes.map((note) => (
           <p key={note} className="settings-row-desc">
@@ -375,59 +388,70 @@ export default function McpToolsCatalog({
 
       <div className="mcp-tools-toolbar">
         <div
-          className="mcp-tools-filter-pills"
+          className="mcp-tools-tabs"
           role="group"
           aria-label="Filter by access level"
         >
           <button
             type="button"
-            className={`mcp-tools-filter-pill${activeFilter === 'all' ? ' is-active' : ''}`}
+            className={`mcp-tools-tab${activeFilter === 'all' ? ' is-active' : ''}`}
             aria-pressed={activeFilter === 'all'}
             onClick={() => handleSelectFilter('all')}
           >
-            All ({summary.totalTools})
+            <span>All</span>{' '}
+            <span className="mcp-tools-tab-count">{summary.totalTools}</span>
           </button>
-          {hasAvailabilityPill && (
+          {hasAvailabilityTab && (
             <button
               type="button"
-              className={`mcp-tools-filter-pill${activeFilter === 'available' ? ' is-active' : ''}`}
+              className={`mcp-tools-tab${activeFilter === 'available' ? ' is-active' : ''}`}
               aria-pressed={activeFilter === 'available'}
               onClick={() => handleSelectFilter('available')}
             >
-              {availabilityPillLabel}
+              <span>{availabilityLabel}</span>
+              {availabilityCount !== null && (
+                <>
+                  {' '}
+                  <span className="mcp-tools-tab-count">{availabilityCount}</span>
+                </>
+              )}
             </button>
           )}
           <button
             type="button"
-            className={`mcp-tools-filter-pill${activeFilter === 'read' ? ' is-active' : ''}`}
+            className={`mcp-tools-tab${activeFilter === 'read' ? ' is-active' : ''}`}
             aria-pressed={activeFilter === 'read'}
             onClick={() => handleSelectFilter('read')}
           >
-            Read ({summary.byAccess.read.total})
+            <span>Read</span>{' '}
+            <span className="mcp-tools-tab-count">{summary.byAccess.read.total}</span>
           </button>
           <button
             type="button"
-            className={`mcp-tools-filter-pill${activeFilter === 'write' ? ' is-active' : ''}`}
+            className={`mcp-tools-tab${activeFilter === 'write' ? ' is-active' : ''}`}
             aria-pressed={activeFilter === 'write'}
             onClick={() => handleSelectFilter('write')}
           >
-            Write ({summary.byAccess.write.total})
+            <span>Write</span>{' '}
+            <span className="mcp-tools-tab-count">{summary.byAccess.write.total}</span>
           </button>
           <button
             type="button"
-            className={`mcp-tools-filter-pill${activeFilter === 'delete' ? ' is-active' : ''}`}
+            className={`mcp-tools-tab${activeFilter === 'delete' ? ' is-active' : ''}`}
             aria-pressed={activeFilter === 'delete'}
             onClick={() => handleSelectFilter('delete')}
           >
-            Delete ({summary.byAccess.delete.total})
+            <span>Delete</span>{' '}
+            <span className="mcp-tools-tab-count">{summary.byAccess.delete.total}</span>
           </button>
           <button
             type="button"
-            className={`mcp-tools-filter-pill${activeFilter === 'prompts' ? ' is-active' : ''}`}
+            className={`mcp-tools-tab${activeFilter === 'prompts' ? ' is-active' : ''}`}
             aria-pressed={activeFilter === 'prompts'}
             onClick={() => handleSelectFilter('prompts')}
           >
-            Prompts ({summary.totalPrompts})
+            <span>Prompts</span>{' '}
+            <span className="mcp-tools-tab-count">{summary.totalPrompts}</span>
           </button>
         </div>
 
@@ -440,7 +464,7 @@ export default function McpToolsCatalog({
             spellCheck={false}
             className="mcp-tools-search-input"
             aria-label="Filter MCP tools and prompts"
-            placeholder="Filter by tool name or purpose..."
+            placeholder="Filter by name or purpose..."
             value={query}
             onChange={(e) => handleSearchChange(e.target.value)}
             onKeyDown={handleSearchKeyDown}
@@ -511,7 +535,7 @@ export default function McpToolsCatalog({
             <>
               <p className="settings-row-desc">
                 No tools are active right now. Turn on Allow AI reads or Allow AI edits (write
-                bridge) above to activate tools.
+                bridge) in Setup to activate tools.
               </p>
               <button
                 type="button"
@@ -524,9 +548,11 @@ export default function McpToolsCatalog({
           ) : (
             <>
               <p className="settings-row-desc">
-                {serverPhase === 'starting'
-                  ? 'No tools are permitted for this start. Turn on Allow AI reads or Allow AI edits (write bridge) above.'
-                  : 'No tools are enabled for the next start. Turn on Allow AI reads or Allow AI edits (write bridge) above.'}
+                {serverPhase === 'stopping'
+                  ? 'Stopping local MCP server.'
+                  : serverPhase === 'starting'
+                    ? 'No tools are permitted for this start. Turn on Allow AI reads or Allow AI edits (write bridge) in Setup.'
+                    : 'No tools are enabled for the next start. Turn on Allow AI reads or Allow AI edits (write bridge) in Setup.'}
               </p>
               <button
                 type="button"
@@ -543,10 +569,10 @@ export default function McpToolsCatalog({
           {groupedTools.map((group) => (
             <div key={group.meta.id} className="mcp-tools-group">
               <div className="mcp-tools-group-header">
-                <span className="mcp-tools-group-title">
+                <h3 className="mcp-tools-group-title">
                   <DomainIcon domain={group.meta.id} />
                   {group.meta.label}
-                </span>
+                </h3>
                 <span className="mcp-tools-group-count">
                   {serverPhase === 'running' && !isNarrowFilterOrSearch
                     ? `${group.activeInDomain}${group.hasUnknownInDomain ? '+' : ''}/${group.totalInDomain} active`
@@ -562,10 +588,10 @@ export default function McpToolsCatalog({
           {filteredPrompts.length > 0 && (
             <div className="mcp-tools-group">
               <div className="mcp-tools-group-header">
-                <span className="mcp-tools-group-title">
+                <h3 className="mcp-tools-group-title">
                   <MessageSquareText size={14} aria-hidden="true" />
                   Built-in prompts
-                </span>
+                </h3>
                 <span className="mcp-tools-group-count">
                   {serverPhase === 'running' && !isNarrowFilterOrSearch
                     ? `${summary.activePrompts}/${summary.totalPrompts} active`
@@ -582,3 +608,5 @@ export default function McpToolsCatalog({
     </section>
   );
 }
+
+export default memo(McpToolsCatalogInner);
