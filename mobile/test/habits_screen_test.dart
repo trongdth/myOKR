@@ -5,40 +5,48 @@ import 'package:myokr_mobile/src/pomodoro_storage.dart';
 import 'package:myokr_mobile/src/providers/storage_provider.dart';
 import 'package:myokr_mobile/src/screens/habits_screen.dart';
 import 'package:myokr_mobile/src/utils/habit_utils.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-class _FakeOkrStorage extends OkrStorage {}
+import 'helpers/ffi_test_helper.dart';
 
-class _FakePomodoroStorage extends PomodoroStorage {}
-
-class _FakeHabitsStorageProvider extends StorageProvider {
-  _FakeHabitsStorageProvider({
+class _InMemoryHabitsProvider extends StorageProvider {
+  _InMemoryHabitsProvider({
     required List<Map<String, dynamic>> testHabits,
     required List<Map<String, dynamic>> testKeyResults,
-  }) : super(
-          okrStorage: _FakeOkrStorage(),
-          pomodoroStorage: _FakePomodoroStorage(),
+  }) : this._(
+          InMemoryAutomergeStore(
+            initialState: {
+              'habits': testHabits,
+              'keyResults': testKeyResults,
+            },
+            hasPersistedDoc: true,
+          ),
+          testHabits,
+          testKeyResults,
+        );
+
+  _InMemoryHabitsProvider._(
+    InMemoryAutomergeStore store,
+    List<Map<String, dynamic>> testHabits,
+    List<Map<String, dynamic>> testKeyResults,
+  ) : super(
+          okrStorage: OkrStorage(store: store),
+          pomodoroStorage: PomodoroStorage(store: store),
         ) {
     habits = testHabits;
     keyResults = testKeyResults;
     isLoading = false;
   }
-
-  @override
-  Future<void> saveHabits(List<Map<String, dynamic>> newHabits) async {
-    habits = newHabits;
-    notifyListeners();
-  }
-
-  @override
-  Future<void> saveKeyResults(List<Map<String, dynamic>> newKRs) async {
-    keyResults = newKRs;
-    notifyListeners();
-  }
 }
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+  });
+
   group('buildHabitId', () {
-    test('yields distinct ids for two habits created in the same millisecond', () {
+    test('yields distinct ids for two habits created in the same millisecond',
+        () {
       final a = buildHabitId(0, timestampMs: 1750000000000);
       final b = buildHabitId(1, timestampMs: 1750000000000);
 
@@ -46,15 +54,20 @@ void main() {
     });
 
     test('embeds the timestamp and sequence in a habit_-prefixed id', () {
-      expect(buildHabitId(3, timestampMs: 1750000000000), 'habit_1750000000000_3');
+      expect(
+        buildHabitId(3, timestampMs: 1750000000000),
+        'habit_1750000000000_3',
+      );
     });
   });
 
-  testWidgets('HabitsScreen renders empty state, adds a habit, and toggles tick', (WidgetTester tester) async {
-    final provider = _FakeHabitsStorageProvider(
+  testWidgets('HabitsScreen renders empty state, adds a habit, and toggles tick',
+      (WidgetTester tester) async {
+    final provider = _InMemoryHabitsProvider(
       testHabits: [],
       testKeyResults: [],
     );
+    addTearDown(provider.dispose);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -64,7 +77,6 @@ void main() {
 
     expect(find.text('No active habits yet. Add one above!'), findsOneWidget);
 
-    // Enter habit name
     await tester.enterText(find.byType(TextField), 'Drink Water Daily');
     await tester.tap(find.text('Add Habit'));
     await tester.pumpAndSettle();
@@ -73,24 +85,21 @@ void main() {
     expect(find.text('Want to form'), findsOneWidget);
     expect(find.text('🔥 0'), findsOneWidget);
 
-    // The persisted habit must not carry a stale 'order' field: it was
-    // derived from list length at creation, goes non-contiguous after a
-    // delete, and nothing reads it (vestigial on desktop too — ticket 09).
     expect(provider.habits.first.containsKey('order'), isFalse);
 
-    // Toggle today's tick — future days are disabled in the calendar UI,
-    // so the original hardcoded '15' (written on 2026-07-15) broke in August.
-    // Tap by the day cell's semantic key rather than its label text, so the
-    // test doesn't depend on how the calendar renders day numbers.
     final todayStr = getLocalDateString();
-    await tester.tap(find.byKey(ValueKey('habit-day-$todayStr')));
+    final todayFinder = find.byKey(ValueKey('habit-day-$todayStr'));
+    await tester.ensureVisible(todayFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(todayFinder);
     await tester.pumpAndSettle();
 
     expect(provider.habits.first['ticks'], contains(contains(todayStr)));
   });
 
-  testWidgets('HabitsScreen deletes habit with OKR linkage warning', (WidgetTester tester) async {
-    final provider = _FakeHabitsStorageProvider(
+  testWidgets('HabitsScreen deletes habit with OKR linkage warning',
+      (WidgetTester tester) async {
+    final provider = _InMemoryHabitsProvider(
       testHabits: [
         {
           'id': 'h-1',
@@ -110,6 +119,7 @@ void main() {
         }
       ],
     );
+    addTearDown(provider.dispose);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -119,21 +129,16 @@ void main() {
 
     expect(find.text('Exercise 30 mins'), findsOneWidget);
 
-    // Tap delete button
     await tester.tap(find.byIcon(Icons.delete_outline));
     await tester.pumpAndSettle();
 
-    // Verify warning dialog
     expect(find.text('Delete Linked Habit?'), findsOneWidget);
     expect(find.textContaining('30 Day Workout Challenge'), findsOneWidget);
 
-    // Confirm delete
     await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
 
-    // Habit should be removed
     expect(provider.habits, isEmpty);
-    // Key Result should fall back to manual mode
     expect(provider.keyResults.first['completionMode'], 'manual');
   });
 
@@ -143,6 +148,7 @@ void main() {
       testHabits: [],
       testKeyResults: [],
     );
+    addTearDown(provider.dispose);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -155,11 +161,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('Failed to save'), findsOneWidget);
-    expect(find.text('Drink Water'), findsOneWidget); // name not cleared
+    expect(find.text('Drink Water'), findsOneWidget);
   });
 }
 
-class _ThrowingHabitsProvider extends _FakeHabitsStorageProvider {
+class _ThrowingHabitsProvider extends _InMemoryHabitsProvider {
   _ThrowingHabitsProvider({
     required super.testHabits,
     required super.testKeyResults,

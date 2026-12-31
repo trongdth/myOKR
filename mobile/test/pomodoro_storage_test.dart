@@ -1,9 +1,11 @@
 import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
-import 'package:myokr_mobile/src/rust/frb_generated.dart';
 import 'package:myokr_mobile/src/pomodoro_storage.dart';
+import 'package:myokr_mobile/src/storage/automerge_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'helpers/ffi_test_helper.dart';
 
 // Storage-layer tests. The CRUD test covers the happy round-trip; the hostile
 // fixtures below prove every load path runs its raw decoded value through the
@@ -11,11 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 // (which trusts raw bytes / hard-casts) and green once normalize is wired in.
 void main() {
   setUpAll(() async {
-    await RustLib.init(
-      externalLibrary: Platform.isMacOS
-          ? ExternalLibrary.open('rust/target/debug/librust_lib_myokr_mobile.dylib')
-          : null,
-    );
+    await initRustLibForTest();
   });
 
   // Timer state is device-local (shared_preferences) as of ADR-0002; reset its
@@ -29,6 +27,7 @@ void main() {
     final tempDir = await Directory.systemTemp.createTemp('pomo_test');
     addTearDown(() => tempDir.delete(recursive: true));
     final storage = PomodoroStorage(testDirectory: tempDir);
+    addTearDown(storage.store.dispose);
 
     // 1. Load settings (should give defaults)
     final settings = await storage.loadSettings();
@@ -418,11 +417,28 @@ void main() {
     // No throw — the corrupt value is discarded and the timer reads as idle.
     expect(await storage.loadTimerState(), isNull);
   });
+
+  test('loadTimerState on fresh install performs zero Automerge disk writes',
+      () async {
+    final tempDir = await Directory.systemTemp.createTemp('pomo_fresh_timer_');
+    addTearDown(() => tempDir.delete(recursive: true));
+    final storage = PomodoroStorage(testDirectory: tempDir);
+    addTearDown(storage.store.dispose);
+
+    expect(await storage.loadTimerState(), isNull);
+    expect(storage.hasPersistedDoc, isFalse);
+    expect(
+      await File('${tempDir.path}/$kAutomergeFileName').exists(),
+      isFalse,
+    );
+  });
 }
 
 /// A fresh PomodoroStorage backed by an isolated temp directory.
 Future<PomodoroStorage> _freshStorage() async {
   final tempDir = await Directory.systemTemp.createTemp('pomo_norm_test');
   addTearDown(() => tempDir.delete(recursive: true));
-  return PomodoroStorage(testDirectory: tempDir);
+  final storage = PomodoroStorage(testDirectory: tempDir);
+  addTearDown(storage.store.dispose);
+  return storage;
 }

@@ -3,7 +3,7 @@
 
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
-import 'api/simple.dart';
+import 'api/automerge_ops.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'frb_generated.dart';
@@ -55,7 +55,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
 
   @override
   Future<void> executeRustInitializers() async {
-    await api.crateApiSimpleInitApp();
+    await api.crateApiAutomergeOpsInitApp();
   }
 
   @override
@@ -66,7 +66,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.12.0';
 
   @override
-  int get rustContentHash => 1013506417;
+  int get rustContentHash => 2132703526;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -78,35 +78,318 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
 }
 
 abstract class RustLibApi extends BaseApi {
-  String crateApiSimpleAutomergeGetProperty({
-    required List<int> binary,
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleAddHabit({
+    required AutomergeDocHandle that,
+    required String habitJson,
+    required bool refuseUsedId,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleAppendClonedCycleAtomic({
+    required AutomergeDocHandle that,
+    required String builtJson,
+    required bool allowEmptyObjectives,
+  });
+
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleAppendKeyResult({
+    required AutomergeDocHandle that,
+    required String krJson,
+  });
+
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleAppendTask({
+    required AutomergeDocHandle that,
+    required String taskJson,
+  });
+
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleApplyReviewRepairsInPlace({
+    required AutomergeDocHandle that,
+    required String repairedReviewsJson,
+    required String nowIso,
+  });
+
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleApplyTasksDiffInPlace({
+    required AutomergeDocHandle that,
+    required String prevTasksJson,
+    required String nextTasksJson,
+  });
+
+  Future<String>
+  crateApiAutomergeOpsAutomergeDocHandleAssignTaskKeyResultsInPlace({
+    required AutomergeDocHandle that,
+    required String assignmentsJson,
+    String? onlyUnlinkedForCycleId,
+    required bool strict,
+    required String nowIso,
+  });
+
+  Future<void> crateApiAutomergeOpsAutomergeDocHandleCommitSavedHeads({
+    required AutomergeDocHandle that,
+  });
+
+  Future<CompactCandidate> crateApiAutomergeOpsAutomergeDocHandleCompact({
+    required AutomergeDocHandle that,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleCompletePomodoroAtomic({
+    required AutomergeDocHandle that,
+    String? taskId,
+    required String sessionJson,
+    required String dateKey,
+    required PlatformInt64 focusMinutes,
+    required String nowIso,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleCopyGoalsToMonthAtomic({
+    required AutomergeDocHandle that,
+    required String sourceCycleId,
+    required int targetMonth,
+    required int targetYear,
+    required String targetCycleId,
+    required String idPrefix,
+    required String nowIso,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleCreateGoalAtomic({
+    required AutomergeDocHandle that,
+    required String inputJson,
+    required String nowIso,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleCreateKeyResultInPlace({
+    required AutomergeDocHandle that,
+    required String inputJson,
+    required String nowIso,
+    required bool validateParent,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleCreateObjectiveInPlace({
+    required AutomergeDocHandle that,
+    required String inputJson,
+    required String nowIso,
+    required bool validateParent,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleCreateTaskInPlace({
+    required AutomergeDocHandle that,
+    required String inputJson,
+    required String nowIso,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleDeleteCycleInPlace({
+    required AutomergeDocHandle that,
+    required String cycleId,
+    required String todayIso,
+    required bool enforceTodayCycleGuard,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleDeleteHabitAtomic({
+    required AutomergeDocHandle that,
+    required String habitId,
+    required String todayIso,
+    required String nowIso,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleDeleteKeyResultInPlace({
+    required AutomergeDocHandle that,
+    required String krId,
+    required bool clearTaskLinks,
+    required String nowIso,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleDeleteObjectiveInPlace({
+    required AutomergeDocHandle that,
+    required String objectiveId,
+    required bool cascadeKeyResults,
+    required bool clearTaskLinks,
+    required String nowIso,
+  });
+
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleDeleteReviewByIdInPlace({
+    required AutomergeDocHandle that,
+    required String reviewId,
+    required String nowIso,
+  });
+
+  Future<String>
+  crateApiAutomergeOpsAutomergeDocHandleDeleteReviewDraftInPlace({
+    required AutomergeDocHandle that,
+    required String weekStart,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleDeleteTaskInPlace({
+    required AutomergeDocHandle that,
+    required String taskId,
+    required bool refuseWithHistory,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleEnsureCycleForMonth({
+    required AutomergeDocHandle that,
+    required int month,
+    required int year,
+    String? requestedId,
+    required String nowIso,
+  });
+
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleEnsureCyclesExist({
+    required AutomergeDocHandle that,
+    required String defaultsJson,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleGetProperty({
+    required AutomergeDocHandle that,
     required String key,
   });
 
-  Uint8List crateApiSimpleAutomergeUpdateProperty({
-    required List<int> binary,
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleHasUnsavedChanges({
+    required AutomergeDocHandle that,
+  });
+
+  Future<AutomergeDocHandle> crateApiAutomergeOpsAutomergeDocHandleLoadBytes({
+    required List<int> bytes,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleMergeReviewDraftInPlace({
+    required AutomergeDocHandle that,
+    required String draftJson,
+    List<String>? dirtyEntryIds,
+    List<String>? dirtyPromptIds,
+    List<String>? dirtyDerivedEntryIds,
+    required bool requireExisting,
+  });
+
+  Future<AutomergeDocHandle> crateApiAutomergeOpsAutomergeDocHandleNewEmpty();
+
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandlePatchSettingsFields({
+    required AutomergeDocHandle that,
+    required String patchJson,
+  });
+
+  Future<MergeCandidate>
+  crateApiAutomergeOpsAutomergeDocHandlePrepareRemoteMerge({
+    required AutomergeDocHandle that,
+    required List<int> remoteBytes,
+    required bool hasPersistedDoc,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleReadAllState({
+    required AutomergeDocHandle that,
+  });
+
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleRecordSessionInHistory({
+    required AutomergeDocHandle that,
+    required String sessionJson,
+    required String dateKey,
+    required PlatformInt64 focusMinutes,
+  });
+
+  Future<ChunkRecoveryOutput>
+  crateApiAutomergeOpsAutomergeDocHandleRecoverChunks({
+    required List<int> bytes,
+  });
+
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleReopenReviewInPlace({
+    required AutomergeDocHandle that,
+    required String weekStart,
+  });
+
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleReplaceAllDataAtomic({
+    required AutomergeDocHandle that,
+    required String payloadJson,
+    required bool clearMissing,
+  });
+
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleSaveCompletedReviewAtomic({
+    required AutomergeDocHandle that,
+    required String reviewJson,
+    required String nowIso,
+  });
+
+  Future<Uint8List> crateApiAutomergeOpsAutomergeDocHandleSaveFull({
+    required AutomergeDocHandle that,
+  });
+
+  Future<Uint8List> crateApiAutomergeOpsAutomergeDocHandleSaveIncremental({
+    required AutomergeDocHandle that,
+  });
+
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleSetHabitStatus({
+    required AutomergeDocHandle that,
+    required String habitId,
+    required String status,
+    required String nowIso,
+  });
+
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleSetHabitTickInPlace({
+    required AutomergeDocHandle that,
+    required String habitId,
+    required String dateIso,
+    required bool ticked,
+    required String nowIso,
+  });
+
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleSetRootProperty({
+    required AutomergeDocHandle that,
     required String key,
-    required String jsonStr,
+    required String valueJson,
   });
 
-  Uint8List crateApiSimpleCreateAutomergeDocWithData({
-    required String key,
-    required String value,
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleSetWalkthroughState({
+    required AutomergeDocHandle that,
+    required String stateVal,
   });
 
-  String crateApiSimpleGreet({required String name});
-
-  Future<void> crateApiSimpleInitApp();
-
-  Uint8List crateApiSimpleMergeAutomergeBinaries({
-    required List<int> localBinary,
-    required List<int> remoteBinary,
+  Future<String>
+  crateApiAutomergeOpsAutomergeDocHandleSyncKeyResultsFromReviewsInPlace({
+    required AutomergeDocHandle that,
+    required String nowIso,
   });
 
-  String crateApiSimpleTestAutomergeDoc({
-    required String key,
-    required String value,
+  Future<bool>
+  crateApiAutomergeOpsAutomergeDocHandleToggleTasksCompletionInPlace({
+    required AutomergeDocHandle that,
+    required List<String> taskIds,
+    required bool completed,
+    required String nowIso,
   });
+
+  Future<String?> crateApiAutomergeOpsAutomergeDocHandleUpdateHabitInPlace({
+    required AutomergeDocHandle that,
+    required String habitId,
+    String? name,
+    String? status,
+    required String nowIso,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleUpdateKeyResultInPlace({
+    required AutomergeDocHandle that,
+    required String krId,
+    required String patchJson,
+    required String nowIso,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleUpdateObjectiveInPlace({
+    required AutomergeDocHandle that,
+    required String objectiveId,
+    required String patchJson,
+  });
+
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleUpdateTaskInPlace({
+    required AutomergeDocHandle that,
+    required String taskId,
+    required String patchJson,
+    String? expectedUpdatedAt,
+    required String nowIso,
+  });
+
+  Future<void> crateApiAutomergeOpsInitApp();
+
+  RustArcIncrementStrongCountFnType
+  get rust_arc_increment_strong_count_AutomergeDocHandle;
+
+  RustArcDecrementStrongCountFnType
+  get rust_arc_decrement_strong_count_AutomergeDocHandle;
+
+  CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_AutomergeDocHandlePtr;
 }
 
 class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
@@ -118,126 +401,182 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   });
 
   @override
-  String crateApiSimpleAutomergeGetProperty({
-    required List<int> binary,
-    required String key,
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleAddHabit({
+    required AutomergeDocHandle that,
+    required String habitJson,
+    required bool refuseUsedId,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_list_prim_u_8_loose(binary, serializer);
-          sse_encode_String(key, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 1)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_String,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiSimpleAutomergeGetPropertyConstMeta,
-        argValues: [binary, key],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiSimpleAutomergeGetPropertyConstMeta =>
-      const TaskConstMeta(
-        debugName: "automerge_get_property",
-        argNames: ["binary", "key"],
-      );
-
-  @override
-  Uint8List crateApiSimpleAutomergeUpdateProperty({
-    required List<int> binary,
-    required String key,
-    required String jsonStr,
-  }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_list_prim_u_8_loose(binary, serializer);
-          sse_encode_String(key, serializer);
-          sse_encode_String(jsonStr, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 2)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_list_prim_u_8_strict,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiSimpleAutomergeUpdatePropertyConstMeta,
-        argValues: [binary, key, jsonStr],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiSimpleAutomergeUpdatePropertyConstMeta =>
-      const TaskConstMeta(
-        debugName: "automerge_update_property",
-        argNames: ["binary", "key", "jsonStr"],
-      );
-
-  @override
-  Uint8List crateApiSimpleCreateAutomergeDocWithData({
-    required String key,
-    required String value,
-  }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(key, serializer);
-          sse_encode_String(value, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 3)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_list_prim_u_8_strict,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiSimpleCreateAutomergeDocWithDataConstMeta,
-        argValues: [key, value],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiSimpleCreateAutomergeDocWithDataConstMeta =>
-      const TaskConstMeta(
-        debugName: "create_automerge_doc_with_data",
-        argNames: ["key", "value"],
-      );
-
-  @override
-  String crateApiSimpleGreet({required String name}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(name, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_String,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiSimpleGreetConstMeta,
-        argValues: [name],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiSimpleGreetConstMeta =>
-      const TaskConstMeta(debugName: "greet", argNames: ["name"]);
-
-  @override
-  Future<void> crateApiSimpleInitApp() {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(habitJson, serializer);
+          sse_encode_bool(refuseUsedId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 1,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiAutomergeOpsAutomergeDocHandleAddHabitConstMeta,
+        argValues: [that, habitJson, refuseUsedId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAutomergeOpsAutomergeDocHandleAddHabitConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_add_habit",
+        argNames: ["that", "habitJson", "refuseUsedId"],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleAppendClonedCycleAtomic({
+    required AutomergeDocHandle that,
+    required String builtJson,
+    required bool allowEmptyObjectives,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(builtJson, serializer);
+          sse_encode_bool(allowEmptyObjectives, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 2,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleAppendClonedCycleAtomicConstMeta,
+        argValues: [that, builtJson, allowEmptyObjectives],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleAppendClonedCycleAtomicConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_append_cloned_cycle_atomic",
+        argNames: ["that", "builtJson", "allowEmptyObjectives"],
+      );
+
+  @override
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleAppendKeyResult({
+    required AutomergeDocHandle that,
+    required String krJson,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(krJson, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 3,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleAppendKeyResultConstMeta,
+        argValues: [that, krJson],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleAppendKeyResultConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_append_key_result",
+        argNames: ["that", "krJson"],
+      );
+
+  @override
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleAppendTask({
+    required AutomergeDocHandle that,
+    required String taskJson,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(taskJson, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 4,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiAutomergeOpsAutomergeDocHandleAppendTaskConstMeta,
+        argValues: [that, taskJson],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleAppendTaskConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_append_task",
+        argNames: ["that", "taskJson"],
+      );
+
+  @override
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleApplyReviewRepairsInPlace({
+    required AutomergeDocHandle that,
+    required String repairedReviewsJson,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(repairedReviewsJson, serializer);
+          sse_encode_String(nowIso, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -246,83 +585,2059 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleApplyReviewRepairsInPlaceConstMeta,
+        argValues: [that, repairedReviewsJson, nowIso],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleApplyReviewRepairsInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_apply_review_repairs_in_place",
+        argNames: ["that", "repairedReviewsJson", "nowIso"],
+      );
+
+  @override
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleApplyTasksDiffInPlace({
+    required AutomergeDocHandle that,
+    required String prevTasksJson,
+    required String nextTasksJson,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(prevTasksJson, serializer);
+          sse_encode_String(nextTasksJson, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 6,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleApplyTasksDiffInPlaceConstMeta,
+        argValues: [that, prevTasksJson, nextTasksJson],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleApplyTasksDiffInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_apply_tasks_diff_in_place",
+        argNames: ["that", "prevTasksJson", "nextTasksJson"],
+      );
+
+  @override
+  Future<String>
+  crateApiAutomergeOpsAutomergeDocHandleAssignTaskKeyResultsInPlace({
+    required AutomergeDocHandle that,
+    required String assignmentsJson,
+    String? onlyUnlinkedForCycleId,
+    required bool strict,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(assignmentsJson, serializer);
+          sse_encode_opt_String(onlyUnlinkedForCycleId, serializer);
+          sse_encode_bool(strict, serializer);
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 7,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleAssignTaskKeyResultsInPlaceConstMeta,
+        argValues: [
+          that,
+          assignmentsJson,
+          onlyUnlinkedForCycleId,
+          strict,
+          nowIso,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleAssignTaskKeyResultsInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_assign_task_key_results_in_place",
+        argNames: [
+          "that",
+          "assignmentsJson",
+          "onlyUnlinkedForCycleId",
+          "strict",
+          "nowIso",
+        ],
+      );
+
+  @override
+  Future<void> crateApiAutomergeOpsAutomergeDocHandleCommitSavedHeads({
+    required AutomergeDocHandle that,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 8,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleCommitSavedHeadsConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleCommitSavedHeadsConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_commit_saved_heads",
+        argNames: ["that"],
+      );
+
+  @override
+  Future<CompactCandidate> crateApiAutomergeOpsAutomergeDocHandleCompact({
+    required AutomergeDocHandle that,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 9,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_compact_candidate,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiAutomergeOpsAutomergeDocHandleCompactConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAutomergeOpsAutomergeDocHandleCompactConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_compact",
+        argNames: ["that"],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleCompletePomodoroAtomic({
+    required AutomergeDocHandle that,
+    String? taskId,
+    required String sessionJson,
+    required String dateKey,
+    required PlatformInt64 focusMinutes,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_opt_String(taskId, serializer);
+          sse_encode_String(sessionJson, serializer);
+          sse_encode_String(dateKey, serializer);
+          sse_encode_i_64(focusMinutes, serializer);
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 10,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleCompletePomodoroAtomicConstMeta,
+        argValues: [that, taskId, sessionJson, dateKey, focusMinutes, nowIso],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleCompletePomodoroAtomicConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_complete_pomodoro_atomic",
+        argNames: [
+          "that",
+          "taskId",
+          "sessionJson",
+          "dateKey",
+          "focusMinutes",
+          "nowIso",
+        ],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleCopyGoalsToMonthAtomic({
+    required AutomergeDocHandle that,
+    required String sourceCycleId,
+    required int targetMonth,
+    required int targetYear,
+    required String targetCycleId,
+    required String idPrefix,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(sourceCycleId, serializer);
+          sse_encode_i_32(targetMonth, serializer);
+          sse_encode_i_32(targetYear, serializer);
+          sse_encode_String(targetCycleId, serializer);
+          sse_encode_String(idPrefix, serializer);
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 11,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleCopyGoalsToMonthAtomicConstMeta,
+        argValues: [
+          that,
+          sourceCycleId,
+          targetMonth,
+          targetYear,
+          targetCycleId,
+          idPrefix,
+          nowIso,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleCopyGoalsToMonthAtomicConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_copy_goals_to_month_atomic",
+        argNames: [
+          "that",
+          "sourceCycleId",
+          "targetMonth",
+          "targetYear",
+          "targetCycleId",
+          "idPrefix",
+          "nowIso",
+        ],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleCreateGoalAtomic({
+    required AutomergeDocHandle that,
+    required String inputJson,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(inputJson, serializer);
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 12,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleCreateGoalAtomicConstMeta,
+        argValues: [that, inputJson, nowIso],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleCreateGoalAtomicConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_create_goal_atomic",
+        argNames: ["that", "inputJson", "nowIso"],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleCreateKeyResultInPlace({
+    required AutomergeDocHandle that,
+    required String inputJson,
+    required String nowIso,
+    required bool validateParent,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(inputJson, serializer);
+          sse_encode_String(nowIso, serializer);
+          sse_encode_bool(validateParent, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 13,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleCreateKeyResultInPlaceConstMeta,
+        argValues: [that, inputJson, nowIso, validateParent],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleCreateKeyResultInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_create_key_result_in_place",
+        argNames: ["that", "inputJson", "nowIso", "validateParent"],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleCreateObjectiveInPlace({
+    required AutomergeDocHandle that,
+    required String inputJson,
+    required String nowIso,
+    required bool validateParent,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(inputJson, serializer);
+          sse_encode_String(nowIso, serializer);
+          sse_encode_bool(validateParent, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 14,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleCreateObjectiveInPlaceConstMeta,
+        argValues: [that, inputJson, nowIso, validateParent],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleCreateObjectiveInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_create_objective_in_place",
+        argNames: ["that", "inputJson", "nowIso", "validateParent"],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleCreateTaskInPlace({
+    required AutomergeDocHandle that,
+    required String inputJson,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(inputJson, serializer);
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 15,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleCreateTaskInPlaceConstMeta,
+        argValues: [that, inputJson, nowIso],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleCreateTaskInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_create_task_in_place",
+        argNames: ["that", "inputJson", "nowIso"],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleDeleteCycleInPlace({
+    required AutomergeDocHandle that,
+    required String cycleId,
+    required String todayIso,
+    required bool enforceTodayCycleGuard,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(cycleId, serializer);
+          sse_encode_String(todayIso, serializer);
+          sse_encode_bool(enforceTodayCycleGuard, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 16,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleDeleteCycleInPlaceConstMeta,
+        argValues: [that, cycleId, todayIso, enforceTodayCycleGuard],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleDeleteCycleInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_delete_cycle_in_place",
+        argNames: ["that", "cycleId", "todayIso", "enforceTodayCycleGuard"],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleDeleteHabitAtomic({
+    required AutomergeDocHandle that,
+    required String habitId,
+    required String todayIso,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(habitId, serializer);
+          sse_encode_String(todayIso, serializer);
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 17,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleDeleteHabitAtomicConstMeta,
+        argValues: [that, habitId, todayIso, nowIso],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleDeleteHabitAtomicConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_delete_habit_atomic",
+        argNames: ["that", "habitId", "todayIso", "nowIso"],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleDeleteKeyResultInPlace({
+    required AutomergeDocHandle that,
+    required String krId,
+    required bool clearTaskLinks,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(krId, serializer);
+          sse_encode_bool(clearTaskLinks, serializer);
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 18,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleDeleteKeyResultInPlaceConstMeta,
+        argValues: [that, krId, clearTaskLinks, nowIso],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleDeleteKeyResultInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_delete_key_result_in_place",
+        argNames: ["that", "krId", "clearTaskLinks", "nowIso"],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleDeleteObjectiveInPlace({
+    required AutomergeDocHandle that,
+    required String objectiveId,
+    required bool cascadeKeyResults,
+    required bool clearTaskLinks,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(objectiveId, serializer);
+          sse_encode_bool(cascadeKeyResults, serializer);
+          sse_encode_bool(clearTaskLinks, serializer);
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 19,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleDeleteObjectiveInPlaceConstMeta,
+        argValues: [
+          that,
+          objectiveId,
+          cascadeKeyResults,
+          clearTaskLinks,
+          nowIso,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleDeleteObjectiveInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_delete_objective_in_place",
+        argNames: [
+          "that",
+          "objectiveId",
+          "cascadeKeyResults",
+          "clearTaskLinks",
+          "nowIso",
+        ],
+      );
+
+  @override
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleDeleteReviewByIdInPlace({
+    required AutomergeDocHandle that,
+    required String reviewId,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(reviewId, serializer);
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 20,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleDeleteReviewByIdInPlaceConstMeta,
+        argValues: [that, reviewId, nowIso],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleDeleteReviewByIdInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_delete_review_by_id_in_place",
+        argNames: ["that", "reviewId", "nowIso"],
+      );
+
+  @override
+  Future<String>
+  crateApiAutomergeOpsAutomergeDocHandleDeleteReviewDraftInPlace({
+    required AutomergeDocHandle that,
+    required String weekStart,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(weekStart, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 21,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleDeleteReviewDraftInPlaceConstMeta,
+        argValues: [that, weekStart],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleDeleteReviewDraftInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_delete_review_draft_in_place",
+        argNames: ["that", "weekStart"],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleDeleteTaskInPlace({
+    required AutomergeDocHandle that,
+    required String taskId,
+    required bool refuseWithHistory,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(taskId, serializer);
+          sse_encode_bool(refuseWithHistory, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 22,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleDeleteTaskInPlaceConstMeta,
+        argValues: [that, taskId, refuseWithHistory],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleDeleteTaskInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_delete_task_in_place",
+        argNames: ["that", "taskId", "refuseWithHistory"],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleEnsureCycleForMonth({
+    required AutomergeDocHandle that,
+    required int month,
+    required int year,
+    String? requestedId,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_i_32(month, serializer);
+          sse_encode_i_32(year, serializer);
+          sse_encode_opt_String(requestedId, serializer);
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 23,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleEnsureCycleForMonthConstMeta,
+        argValues: [that, month, year, requestedId, nowIso],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleEnsureCycleForMonthConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_ensure_cycle_for_month",
+        argNames: ["that", "month", "year", "requestedId", "nowIso"],
+      );
+
+  @override
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleEnsureCyclesExist({
+    required AutomergeDocHandle that,
+    required String defaultsJson,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(defaultsJson, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 24,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleEnsureCyclesExistConstMeta,
+        argValues: [that, defaultsJson],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleEnsureCyclesExistConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_ensure_cycles_exist",
+        argNames: ["that", "defaultsJson"],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleGetProperty({
+    required AutomergeDocHandle that,
+    required String key,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(key, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 25,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiAutomergeOpsAutomergeDocHandleGetPropertyConstMeta,
+        argValues: [that, key],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleGetPropertyConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_get_property",
+        argNames: ["that", "key"],
+      );
+
+  @override
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleHasUnsavedChanges({
+    required AutomergeDocHandle that,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 26,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleHasUnsavedChangesConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleHasUnsavedChangesConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_has_unsaved_changes",
+        argNames: ["that"],
+      );
+
+  @override
+  Future<AutomergeDocHandle> crateApiAutomergeOpsAutomergeDocHandleLoadBytes({
+    required List<int> bytes,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_list_prim_u_8_loose(bytes, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 27,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData:
+              sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiAutomergeOpsAutomergeDocHandleLoadBytesConstMeta,
+        argValues: [bytes],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAutomergeOpsAutomergeDocHandleLoadBytesConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_load_bytes",
+        argNames: ["bytes"],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleMergeReviewDraftInPlace({
+    required AutomergeDocHandle that,
+    required String draftJson,
+    List<String>? dirtyEntryIds,
+    List<String>? dirtyPromptIds,
+    List<String>? dirtyDerivedEntryIds,
+    required bool requireExisting,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(draftJson, serializer);
+          sse_encode_opt_list_String(dirtyEntryIds, serializer);
+          sse_encode_opt_list_String(dirtyPromptIds, serializer);
+          sse_encode_opt_list_String(dirtyDerivedEntryIds, serializer);
+          sse_encode_bool(requireExisting, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 28,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleMergeReviewDraftInPlaceConstMeta,
+        argValues: [
+          that,
+          draftJson,
+          dirtyEntryIds,
+          dirtyPromptIds,
+          dirtyDerivedEntryIds,
+          requireExisting,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleMergeReviewDraftInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_merge_review_draft_in_place",
+        argNames: [
+          "that",
+          "draftJson",
+          "dirtyEntryIds",
+          "dirtyPromptIds",
+          "dirtyDerivedEntryIds",
+          "requireExisting",
+        ],
+      );
+
+  @override
+  Future<AutomergeDocHandle> crateApiAutomergeOpsAutomergeDocHandleNewEmpty() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 29,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData:
+              sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle,
           decodeErrorData: null,
         ),
-        constMeta: kCrateApiSimpleInitAppConstMeta,
+        constMeta: kCrateApiAutomergeOpsAutomergeDocHandleNewEmptyConstMeta,
         argValues: [],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiSimpleInitAppConstMeta =>
-      const TaskConstMeta(debugName: "init_app", argNames: []);
+  TaskConstMeta get kCrateApiAutomergeOpsAutomergeDocHandleNewEmptyConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_new_empty",
+        argNames: [],
+      );
 
   @override
-  Uint8List crateApiSimpleMergeAutomergeBinaries({
-    required List<int> localBinary,
-    required List<int> remoteBinary,
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandlePatchSettingsFields({
+    required AutomergeDocHandle that,
+    required String patchJson,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_list_prim_u_8_loose(localBinary, serializer);
-          sse_encode_list_prim_u_8_loose(remoteBinary, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(patchJson, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 30,
+            port: port_,
+          );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_list_prim_u_8_strict,
-          decodeErrorData: null,
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
         ),
-        constMeta: kCrateApiSimpleMergeAutomergeBinariesConstMeta,
-        argValues: [localBinary, remoteBinary],
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandlePatchSettingsFieldsConstMeta,
+        argValues: [that, patchJson],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiSimpleMergeAutomergeBinariesConstMeta =>
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandlePatchSettingsFieldsConstMeta =>
       const TaskConstMeta(
-        debugName: "merge_automerge_binaries",
-        argNames: ["localBinary", "remoteBinary"],
+        debugName: "AutomergeDocHandle_patch_settings_fields",
+        argNames: ["that", "patchJson"],
       );
 
   @override
-  String crateApiSimpleTestAutomergeDoc({
-    required String key,
-    required String value,
+  Future<MergeCandidate>
+  crateApiAutomergeOpsAutomergeDocHandlePrepareRemoteMerge({
+    required AutomergeDocHandle that,
+    required List<int> remoteBytes,
+    required bool hasPersistedDoc,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(key, serializer);
-          sse_encode_String(value, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7)!;
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_list_prim_u_8_loose(remoteBytes, serializer);
+          sse_encode_bool(hasPersistedDoc, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 31,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_merge_candidate,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandlePrepareRemoteMergeConstMeta,
+        argValues: [that, remoteBytes, hasPersistedDoc],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandlePrepareRemoteMergeConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_prepare_remote_merge",
+        argNames: ["that", "remoteBytes", "hasPersistedDoc"],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleReadAllState({
+    required AutomergeDocHandle that,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 32,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: null,
+          decodeErrorData: sse_decode_String,
         ),
-        constMeta: kCrateApiSimpleTestAutomergeDocConstMeta,
-        argValues: [key, value],
+        constMeta: kCrateApiAutomergeOpsAutomergeDocHandleReadAllStateConstMeta,
+        argValues: [that],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiSimpleTestAutomergeDocConstMeta =>
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleReadAllStateConstMeta =>
       const TaskConstMeta(
-        debugName: "test_automerge_doc",
-        argNames: ["key", "value"],
+        debugName: "AutomergeDocHandle_read_all_state",
+        argNames: ["that"],
       );
+
+  @override
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleRecordSessionInHistory({
+    required AutomergeDocHandle that,
+    required String sessionJson,
+    required String dateKey,
+    required PlatformInt64 focusMinutes,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(sessionJson, serializer);
+          sse_encode_String(dateKey, serializer);
+          sse_encode_i_64(focusMinutes, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 33,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleRecordSessionInHistoryConstMeta,
+        argValues: [that, sessionJson, dateKey, focusMinutes],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleRecordSessionInHistoryConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_record_session_in_history",
+        argNames: ["that", "sessionJson", "dateKey", "focusMinutes"],
+      );
+
+  @override
+  Future<ChunkRecoveryOutput>
+  crateApiAutomergeOpsAutomergeDocHandleRecoverChunks({
+    required List<int> bytes,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_list_prim_u_8_loose(bytes, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 34,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_chunk_recovery_output,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleRecoverChunksConstMeta,
+        argValues: [bytes],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleRecoverChunksConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_recover_chunks",
+        argNames: ["bytes"],
+      );
+
+  @override
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleReopenReviewInPlace({
+    required AutomergeDocHandle that,
+    required String weekStart,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(weekStart, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 35,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleReopenReviewInPlaceConstMeta,
+        argValues: [that, weekStart],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleReopenReviewInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_reopen_review_in_place",
+        argNames: ["that", "weekStart"],
+      );
+
+  @override
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleReplaceAllDataAtomic({
+    required AutomergeDocHandle that,
+    required String payloadJson,
+    required bool clearMissing,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(payloadJson, serializer);
+          sse_encode_bool(clearMissing, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 36,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleReplaceAllDataAtomicConstMeta,
+        argValues: [that, payloadJson, clearMissing],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleReplaceAllDataAtomicConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_replace_all_data_atomic",
+        argNames: ["that", "payloadJson", "clearMissing"],
+      );
+
+  @override
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleSaveCompletedReviewAtomic({
+    required AutomergeDocHandle that,
+    required String reviewJson,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(reviewJson, serializer);
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 37,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleSaveCompletedReviewAtomicConstMeta,
+        argValues: [that, reviewJson, nowIso],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleSaveCompletedReviewAtomicConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_save_completed_review_atomic",
+        argNames: ["that", "reviewJson", "nowIso"],
+      );
+
+  @override
+  Future<Uint8List> crateApiAutomergeOpsAutomergeDocHandleSaveFull({
+    required AutomergeDocHandle that,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 38,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_prim_u_8_strict,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiAutomergeOpsAutomergeDocHandleSaveFullConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAutomergeOpsAutomergeDocHandleSaveFullConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_save_full",
+        argNames: ["that"],
+      );
+
+  @override
+  Future<Uint8List> crateApiAutomergeOpsAutomergeDocHandleSaveIncremental({
+    required AutomergeDocHandle that,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 39,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_prim_u_8_strict,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleSaveIncrementalConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleSaveIncrementalConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_save_incremental",
+        argNames: ["that"],
+      );
+
+  @override
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleSetHabitStatus({
+    required AutomergeDocHandle that,
+    required String habitId,
+    required String status,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(habitId, serializer);
+          sse_encode_String(status, serializer);
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 40,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleSetHabitStatusConstMeta,
+        argValues: [that, habitId, status, nowIso],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleSetHabitStatusConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_set_habit_status",
+        argNames: ["that", "habitId", "status", "nowIso"],
+      );
+
+  @override
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleSetHabitTickInPlace({
+    required AutomergeDocHandle that,
+    required String habitId,
+    required String dateIso,
+    required bool ticked,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(habitId, serializer);
+          sse_encode_String(dateIso, serializer);
+          sse_encode_bool(ticked, serializer);
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 41,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleSetHabitTickInPlaceConstMeta,
+        argValues: [that, habitId, dateIso, ticked, nowIso],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleSetHabitTickInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_set_habit_tick_in_place",
+        argNames: ["that", "habitId", "dateIso", "ticked", "nowIso"],
+      );
+
+  @override
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleSetRootProperty({
+    required AutomergeDocHandle that,
+    required String key,
+    required String valueJson,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(key, serializer);
+          sse_encode_String(valueJson, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 42,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleSetRootPropertyConstMeta,
+        argValues: [that, key, valueJson],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleSetRootPropertyConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_set_root_property",
+        argNames: ["that", "key", "valueJson"],
+      );
+
+  @override
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleSetWalkthroughState({
+    required AutomergeDocHandle that,
+    required String stateVal,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(stateVal, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 43,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleSetWalkthroughStateConstMeta,
+        argValues: [that, stateVal],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleSetWalkthroughStateConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_set_walkthrough_state",
+        argNames: ["that", "stateVal"],
+      );
+
+  @override
+  Future<String>
+  crateApiAutomergeOpsAutomergeDocHandleSyncKeyResultsFromReviewsInPlace({
+    required AutomergeDocHandle that,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 44,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleSyncKeyResultsFromReviewsInPlaceConstMeta,
+        argValues: [that, nowIso],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleSyncKeyResultsFromReviewsInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_sync_key_results_from_reviews_in_place",
+        argNames: ["that", "nowIso"],
+      );
+
+  @override
+  Future<bool>
+  crateApiAutomergeOpsAutomergeDocHandleToggleTasksCompletionInPlace({
+    required AutomergeDocHandle that,
+    required List<String> taskIds,
+    required bool completed,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_list_String(taskIds, serializer);
+          sse_encode_bool(completed, serializer);
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 45,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleToggleTasksCompletionInPlaceConstMeta,
+        argValues: [that, taskIds, completed, nowIso],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleToggleTasksCompletionInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_toggle_tasks_completion_in_place",
+        argNames: ["that", "taskIds", "completed", "nowIso"],
+      );
+
+  @override
+  Future<String?> crateApiAutomergeOpsAutomergeDocHandleUpdateHabitInPlace({
+    required AutomergeDocHandle that,
+    required String habitId,
+    String? name,
+    String? status,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(habitId, serializer);
+          sse_encode_opt_String(name, serializer);
+          sse_encode_opt_String(status, serializer);
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 46,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleUpdateHabitInPlaceConstMeta,
+        argValues: [that, habitId, name, status, nowIso],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleUpdateHabitInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_update_habit_in_place",
+        argNames: ["that", "habitId", "name", "status", "nowIso"],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleUpdateKeyResultInPlace({
+    required AutomergeDocHandle that,
+    required String krId,
+    required String patchJson,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(krId, serializer);
+          sse_encode_String(patchJson, serializer);
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 47,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleUpdateKeyResultInPlaceConstMeta,
+        argValues: [that, krId, patchJson, nowIso],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleUpdateKeyResultInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_update_key_result_in_place",
+        argNames: ["that", "krId", "patchJson", "nowIso"],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleUpdateObjectiveInPlace({
+    required AutomergeDocHandle that,
+    required String objectiveId,
+    required String patchJson,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(objectiveId, serializer);
+          sse_encode_String(patchJson, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 48,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleUpdateObjectiveInPlaceConstMeta,
+        argValues: [that, objectiveId, patchJson],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleUpdateObjectiveInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_update_objective_in_place",
+        argNames: ["that", "objectiveId", "patchJson"],
+      );
+
+  @override
+  Future<String> crateApiAutomergeOpsAutomergeDocHandleUpdateTaskInPlace({
+    required AutomergeDocHandle that,
+    required String taskId,
+    required String patchJson,
+    String? expectedUpdatedAt,
+    required String nowIso,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_String(taskId, serializer);
+          sse_encode_String(patchJson, serializer);
+          sse_encode_opt_String(expectedUpdatedAt, serializer);
+          sse_encode_String(nowIso, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 49,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleUpdateTaskInPlaceConstMeta,
+        argValues: [that, taskId, patchJson, expectedUpdatedAt, nowIso],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleUpdateTaskInPlaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_update_task_in_place",
+        argNames: [
+          "that",
+          "taskId",
+          "patchJson",
+          "expectedUpdatedAt",
+          "nowIso",
+        ],
+      );
+
+  @override
+  Future<void> crateApiAutomergeOpsInitApp() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 50,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiAutomergeOpsInitAppConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAutomergeOpsInitAppConstMeta =>
+      const TaskConstMeta(debugName: "init_app", argNames: []);
+
+  RustArcIncrementStrongCountFnType
+  get rust_arc_increment_strong_count_AutomergeDocHandle => wire
+      .rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle;
+
+  RustArcDecrementStrongCountFnType
+  get rust_arc_decrement_strong_count_AutomergeDocHandle => wire
+      .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle;
+
+  @protected
+  AutomergeDocHandle
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return AutomergeDocHandleImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  AutomergeDocHandle
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return AutomergeDocHandleImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  AutomergeDocHandle
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return AutomergeDocHandleImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
 
   @protected
   String dco_decode_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as String;
+  }
+
+  @protected
+  bool dco_decode_bool(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as bool;
+  }
+
+  @protected
+  ChunkRecoveryOutput dco_decode_chunk_recovery_output(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return ChunkRecoveryOutput(
+      handle:
+          dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            arr[0],
+          ),
+      chunksRecovered: dco_decode_u_32(arr[1]),
+      appliedChanges: dco_decode_u_64(arr[2]),
+      chunksSkipped: dco_decode_u_32(arr[3]),
+    );
+  }
+
+  @protected
+  CompactCandidate dco_decode_compact_candidate(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return CompactCandidate(
+      handle:
+          dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            arr[0],
+          ),
+      fullSnapshot: dco_decode_list_prim_u_8_strict(arr[1]),
+    );
+  }
+
+  @protected
+  int dco_decode_i_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
+  }
+
+  @protected
+  PlatformInt64 dco_decode_i_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dcoDecodeI64(raw);
+  }
+
+  @protected
+  List<String> dco_decode_list_String(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_String).toList();
   }
 
   @protected
@@ -338,6 +2653,46 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MergeCandidate dco_decode_merge_candidate(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return MergeCandidate(
+      mode: dco_decode_String(arr[0]),
+      handle:
+          dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            arr[1],
+          ),
+      fullSnapshot: dco_decode_list_prim_u_8_strict(arr[2]),
+    );
+  }
+
+  @protected
+  String? dco_decode_opt_String(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_String(raw);
+  }
+
+  @protected
+  List<String>? dco_decode_opt_list_String(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_list_String(raw);
+  }
+
+  @protected
+  int dco_decode_u_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
+  }
+
+  @protected
+  BigInt dco_decode_u_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dcoDecodeU64(raw);
+  }
+
+  @protected
   int dco_decode_u_8(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
@@ -350,10 +2705,113 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BigInt dco_decode_usize(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dcoDecodeU64(raw);
+  }
+
+  @protected
+  AutomergeDocHandle
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return AutomergeDocHandleImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
+  AutomergeDocHandle
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return AutomergeDocHandleImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
+  AutomergeDocHandle
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return AutomergeDocHandleImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_list_prim_u_8_strict(deserializer);
     return utf8.decoder.convert(inner);
+  }
+
+  @protected
+  bool sse_decode_bool(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getUint8() != 0;
+  }
+
+  @protected
+  ChunkRecoveryOutput sse_decode_chunk_recovery_output(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_handle =
+        sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+          deserializer,
+        );
+    var var_chunksRecovered = sse_decode_u_32(deserializer);
+    var var_appliedChanges = sse_decode_u_64(deserializer);
+    var var_chunksSkipped = sse_decode_u_32(deserializer);
+    return ChunkRecoveryOutput(
+      handle: var_handle,
+      chunksRecovered: var_chunksRecovered,
+      appliedChanges: var_appliedChanges,
+      chunksSkipped: var_chunksSkipped,
+    );
+  }
+
+  @protected
+  CompactCandidate sse_decode_compact_candidate(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_handle =
+        sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+          deserializer,
+        );
+    var var_fullSnapshot = sse_decode_list_prim_u_8_strict(deserializer);
+    return CompactCandidate(handle: var_handle, fullSnapshot: var_fullSnapshot);
+  }
+
+  @protected
+  int sse_decode_i_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getInt32();
+  }
+
+  @protected
+  PlatformInt64 sse_decode_i_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getPlatformInt64();
+  }
+
+  @protected
+  List<String> sse_decode_list_String(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <String>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_String(deserializer));
+    }
+    return ans_;
   }
 
   @protected
@@ -371,6 +2829,56 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MergeCandidate sse_decode_merge_candidate(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_mode = sse_decode_String(deserializer);
+    var var_handle =
+        sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+          deserializer,
+        );
+    var var_fullSnapshot = sse_decode_list_prim_u_8_strict(deserializer);
+    return MergeCandidate(
+      mode: var_mode,
+      handle: var_handle,
+      fullSnapshot: var_fullSnapshot,
+    );
+  }
+
+  @protected
+  String? sse_decode_opt_String(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_String(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  List<String>? sse_decode_opt_list_String(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_list_String(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  int sse_decode_u_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getUint32();
+  }
+
+  @protected
+  BigInt sse_decode_u_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getBigUint64();
+  }
+
+  @protected
   int sse_decode_u_8(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getUint8();
@@ -382,21 +2890,109 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  int sse_decode_i_32(SseDeserializer deserializer) {
+  BigInt sse_decode_usize(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    return deserializer.buffer.getInt32();
+    return deserializer.buffer.getBigUint64();
   }
 
   @protected
-  bool sse_decode_bool(SseDeserializer deserializer) {
+  void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+    AutomergeDocHandle self,
+    SseSerializer serializer,
+  ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    return deserializer.buffer.getUint8() != 0;
+    sse_encode_usize(
+      (self as AutomergeDocHandleImpl).frbInternalSseEncode(move: true),
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+    AutomergeDocHandle self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as AutomergeDocHandleImpl).frbInternalSseEncode(move: false),
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+    AutomergeDocHandle self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as AutomergeDocHandleImpl).frbInternalSseEncode(move: null),
+      serializer,
+    );
   }
 
   @protected
   void sse_encode_String(String self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_list_prim_u_8_strict(utf8.encoder.convert(self), serializer);
+  }
+
+  @protected
+  void sse_encode_bool(bool self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putUint8(self ? 1 : 0);
+  }
+
+  @protected
+  void sse_encode_chunk_recovery_output(
+    ChunkRecoveryOutput self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+      self.handle,
+      serializer,
+    );
+    sse_encode_u_32(self.chunksRecovered, serializer);
+    sse_encode_u_64(self.appliedChanges, serializer);
+    sse_encode_u_32(self.chunksSkipped, serializer);
+  }
+
+  @protected
+  void sse_encode_compact_candidate(
+    CompactCandidate self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+      self.handle,
+      serializer,
+    );
+    sse_encode_list_prim_u_8_strict(self.fullSnapshot, serializer);
+  }
+
+  @protected
+  void sse_encode_i_32(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putInt32(self);
+  }
+
+  @protected
+  void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putPlatformInt64(self);
+  }
+
+  @protected
+  void sse_encode_list_String(List<String> self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_String(item, serializer);
+    }
   }
 
   @protected
@@ -422,6 +3018,55 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_merge_candidate(
+    MergeCandidate self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.mode, serializer);
+    sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+      self.handle,
+      serializer,
+    );
+    sse_encode_list_prim_u_8_strict(self.fullSnapshot, serializer);
+  }
+
+  @protected
+  void sse_encode_opt_String(String? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_String(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_list_String(
+    List<String>? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_list_String(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_u_32(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putUint32(self);
+  }
+
+  @protected
+  void sse_encode_u_64(BigInt self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putBigUint64(self);
+  }
+
+  @protected
   void sse_encode_u_8(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putUint8(self);
@@ -433,14 +3078,493 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_i_32(int self, SseSerializer serializer) {
+  void sse_encode_usize(BigInt self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    serializer.buffer.putInt32(self);
+    serializer.buffer.putBigUint64(self);
   }
+}
 
-  @protected
-  void sse_encode_bool(bool self, SseSerializer serializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    serializer.buffer.putUint8(self ? 1 : 0);
-  }
+@sealed
+class AutomergeDocHandleImpl extends RustOpaque implements AutomergeDocHandle {
+  // Not to be used by end users
+  AutomergeDocHandleImpl.frbInternalDcoDecode(List<dynamic> wire)
+    : super.frbInternalDcoDecode(wire, _kStaticData);
+
+  // Not to be used by end users
+  AutomergeDocHandleImpl.frbInternalSseDecode(
+    BigInt ptr,
+    int externalSizeOnNative,
+  ) : super.frbInternalSseDecode(ptr, externalSizeOnNative, _kStaticData);
+
+  static final _kStaticData = RustArcStaticData(
+    rustArcIncrementStrongCount:
+        RustLib.instance.api.rust_arc_increment_strong_count_AutomergeDocHandle,
+    rustArcDecrementStrongCount:
+        RustLib.instance.api.rust_arc_decrement_strong_count_AutomergeDocHandle,
+    rustArcDecrementStrongCountPtr: RustLib
+        .instance
+        .api
+        .rust_arc_decrement_strong_count_AutomergeDocHandlePtr,
+  );
+
+  Future<bool> addHabit({
+    required String habitJson,
+    required bool refuseUsedId,
+  }) => RustLib.instance.api.crateApiAutomergeOpsAutomergeDocHandleAddHabit(
+    that: this,
+    habitJson: habitJson,
+    refuseUsedId: refuseUsedId,
+  );
+
+  Future<String> appendClonedCycleAtomic({
+    required String builtJson,
+    required bool allowEmptyObjectives,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleAppendClonedCycleAtomic(
+        that: this,
+        builtJson: builtJson,
+        allowEmptyObjectives: allowEmptyObjectives,
+      );
+
+  Future<bool> appendKeyResult({required String krJson}) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleAppendKeyResult(
+        that: this,
+        krJson: krJson,
+      );
+
+  Future<bool> appendTask({required String taskJson}) =>
+      RustLib.instance.api.crateApiAutomergeOpsAutomergeDocHandleAppendTask(
+        that: this,
+        taskJson: taskJson,
+      );
+
+  Future<bool> applyReviewRepairsInPlace({
+    required String repairedReviewsJson,
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleApplyReviewRepairsInPlace(
+        that: this,
+        repairedReviewsJson: repairedReviewsJson,
+        nowIso: nowIso,
+      );
+
+  Future<bool> applyTasksDiffInPlace({
+    required String prevTasksJson,
+    required String nextTasksJson,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleApplyTasksDiffInPlace(
+        that: this,
+        prevTasksJson: prevTasksJson,
+        nextTasksJson: nextTasksJson,
+      );
+
+  Future<String> assignTaskKeyResultsInPlace({
+    required String assignmentsJson,
+    String? onlyUnlinkedForCycleId,
+    required bool strict,
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleAssignTaskKeyResultsInPlace(
+        that: this,
+        assignmentsJson: assignmentsJson,
+        onlyUnlinkedForCycleId: onlyUnlinkedForCycleId,
+        strict: strict,
+        nowIso: nowIso,
+      );
+
+  /// Marks the current document heads as durably persisted on disk.
+  /// Must be called ONLY AFTER atomic file rename succeeds.
+  Future<void> commitSavedHeads() => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleCommitSavedHeads(that: this);
+
+  /// Rebuilds a compacted doc candidate without mutating `self`. Dart commits
+  /// the handle swap only after atomic disk write succeeds.
+  Future<CompactCandidate> compact() => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleCompact(that: this);
+
+  Future<String> completePomodoroAtomic({
+    String? taskId,
+    required String sessionJson,
+    required String dateKey,
+    required PlatformInt64 focusMinutes,
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleCompletePomodoroAtomic(
+        that: this,
+        taskId: taskId,
+        sessionJson: sessionJson,
+        dateKey: dateKey,
+        focusMinutes: focusMinutes,
+        nowIso: nowIso,
+      );
+
+  Future<String> copyGoalsToMonthAtomic({
+    required String sourceCycleId,
+    required int targetMonth,
+    required int targetYear,
+    required String targetCycleId,
+    required String idPrefix,
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleCopyGoalsToMonthAtomic(
+        that: this,
+        sourceCycleId: sourceCycleId,
+        targetMonth: targetMonth,
+        targetYear: targetYear,
+        targetCycleId: targetCycleId,
+        idPrefix: idPrefix,
+        nowIso: nowIso,
+      );
+
+  Future<String> createGoalAtomic({
+    required String inputJson,
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleCreateGoalAtomic(
+        that: this,
+        inputJson: inputJson,
+        nowIso: nowIso,
+      );
+
+  Future<String> createKeyResultInPlace({
+    required String inputJson,
+    required String nowIso,
+    required bool validateParent,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleCreateKeyResultInPlace(
+        that: this,
+        inputJson: inputJson,
+        nowIso: nowIso,
+        validateParent: validateParent,
+      );
+
+  Future<String> createObjectiveInPlace({
+    required String inputJson,
+    required String nowIso,
+    required bool validateParent,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleCreateObjectiveInPlace(
+        that: this,
+        inputJson: inputJson,
+        nowIso: nowIso,
+        validateParent: validateParent,
+      );
+
+  Future<String> createTaskInPlace({
+    required String inputJson,
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleCreateTaskInPlace(
+        that: this,
+        inputJson: inputJson,
+        nowIso: nowIso,
+      );
+
+  Future<String> deleteCycleInPlace({
+    required String cycleId,
+    required String todayIso,
+    required bool enforceTodayCycleGuard,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleDeleteCycleInPlace(
+        that: this,
+        cycleId: cycleId,
+        todayIso: todayIso,
+        enforceTodayCycleGuard: enforceTodayCycleGuard,
+      );
+
+  Future<String> deleteHabitAtomic({
+    required String habitId,
+    required String todayIso,
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleDeleteHabitAtomic(
+        that: this,
+        habitId: habitId,
+        todayIso: todayIso,
+        nowIso: nowIso,
+      );
+
+  Future<String> deleteKeyResultInPlace({
+    required String krId,
+    required bool clearTaskLinks,
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleDeleteKeyResultInPlace(
+        that: this,
+        krId: krId,
+        clearTaskLinks: clearTaskLinks,
+        nowIso: nowIso,
+      );
+
+  Future<String> deleteObjectiveInPlace({
+    required String objectiveId,
+    required bool cascadeKeyResults,
+    required bool clearTaskLinks,
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleDeleteObjectiveInPlace(
+        that: this,
+        objectiveId: objectiveId,
+        cascadeKeyResults: cascadeKeyResults,
+        clearTaskLinks: clearTaskLinks,
+        nowIso: nowIso,
+      );
+
+  Future<bool> deleteReviewByIdInPlace({
+    required String reviewId,
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleDeleteReviewByIdInPlace(
+        that: this,
+        reviewId: reviewId,
+        nowIso: nowIso,
+      );
+
+  Future<String> deleteReviewDraftInPlace({required String weekStart}) =>
+      RustLib.instance.api
+          .crateApiAutomergeOpsAutomergeDocHandleDeleteReviewDraftInPlace(
+            that: this,
+            weekStart: weekStart,
+          );
+
+  Future<String> deleteTaskInPlace({
+    required String taskId,
+    required bool refuseWithHistory,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleDeleteTaskInPlace(
+        that: this,
+        taskId: taskId,
+        refuseWithHistory: refuseWithHistory,
+      );
+
+  Future<String> ensureCycleForMonth({
+    required int month,
+    required int year,
+    String? requestedId,
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleEnsureCycleForMonth(
+        that: this,
+        month: month,
+        year: year,
+        requestedId: requestedId,
+        nowIso: nowIso,
+      );
+
+  Future<bool> ensureCyclesExist({required String defaultsJson}) => RustLib
+      .instance
+      .api
+      .crateApiAutomergeOpsAutomergeDocHandleEnsureCyclesExist(
+        that: this,
+        defaultsJson: defaultsJson,
+      );
+
+  Future<String> getProperty({required String key}) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleGetProperty(that: this, key: key);
+
+  Future<bool> hasUnsavedChanges() => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleHasUnsavedChanges(that: this);
+
+  Future<String> mergeReviewDraftInPlace({
+    required String draftJson,
+    List<String>? dirtyEntryIds,
+    List<String>? dirtyPromptIds,
+    List<String>? dirtyDerivedEntryIds,
+    required bool requireExisting,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleMergeReviewDraftInPlace(
+        that: this,
+        draftJson: draftJson,
+        dirtyEntryIds: dirtyEntryIds,
+        dirtyPromptIds: dirtyPromptIds,
+        dirtyDerivedEntryIds: dirtyDerivedEntryIds,
+        requireExisting: requireExisting,
+      );
+
+  Future<bool> patchSettingsFields({required String patchJson}) => RustLib
+      .instance
+      .api
+      .crateApiAutomergeOpsAutomergeDocHandlePatchSettingsFields(
+        that: this,
+        patchJson: patchJson,
+      );
+
+  /// Validates `remote_bytes` ONCE and produces a `MergeCandidate` (`adopted`,
+  /// `merged`, or `folded`) without mutating `self`. Dart writes `.bak` /
+  /// `.pre-fold.bak` and atomically renames `myokr-data.automerge` before
+  /// swapping in `candidate.handle`.
+  Future<MergeCandidate> prepareRemoteMerge({
+    required List<int> remoteBytes,
+    required bool hasPersistedDoc,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandlePrepareRemoteMerge(
+        that: this,
+        remoteBytes: remoteBytes,
+        hasPersistedDoc: hasPersistedDoc,
+      );
+
+  Future<String> readAllState() => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleReadAllState(that: this);
+
+  Future<bool> recordSessionInHistory({
+    required String sessionJson,
+    required String dateKey,
+    required PlatformInt64 focusMinutes,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleRecordSessionInHistory(
+        that: this,
+        sessionJson: sessionJson,
+        dateKey: dateKey,
+        focusMinutes: focusMinutes,
+      );
+
+  Future<bool> reopenReviewInPlace({required String weekStart}) => RustLib
+      .instance
+      .api
+      .crateApiAutomergeOpsAutomergeDocHandleReopenReviewInPlace(
+        that: this,
+        weekStart: weekStart,
+      );
+
+  Future<bool> replaceAllDataAtomic({
+    required String payloadJson,
+    required bool clearMissing,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleReplaceAllDataAtomic(
+        that: this,
+        payloadJson: payloadJson,
+        clearMissing: clearMissing,
+      );
+
+  Future<bool> saveCompletedReviewAtomic({
+    required String reviewJson,
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleSaveCompletedReviewAtomic(
+        that: this,
+        reviewJson: reviewJson,
+        nowIso: nowIso,
+      );
+
+  Future<Uint8List> saveFull() => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleSaveFull(that: this);
+
+  Future<Uint8List> saveIncremental() => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleSaveIncremental(that: this);
+
+  Future<bool> setHabitStatus({
+    required String habitId,
+    required String status,
+    required String nowIso,
+  }) =>
+      RustLib.instance.api.crateApiAutomergeOpsAutomergeDocHandleSetHabitStatus(
+        that: this,
+        habitId: habitId,
+        status: status,
+        nowIso: nowIso,
+      );
+
+  Future<bool> setHabitTickInPlace({
+    required String habitId,
+    required String dateIso,
+    required bool ticked,
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleSetHabitTickInPlace(
+        that: this,
+        habitId: habitId,
+        dateIso: dateIso,
+        ticked: ticked,
+        nowIso: nowIso,
+      );
+
+  /// Compatibility / hostile-fixture helper writing a root key inside `transact_with`
+  /// using `ObjType::Text` for all strings.
+  Future<bool> setRootProperty({
+    required String key,
+    required String valueJson,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleSetRootProperty(
+        that: this,
+        key: key,
+        valueJson: valueJson,
+      );
+
+  Future<bool> setWalkthroughState({required String stateVal}) => RustLib
+      .instance
+      .api
+      .crateApiAutomergeOpsAutomergeDocHandleSetWalkthroughState(
+        that: this,
+        stateVal: stateVal,
+      );
+
+  Future<String> syncKeyResultsFromReviewsInPlace({
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleSyncKeyResultsFromReviewsInPlace(
+        that: this,
+        nowIso: nowIso,
+      );
+
+  Future<bool> toggleTasksCompletionInPlace({
+    required List<String> taskIds,
+    required bool completed,
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleToggleTasksCompletionInPlace(
+        that: this,
+        taskIds: taskIds,
+        completed: completed,
+        nowIso: nowIso,
+      );
+
+  Future<String?> updateHabitInPlace({
+    required String habitId,
+    String? name,
+    String? status,
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleUpdateHabitInPlace(
+        that: this,
+        habitId: habitId,
+        name: name,
+        status: status,
+        nowIso: nowIso,
+      );
+
+  Future<String> updateKeyResultInPlace({
+    required String krId,
+    required String patchJson,
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleUpdateKeyResultInPlace(
+        that: this,
+        krId: krId,
+        patchJson: patchJson,
+        nowIso: nowIso,
+      );
+
+  Future<String> updateObjectiveInPlace({
+    required String objectiveId,
+    required String patchJson,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleUpdateObjectiveInPlace(
+        that: this,
+        objectiveId: objectiveId,
+        patchJson: patchJson,
+      );
+
+  Future<String> updateTaskInPlace({
+    required String taskId,
+    required String patchJson,
+    String? expectedUpdatedAt,
+    required String nowIso,
+  }) => RustLib.instance.api
+      .crateApiAutomergeOpsAutomergeDocHandleUpdateTaskInPlace(
+        that: this,
+        taskId: taskId,
+        patchJson: patchJson,
+        expectedUpdatedAt: expectedUpdatedAt,
+        nowIso: nowIso,
+      );
 }

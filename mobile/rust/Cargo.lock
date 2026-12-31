@@ -786,7 +786,9 @@ version = "0.1.0"
 dependencies = [
  "automerge",
  "flutter_rust_bridge",
+ "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

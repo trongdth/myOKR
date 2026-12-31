@@ -7,7 +7,10 @@ import 'package:myokr_mobile/src/dropbox_service.dart';
 import 'package:myokr_mobile/src/okr_storage.dart';
 import 'package:myokr_mobile/src/pomodoro_storage.dart';
 import 'package:myokr_mobile/src/providers/storage_provider.dart';
+import 'package:myokr_mobile/src/storage/automerge_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'helpers/ffi_test_helper.dart';
 
 class _ThrowingSecureStorage extends FlutterSecureStorage {
   @override
@@ -26,6 +29,8 @@ class _ThrowingSecureStorage extends FlutterSecureStorage {
 }
 
 class _ConnectingDropboxService extends DropboxService {
+  bool? lastCompactedFlag;
+
   @override
   Future<String> exchangeDropboxCode(
     String clientId,
@@ -49,8 +54,10 @@ class _ConnectingDropboxService extends DropboxService {
         mergeExternalBinary,
     bool forceUpload = false,
     bool compactedSinceLastSync = false,
-  }) async =>
-      true;
+  }) async {
+    lastCompactedFlag = compactedSinceLastSync;
+    return true;
+  }
 }
 
 class _CountingDropboxService extends DropboxService {
@@ -71,42 +78,92 @@ class _CountingDropboxService extends DropboxService {
   }
 }
 
-class _FakeOkrStorage extends OkrStorage {}
-
-class _FakePomodoroStorage extends PomodoroStorage {}
+StorageProvider _makeProvider({
+  DropboxService? dropboxService,
+  FlutterSecureStorage? secureStorage,
+  DateTime Function()? clock,
+  InMemoryAutomergeStore? store,
+}) {
+  final mem = store ?? InMemoryAutomergeStore();
+  return StorageProvider(
+    okrStorage: OkrStorage(store: mem),
+    pomodoroStorage: PomodoroStorage(store: mem),
+    dropboxService: dropboxService,
+    secureStorage: secureStorage,
+    clock: clock,
+  );
+}
 
 void main() {
-  test('pauseSync stops and resumeSync restarts the 15-minute sync timer',
+  test(
+      'pauseSync stops timer; resumeSync restarts 15m timer and enforces 60s foreground sync cooldown',
       () {
     SharedPreferences.setMockInitialValues(<String, Object>{});
 
     fakeAsync((async) {
+      var now = DateTime(2026, 8, 1, 10, 0, 0);
       final service = _CountingDropboxService();
-      final provider = StorageProvider(
-        okrStorage: _FakeOkrStorage(),
-        pomodoroStorage: _FakePomodoroStorage(),
+      final provider = _makeProvider(
         dropboxService: service,
+        clock: () => now,
       );
       provider.dropboxClientId = 'client-1';
       provider.dropboxRefreshToken = 'rt-1';
 
-      provider.resumeSync(); // schedules the periodic timer
-      async.elapse(const Duration(minutes: 16));
+      // First resume triggers an immediate foreground sync (1) + schedules 15m timer.
+      provider.resumeSync();
+      async.flushMicrotasks();
       expect(service.syncCount, 1);
 
-      // Backgrounded: the timer is cancelled, no network calls happen.
+      // Rapid pause + resume within 30s must NOT trigger an extra sync.
       provider.pauseSync();
+      now = now.add(const Duration(seconds: 30));
+      async.elapse(const Duration(seconds: 30));
+      provider.resumeSync();
+      async.flushMicrotasks();
+      expect(service.syncCount, 1);
+
+      // Backgrounded for 30 minutes: periodic timer cancelled -> still 1.
+      provider.pauseSync();
+      now = now.add(const Duration(minutes: 30));
       async.elapse(const Duration(minutes: 30));
       expect(service.syncCount, 1);
 
-      // Foregrounded again: the timer restarts.
+      // Foregrounded after >60s cooldown -> triggers foreground sync (2).
       provider.resumeSync();
-      async.elapse(const Duration(minutes: 16));
+      async.flushMicrotasks();
       expect(service.syncCount, 2);
+
+      // Staying foregrounded for 16 minutes -> 15m periodic timer fires (3).
+      now = now.add(const Duration(minutes: 16));
+      async.elapse(const Duration(minutes: 16));
+      expect(service.syncCount, 3);
+
+      provider.dispose();
     });
   });
 
-  group('Dropbox credential storage (ticket 16)', () {
+  test('dispose cancels pending 3s startup sync timer cleanly', () {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    FlutterSecureStorage.setMockInitialValues({
+      'dropbox_client_id': 'client-1',
+      'dropbox_refresh_token': 'rt-1',
+    });
+
+    fakeAsync((async) {
+      final service = _CountingDropboxService();
+      final provider = _makeProvider(dropboxService: service);
+
+      provider.initSync();
+      async.flushMicrotasks();
+      provider.dispose();
+
+      async.elapse(const Duration(seconds: 5));
+      expect(service.syncCount, 0);
+    });
+  });
+
+  group('Dropbox credential storage (ticket 16) and compaction flag hygiene', () {
     test('initSync migrates legacy prefs credentials into secure storage',
         () async {
       SharedPreferences.setMockInitialValues({
@@ -116,22 +173,20 @@ void main() {
       });
       FlutterSecureStorage.setMockInitialValues({});
 
-      final provider = StorageProvider(
-        okrStorage: _FakeOkrStorage(),
-        pomodoroStorage: _FakePomodoroStorage(),
-      );
+      final provider = _makeProvider();
+      addTearDown(provider.dispose);
       await provider.initSync();
 
       expect(provider.dropboxClientId, 'legacy-client');
       expect(provider.dropboxRefreshToken, 'legacy-token');
-      expect(provider.lastSyncTime, '2026-08-01T00:00:00Z'); // non-secret stays
+      expect(provider.lastSyncTime, '2026-08-01T00:00:00Z');
 
       const secure = FlutterSecureStorage();
       expect(await secure.read(key: 'dropbox_client_id'), 'legacy-client');
       expect(await secure.read(key: 'dropbox_refresh_token'), 'legacy-token');
 
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('dropbox_client_id'), isNull); // migrated out
+      expect(prefs.getString('dropbox_client_id'), isNull);
       expect(prefs.getString('dropbox_refresh_token'), isNull);
     });
 
@@ -142,34 +197,35 @@ void main() {
         'dropbox_refresh_token': 'sec-token',
       });
 
-      final provider = StorageProvider(
-        okrStorage: _FakeOkrStorage(),
-        pomodoroStorage: _FakePomodoroStorage(),
-      );
+      final provider = _makeProvider();
+      addTearDown(provider.dispose);
       await provider.initSync();
 
       expect(provider.dropboxClientId, 'sec-client');
       expect(provider.dropboxRefreshToken, 'sec-token');
     });
 
-    test('connectDropbox stores credentials in secure storage, not prefs',
+    test(
+        'connectDropbox stores credentials in secure storage and clears stale compaction flag',
         () async {
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        kForceSyncOverwritePrefKey: '1',
+      });
       FlutterSecureStorage.setMockInitialValues({});
 
-      final provider = StorageProvider(
-        okrStorage: _FakeOkrStorage(),
-        pomodoroStorage: _FakePomodoroStorage(),
-        dropboxService: _ConnectingDropboxService(),
-      );
+      final service = _ConnectingDropboxService();
+      final provider = _makeProvider(dropboxService: service);
+      addTearDown(provider.dispose);
 
       final ok = await provider.connectDropbox(
         'client-1',
-        'code=abc&state=st8',
+        'myokr://oauth/dropbox?code=abc&state=st8',
         'verifier',
         expectedState: 'st8',
       );
       expect(ok, isTrue);
+      // Pre-connect compaction flag must NOT trigger overwrite on initial connect.
+      expect(service.lastCompactedFlag, isFalse);
 
       const secure = FlutterSecureStorage();
       expect(await secure.read(key: 'dropbox_client_id'), 'client-1');
@@ -178,13 +234,14 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('dropbox_client_id'), isNull);
       expect(prefs.getString('dropbox_refresh_token'), isNull);
+      expect(prefs.getString(kForceSyncOverwritePrefKey), isNull);
 
-      // Disconnect clears both stores.
+      // Re-seed flag and verify disconnectDropbox clears both credentials and flag.
+      await prefs.setString(kForceSyncOverwritePrefKey, '1');
       await provider.disconnectDropbox();
       expect(await secure.read(key: 'dropbox_client_id'), isNull);
       expect(await secure.read(key: 'dropbox_refresh_token'), isNull);
-
-      provider.dispose();
+      expect(prefs.getString(kForceSyncOverwritePrefKey), isNull);
     });
 
     test('a failing secure write keeps the prefs copy for the next retry',
@@ -194,15 +251,10 @@ void main() {
         'dropbox_refresh_token': 'legacy-token',
       });
 
-      final provider = StorageProvider(
-        okrStorage: _FakeOkrStorage(),
-        pomodoroStorage: _FakePomodoroStorage(),
-        secureStorage: _ThrowingSecureStorage(),
-      );
+      final provider = _makeProvider(secureStorage: _ThrowingSecureStorage());
+      addTearDown(provider.dispose);
       await provider.initSync();
 
-      // The write failed: nothing was cleared, so the migration re-runs on
-      // the next load instead of losing the only credential copy.
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('dropbox_client_id'), 'legacy-client');
       expect(prefs.getString('dropbox_refresh_token'), 'legacy-token');

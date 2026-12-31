@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:myokr_mobile/src/theme.dart';
 import 'package:myokr_mobile/src/providers/storage_provider.dart';
@@ -111,12 +113,21 @@ class _ReviewHistoryWidgetState extends State<ReviewHistoryWidget> {
           ElevatedButton(
             onPressed: () async {
               Navigator.pop(ctx);
-              await widget.provider.deleteReview(reviewId);
-              if (!mounted) return;
-              if (_expandedId == reviewId) {
-                setState(() {
-                  _expandedId = null;
-                });
+              final messenger = ScaffoldMessenger.of(context);
+              try {
+                await widget.provider.deleteReview(reviewId);
+                if (!mounted) return;
+                if (_expandedId == reviewId) {
+                  setState(() {
+                    _expandedId = null;
+                  });
+                }
+              } catch (e) {
+                if (messenger.mounted) {
+                  messenger.showSnackBar(
+                    SnackBar(content: Text('Failed to delete review: $e')),
+                  );
+                }
               }
             },
             style: ElevatedButton.styleFrom(backgroundColor: AppTheme.okrOffTrack),
@@ -128,6 +139,7 @@ class _ReviewHistoryWidgetState extends State<ReviewHistoryWidget> {
   }
 
   void _openEditSheet(BuildContext context, Map<String, dynamic> review, Map<String, dynamic> entry, Map<String, dynamic> kr) {
+    final messenger = ScaffoldMessenger.of(context);
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -138,14 +150,22 @@ class _ReviewHistoryWidgetState extends State<ReviewHistoryWidget> {
       builder: (_) => ReviewEntryEditSheet(
         entry: entry,
         keyResult: kr,
-        onSave: (updatedEntry) async {
+        onSave: (updatedEntry) {
           final entries = (review['entries'] as List? ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
           final idx = entries.indexWhere((e) => e['keyResultId'] == updatedEntry['keyResultId']);
           if (idx >= 0) {
             entries[idx] = updatedEntry;
             final updatedReview = Map<String, dynamic>.from(review);
             updatedReview['entries'] = entries;
-            await widget.provider.saveReview(updatedReview);
+            unawaited(
+              widget.provider.saveReview(updatedReview).catchError((Object e) {
+                if (messenger.mounted) {
+                  messenger.showSnackBar(
+                    SnackBar(content: Text('Failed to save review entry: $e')),
+                  );
+                }
+              }),
+            );
           }
         },
       ),

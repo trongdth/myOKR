@@ -1,25 +1,24 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:myokr_mobile/main.dart';
 import 'package:myokr_mobile/src/okr_storage.dart';
 import 'package:myokr_mobile/src/pomodoro_storage.dart';
 import 'package:myokr_mobile/src/providers/storage_provider.dart';
-import 'package:myokr_mobile/main.dart';
 
-class _FakeOkrStorage extends OkrStorage {}
-
-class _FakePomodoroStorage extends PomodoroStorage {}
+import 'helpers/ffi_test_helper.dart';
 
 class _LifecycleRecordingProvider extends StorageProvider {
-  _LifecycleRecordingProvider()
+  _LifecycleRecordingProvider(InMemoryAutomergeStore store)
       : super(
-          okrStorage: _FakeOkrStorage(),
-          pomodoroStorage: _FakePomodoroStorage(),
+          okrStorage: OkrStorage(store: store),
+          pomodoroStorage: PomodoroStorage(store: store),
         ) {
     isLoading = false;
   }
 
   int pauseCalls = 0;
   int resumeCalls = 0;
+  int flushCalls = 0;
 
   @override
   void pauseSync() {
@@ -29,6 +28,14 @@ class _LifecycleRecordingProvider extends StorageProvider {
   @override
   void resumeSync() {
     resumeCalls++;
+  }
+
+  @override
+  Future<bool> flushPendingWrites({
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    flushCalls++;
+    return true;
   }
 
   @override
@@ -42,37 +49,54 @@ class _LifecycleRecordingProvider extends StorageProvider {
 }
 
 void main() {
-  testWidgets('MyApp pauses sync on background and resumes on foreground',
+  testWidgets(
+      'MyApp pauses sync and flushes writes on inactive/paused/detached, and resumes on resumed',
       (tester) async {
-    final provider = _LifecycleRecordingProvider();
+    final store = InMemoryAutomergeStore();
+    final provider = _LifecycleRecordingProvider(store);
 
     await tester.pumpWidget(MyApp(provider: provider));
     await tester.pump();
 
     expect(provider.pauseCalls, 0);
     expect(provider.resumeCalls, 0);
+    expect(provider.flushCalls, 0);
 
-    // Backgrounded: the real sequence inactive -> hidden -> paused.
+    // Backgrounded: inactive -> hidden -> paused.
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pump();
+    expect(provider.pauseCalls, 1);
+    expect(provider.flushCalls, 1);
+
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     await tester.pump();
+    expect(provider.pauseCalls, 2);
+    expect(provider.flushCalls, 1);
+
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await tester.pump();
     expect(provider.pauseCalls, 3);
+    expect(provider.flushCalls, 2);
 
-    // Foregrounded: the real reverse sequence paused -> hidden -> inactive
-    // -> resumed; the sync timer restarts only on resumed.
+    // Foregrounded: hidden -> inactive -> resumed.
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     await tester.pump();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pump();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pump();
-    // 5 pauses: 3 on the way down (inactive/hidden/paused) + 2 on the way up
-    // (hidden/inactive). The extra up-path pauses are harmless — the timer
-    // is restarted by the resumed call right after.
-    expect(provider.pauseCalls, 5);
     expect(provider.resumeCalls, 1);
+
+    // App shutting down: inactive -> hidden -> paused -> detached flushes too.
+    final flushBeforeDetach = provider.flushCalls;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.detached);
+    await tester.pump();
+    expect(provider.flushCalls, flushBeforeDetach + 3);
   });
 }

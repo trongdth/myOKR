@@ -122,20 +122,30 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
   }
 
   void _saveTask() {
-    final updatedTask = Map<String, dynamic>.from(widget.task);
+    // Merge onto the LIVE task in provider so concurrent sync updates to
+    // unedited fields (e.g. completedPomodoros, isCompleted) are preserved.
+    final liveTask = widget.provider.tasks.firstWhere(
+      (t) => t['id'] == widget.task['id'],
+      orElse: () => widget.task,
+    );
+    final updatedTask = Map<String, dynamic>.from(liveTask);
     updatedTask['title'] = _titleController.text.trim();
     updatedTask['description'] = _descController.text.trim().isEmpty ? null : _descController.text.trim();
     updatedTask['category'] = _category;
     updatedTask['keyResultId'] = _keyResultId;
     updatedTask['estimatedPomodoros'] = _estimatedPomodoros;
-    updatedTask['completedPomodoros'] = _completedPomodoros;
+    // Note: `completedPomodoros` is not editable in this sheet — preserve
+    // `liveTask['completedPomodoros']` so concurrent focus sessions are never
+    // clobbered (ADR-0004 / Rule 11).
     // Only write the weekly plan when the user actually edited it — absent
     // stays absent (normalizer semantics; never inject the estimate).
     if (_weeklyPlanEdited) {
       updatedTask['weeklyPomodoroPlan'] = _weeklyPomodoroPlan;
     }
-    updatedTask['todos'] = _todos;
-    updatedTask['comments'] = _comments;
+    updatedTask['todos'] =
+        _todos.map((item) => Map<String, dynamic>.from(item)).toList();
+    updatedTask['comments'] =
+        _comments.map((item) => Map<String, dynamic>.from(item)).toList();
     // Parity with desktop (PomodoroTask.updatedAt): stamp on save so the
     // Task-detail footer's "updated X ago" stays correct across Dropbox sync.
     // Mobile doesn't display the field, but the data must agree. The normalizer

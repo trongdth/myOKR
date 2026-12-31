@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:myokr_mobile/src/theme.dart';
 
@@ -51,8 +53,16 @@ class _MainLayoutState extends State<MainLayout> {
   @override
   void initState() {
     super.initState();
-    widget.provider.loadAllData();
-    widget.provider.initSync();
+    unawaited(
+      widget.provider.loadAllData().catchError((Object e) {
+        debugPrint('myOKR: initial loadAllData failed: $e');
+      }),
+    );
+    unawaited(
+      widget.provider.initSync().catchError((Object e) {
+        debugPrint('myOKR: initial initSync failed: $e');
+      }),
+    );
     _screens = [
       TodayScreen(
         provider: widget.provider,

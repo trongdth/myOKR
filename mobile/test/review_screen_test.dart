@@ -10,15 +10,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:myokr_mobile/src/okr_storage.dart';
 import 'package:myokr_mobile/src/pomodoro_storage.dart';
 
-class _FakeOkrStorage extends OkrStorage {}
-
-class _FakePomodoroStorage extends PomodoroStorage {}
+import 'helpers/ffi_test_helper.dart';
 
 class _FakeOkrStorageProvider extends StorageProvider {
-  _FakeOkrStorageProvider()
+  _FakeOkrStorageProvider() : this._(InMemoryAutomergeStore());
+
+  _FakeOkrStorageProvider._(InMemoryAutomergeStore store)
       : super(
-          okrStorage: _FakeOkrStorage(),
-          pomodoroStorage: _FakePomodoroStorage(),
+          okrStorage: OkrStorage(store: store),
+          pomodoroStorage: PomodoroStorage(store: store),
         );
 
   bool saveReviewCalled = false;

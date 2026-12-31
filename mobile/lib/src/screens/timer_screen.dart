@@ -537,7 +537,8 @@ class _TimerScreenState extends State<TimerScreen> with SingleTickerProviderStat
   }
 
   Future<void> _toggleTaskCompletion(int index, bool isCompleted) async {
-    final updatedTasks = List<Map<String, dynamic>>.from(widget.provider.tasks);
+    final updatedTasks =
+        widget.provider.tasks.map((t) => Map<String, dynamic>.from(t)).toList();
     updatedTasks[index]['completed'] = isCompleted;
 
     final taskId = updatedTasks[index]['id'];
