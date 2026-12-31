@@ -15,7 +15,14 @@ class OkrStorage {
 
   bool get hasPersistedDoc => store.hasPersistedDoc;
 
+  int get compactionGeneration => store.compactionGeneration;
+
+  bool get rollbackLeftStaleFlag => store.rollbackLeftStaleFlag;
+
   Future<Uint8List> getAutomergeBinary() => store.getLocalBinary();
+
+  Future<bool> sharesHistoryWithRemote(Uint8List remoteBinary) =>
+      store.sharesHistoryWithRemote(remoteBinary);
 
   Future<Uint8List> mergeExternalBinary(Uint8List remoteBinary) =>
       store.mergeExternalBinary(remoteBinary);

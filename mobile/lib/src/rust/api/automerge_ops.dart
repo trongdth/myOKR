@@ -218,6 +218,11 @@ abstract class AutomergeDocHandle implements RustOpaqueInterface {
 
   Future<bool> setWalkthroughState({required String stateVal});
 
+  /// Returns `true` when `self` and `remote_bytes` share at least one Automerge
+  /// change (common ancestor, one ahead of the other, or either doc is empty).
+  /// Rejects empty or unparseable remote payloads with `REMOTE_CORRUPT`.
+  Future<bool> sharesHistoryWithRemote({required List<int> remoteBytes});
+
   Future<String> syncKeyResultsFromReviewsInPlace({required String nowIso});
 
   Future<bool> toggleTasksCompletionInPlace({

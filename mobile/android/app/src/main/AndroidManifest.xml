@@ -33,7 +33,9 @@
         </activity>
         <!-- flutter_web_auth_2 OAuth redirect handler (myokr://oauth/dropbox).
              `android:taskAffinity` is intentionally omitted on both MainActivity
-             and CallbackActivity per flutter_web_auth_2 issue #113. -->
+             and CallbackActivity per flutter_web_auth_2 issue #113; StrandHogg
+             task hijacking is mitigated at the OS level via minSdk = 30
+             (Android 11+) in mobile/android/app/build.gradle.kts. -->
         <activity
             android:name="com.linusu.flutter_web_auth_2.CallbackActivity"
             android:exported="true">

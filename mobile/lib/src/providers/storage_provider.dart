@@ -64,6 +64,7 @@ class StorageProvider extends ChangeNotifier {
   bool _disposed = false;
   bool _isPaused = false;
   int _syncConnectionEpoch = 0;
+  int? _consumedCompactionGeneration;
   int _loadGeneration = 0;
   int _pendingOptimisticWrites = 0;
   int _taskWriteSeq = 0;
@@ -346,6 +347,9 @@ class StorageProvider extends ChangeNotifier {
         }
 
         _syncConnectionEpoch++;
+        // Suppress any lingering pre-connect compaction flag in-process even if
+        // prefs.remove above returned false or threw.
+        _consumedCompactionGeneration = okrStorage.compactionGeneration;
         dropboxClientId = clientId.trim();
         dropboxRefreshToken = refreshToken;
 
@@ -394,6 +398,7 @@ class StorageProvider extends ChangeNotifier {
 
     dropboxClientId = null;
     dropboxRefreshToken = null;
+    _consumedCompactionGeneration = null;
     syncError = null;
     canForceOverwrite = false;
     _lastSyncAttemptAt = null;
@@ -430,35 +435,50 @@ class StorageProvider extends ChangeNotifier {
       }
 
       SharedPreferences? prefs;
+      final compactionGen = okrStorage.compactionGeneration;
       var compactedSinceLastSync = false;
+      var hasStaleCompactionFlag = false;
       try {
         prefs = await SharedPreferences.getInstance();
-        compactedSinceLastSync =
-            prefs.getString(kForceSyncOverwritePrefKey) == '1';
-        if (compactedSinceLastSync && initialLocalBin.isEmpty) {
+        final rawFlag = prefs.getString(kForceSyncOverwritePrefKey) == '1';
+        if (rawFlag && initialLocalBin.isEmpty) {
           await prefs.remove(kForceSyncOverwritePrefKey);
-          compactedSinceLastSync = false;
+        } else if (rawFlag &&
+            (_consumedCompactionGeneration == compactionGen ||
+                okrStorage.rollbackLeftStaleFlag)) {
+          // A previous sync in this process already consumed this compaction
+          // generation (or a failed compaction rollback could not clear the
+          // pref): never force-overwrite; retry removing the pref after sync.
+          hasStaleCompactionFlag = true;
+        } else {
+          compactedSinceLastSync = rawFlag;
         }
       } catch (e) {
         debugPrint('myOKR: non-fatal prefs read failed in syncData: $e');
+      }
+
+      void guardSyncEpoch() {
+        if (epoch != _syncConnectionEpoch || _disposed) {
+          throw const DropboxSyncException('Sync cancelled: account disconnected');
+        }
       }
 
       final success = await dropboxService.syncWithDropbox(
         clientId: clientId,
         refreshToken: refreshToken,
         getLocalBinary: () async {
-          if (epoch != _syncConnectionEpoch || _disposed) {
-            throw const DropboxSyncException('Sync cancelled: account disconnected');
-          }
+          guardSyncEpoch();
           return okrStorage.getAutomergeBinary();
         },
         mergeExternalBinary: (remoteBinary) async {
-          if (epoch != _syncConnectionEpoch || _disposed) {
-            throw const DropboxSyncException('Sync cancelled: account disconnected');
-          }
+          guardSyncEpoch();
           final merged = await okrStorage.mergeExternalBinary(remoteBinary);
           mergedPersisted = true;
           return merged;
+        },
+        sharesHistoryWithRemote: (remoteBinary) async {
+          guardSyncEpoch();
+          return okrStorage.sharesHistoryWithRemote(remoteBinary);
         },
         forceUpload: forceUpload,
         compactedSinceLastSync: compactedSinceLastSync,
@@ -469,12 +489,23 @@ class StorageProvider extends ChangeNotifier {
       }
 
       if (success) {
+        if (compactedSinceLastSync) {
+          _consumedCompactionGeneration = compactionGen;
+        }
         final nowStr = _clock().toIso8601String();
         lastSyncTime = nowStr;
         try {
           final p = prefs ?? await SharedPreferences.getInstance();
-          if (compactedSinceLastSync) {
-            await p.remove(kForceSyncOverwritePrefKey);
+          if (compactedSinceLastSync || hasStaleCompactionFlag) {
+            var removed = await p.remove(kForceSyncOverwritePrefKey);
+            if (!removed) {
+              removed = await p.remove(kForceSyncOverwritePrefKey);
+            }
+            if (!removed) {
+              debugPrint(
+                'myOKR: failed to clear $kForceSyncOverwritePrefKey after sync; in-process & history checks will prevent repeat overwrite',
+              );
+            }
           }
           await p.setString('last_sync_time', nowStr);
         } catch (e) {
@@ -1619,23 +1650,35 @@ class StorageProvider extends ChangeNotifier {
     final done = Completer<void>();
     _taskDiffChain = done.future;
 
+    var shouldReload = false;
     try {
       await prevChain;
-      await pomodoroStorage.applyTasksDiffInPlace(
-        _lastPersistedTasksJson,
+      final prevBaseline = _lastPersistedTasksJson;
+      final changed = await pomodoroStorage.applyTasksDiffInPlace(
+        prevBaseline,
         clonedNext,
       );
-      _lastPersistedTasksJson = nextJson;
+      if (changed || nextJson == prevBaseline) {
+        _lastPersistedTasksJson = nextJson;
+      } else {
+        // Store reported no change despite a differing payload: never advance
+        // the persisted baseline; reload UI from disk after releasing the
+        // optimistic write counter so UI stays aligned with disk.
+        shouldReload = true;
+      }
     } catch (_) {
       _pendingOptimisticWrites--;
       done.complete();
       if (seq == _taskWriteSeq) {
-        await reloadFromStore();
+        await reloadFromStore(force: true);
       }
       rethrow;
     }
     _pendingOptimisticWrites--;
     done.complete();
+    if (shouldReload && seq == _taskWriteSeq) {
+      await reloadFromStore(force: true);
+    }
   }
 
   /// Atomically replaces synced collections in one Rust transaction (Import /

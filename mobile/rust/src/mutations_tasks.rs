@@ -517,10 +517,184 @@ fn apply_comment_ops(
     Ok(())
 }
 
+fn non_blank_id(obj: &JsonMap<String, JsonValue>) -> Option<&str> {
+    obj.get("id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+}
+
+enum UnkeyedOp<'a> {
+    Patch {
+        prev_idx: usize,
+        prev: &'a JsonMap<String, JsonValue>,
+        next: &'a JsonMap<String, JsonValue>,
+    },
+    Delete {
+        prev_idx: usize,
+    },
+    Insert {
+        next: &'a JsonMap<String, JsonValue>,
+    },
+}
+
+/// Plans minimal in-place operations for unkeyed (missing or blank `id`) tasks:
+/// aligns unchanged entries via LCS exact-content anchors so deleting an earlier
+/// unkeyed task preserves the Automerge `ObjId` of later surviving unkeyed tasks,
+/// then diffs/deletes/inserts only the unmatched gaps between anchors.
+fn plan_unkeyed_ops<'a>(
+    prev: &[&'a JsonMap<String, JsonValue>],
+    next: &[&'a JsonMap<String, JsonValue>],
+) -> Vec<UnkeyedOp<'a>> {
+    let m = prev.len();
+    let n = next.len();
+    let mut dp = vec![vec![0usize; n + 1]; m + 1];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            dp[i][j] = if prev[i] == next[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+
+    let mut anchors: Vec<(usize, usize)> = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < m && j < n {
+        if prev[i] == next[j] {
+            anchors.push((i, j));
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    anchors.push((m, n));
+
+    let mut ops = Vec::new();
+    let (mut p_cursor, mut n_cursor) = (0, 0);
+    for (p_end, n_end) in anchors {
+        let p_gap = p_end - p_cursor;
+        let n_gap = n_end - n_cursor;
+        let paired = p_gap.min(n_gap);
+        for k in 0..paired {
+            ops.push(UnkeyedOp::Patch {
+                prev_idx: p_cursor + k,
+                prev: prev[p_cursor + k],
+                next: next[n_cursor + k],
+            });
+        }
+        for pi in (p_cursor + paired)..p_end {
+            ops.push(UnkeyedOp::Delete { prev_idx: pi });
+        }
+        for ni in (n_cursor + paired)..n_end {
+            ops.push(UnkeyedOp::Insert { next: next[ni] });
+        }
+        p_cursor = p_end + 1;
+        n_cursor = n_end + 1;
+    }
+    ops
+}
+
+fn append_clean_task(
+    tx: &mut Transaction<'_>,
+    tasks_id: &ObjId,
+    obj: &JsonMap<String, JsonValue>,
+) -> Result<(), String> {
+    let clean = strip_null_optionals(&JsonValue::Object(obj.clone()), OPTIONAL_TASK_KEYS);
+    let at = tx.length(tasks_id);
+    insert_json_elem(tx, tasks_id, at, &clean, EntityKind::Task, 0)
+}
+
+fn match_unkeyed_doc_objs(
+    tx: &Transaction<'_>,
+    tasks_id: &ObjId,
+    prev_unkeyed: &[&JsonMap<String, JsonValue>],
+) -> Result<Vec<Option<ObjId>>, String> {
+    if prev_unkeyed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut doc_unkeyed: Vec<(ObjId, JsonValue)> = Vec::new();
+    for i in 0..tx.length(tasks_id) {
+        if let Ok(Some((AmValue::Object(ObjType::Map), item_id))) = tx.get(tasks_id, i) {
+            if read_plain_id(tx, &item_id).trim().is_empty() {
+                let val = read_map_to_json(tx, &item_id)?;
+                doc_unkeyed.push((item_id, val));
+            }
+        }
+    }
+
+    let mut claimed = vec![false; doc_unkeyed.len()];
+    let mut matched: Vec<Option<ObjId>> = vec![None; prev_unkeyed.len()];
+
+    // Pass 1a: exact content match in relative order (resilient to concurrent unkeyed inserts).
+    let mut next_search = 0usize;
+    for (pi, prev_obj) in prev_unkeyed.iter().enumerate() {
+        let found = (next_search..doc_unkeyed.len())
+            .chain(0..next_search)
+            .find(|&di| {
+                !claimed[di]
+                    && doc_unkeyed[di]
+                        .1
+                        .as_object()
+                        .map(|m| m == *prev_obj)
+                        .unwrap_or(false)
+            });
+        if let Some(di) = found {
+            claimed[di] = true;
+            matched[pi] = Some(doc_unkeyed[di].0.clone());
+            next_search = di + 1;
+        }
+    }
+
+    // Pass 1b: subset match where every field stored on disk equals `prev_obj`
+    // (handles Dart `normalizeTask` injecting defaults like `"bucket": "backlog"`
+    // that legacy unkeyed tasks omit on disk).
+    next_search = 0;
+    for (pi, prev_obj) in prev_unkeyed.iter().enumerate() {
+        if matched[pi].is_some() {
+            continue;
+        }
+        let found = (next_search..doc_unkeyed.len())
+            .chain(0..next_search)
+            .find(|&di| {
+                !claimed[di]
+                    && doc_unkeyed[di]
+                        .1
+                        .as_object()
+                        .map(|m| {
+                            !m.is_empty()
+                                && m.iter().all(|(k, v)| prev_obj.get(k) == Some(v))
+                        })
+                        .unwrap_or(false)
+            });
+        if let Some(di) = found {
+            claimed[di] = true;
+            matched[pi] = Some(doc_unkeyed[di].0.clone());
+            next_search = di + 1;
+        }
+    }
+
+    // Pass 2: positional fallback for unkeyed entries concurrently modified on remote.
+    for slot in &mut matched {
+        if slot.is_none() {
+            if let Some(di) = (0..doc_unkeyed.len()).find(|&di| !claimed[di]) {
+                claimed[di] = true;
+                *slot = Some(doc_unkeyed[di].0.clone());
+            }
+        }
+    }
+
+    Ok(matched)
+}
+
 /// Rule-11 UI diff applicator: diffs `next_tasks` against `prev_tasks` (never
 /// against the live doc!) per field so concurrent writes from Desktop/sync on
 /// unchanged fields or newly added tasks are preserved. Also detects explicit
-/// reordering (e.g. Eisenhower priority sort).
+/// reordering (e.g. Eisenhower priority sort) and preserves legacy/imported
+/// tasks without a non-blank `id`.
 pub fn apply_tasks_diff_in_place(
     doc: &mut Automerge,
     prev_tasks_json: &str,
@@ -533,22 +707,28 @@ pub fn apply_tasks_diff_in_place(
 
     let mut prev_by_id: HashMap<String, &JsonMap<String, JsonValue>> = HashMap::new();
     let mut prev_order: Vec<String> = Vec::new();
+    let mut prev_unkeyed: Vec<&JsonMap<String, JsonValue>> = Vec::new();
     for item in &prev_list {
         if let Some(obj) = item.as_object() {
-            if let Some(id) = obj.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            if let Some(id) = non_blank_id(obj) {
                 prev_by_id.insert(id.to_owned(), obj);
                 prev_order.push(id.to_owned());
+            } else {
+                prev_unkeyed.push(obj);
             }
         }
     }
 
     let mut next_by_id: HashMap<String, &JsonMap<String, JsonValue>> = HashMap::new();
     let mut next_order: Vec<String> = Vec::new();
+    let mut next_unkeyed: Vec<&JsonMap<String, JsonValue>> = Vec::new();
     for item in &next_list {
         if let Some(obj) = item.as_object() {
-            if let Some(id) = obj.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            if let Some(id) = non_blank_id(obj) {
                 next_by_id.insert(id.to_owned(), obj);
                 next_order.push(id.to_owned());
+            } else {
+                next_unkeyed.push(obj);
             }
         }
     }
@@ -562,9 +742,8 @@ pub fn apply_tasks_diff_in_place(
         .iter()
         .filter_map(|v| v.as_object())
         .filter(|obj| {
-            obj.get("id")
-                .and_then(|v| v.as_str())
-                .map(|id| !id.is_empty() && !prev_by_id.contains_key(id))
+            non_blank_id(obj)
+                .map(|id| !prev_by_id.contains_key(id))
                 .unwrap_or(false)
         })
         .collect();
@@ -573,7 +752,7 @@ pub fn apply_tasks_diff_in_place(
             .iter()
             .filter_map(|v| v.as_object())
             .filter_map(|next_obj| {
-                let id = next_obj.get("id")?.as_str()?;
+                let id = non_blank_id(next_obj)?;
                 let prev_obj = prev_by_id.get(id)?;
                 if *prev_obj != next_obj {
                     Some((id.to_owned(), *prev_obj, next_obj))
@@ -594,14 +773,29 @@ pub fn apply_tasks_diff_in_place(
         .collect();
     let reordered = surviving_prev != surviving_next;
 
-    if deleted_ids.is_empty() && added.is_empty() && changed_pairs.is_empty() && !reordered {
+    let unkeyed_ops = plan_unkeyed_ops(&prev_unkeyed, &next_unkeyed);
+
+    if deleted_ids.is_empty()
+        && added.is_empty()
+        && changed_pairs.is_empty()
+        && !reordered
+        && unkeyed_ops.is_empty()
+    {
         return Ok(false);
     }
 
     let (_, changed) = run_tx(doc, "Update tasks in place", |tx| {
         let tasks_id = ensure_root_list(tx, "tasks")?;
 
-        // 1. Delete removed tasks
+        // Match existing unkeyed doc entries up front by ObjId so keyed mutations
+        // cannot shift their slots.
+        let unkeyed_doc_objs = if unkeyed_ops.is_empty() {
+            Vec::new()
+        } else {
+            match_unkeyed_doc_objs(tx, &tasks_id, &prev_unkeyed)?
+        };
+
+        // 1. Delete removed keyed tasks
         for del_id in &deleted_ids {
             if let Some((idx, _, _)) = resolve_entity_in_list(tx, &tasks_id, del_id, "Task")? {
                 tx.delete(&tasks_id, idx)
@@ -609,29 +803,65 @@ pub fn apply_tasks_diff_in_place(
             }
         }
 
-        // 2. Patch changed tasks field-by-field vs `prev_obj`
+        // 2. Patch changed keyed tasks field-by-field vs `prev_obj`
         for (id, prev_obj, next_obj) in &changed_pairs {
             if let Some((_, doc_obj, _)) = resolve_entity_in_list(tx, &tasks_id, id, "Task")? {
                 diff_task_fields(tx, &doc_obj, prev_obj, next_obj)?;
             } else {
-                let clean = strip_null_optionals(&JsonValue::Object((*next_obj).clone()), OPTIONAL_TASK_KEYS);
-                let at = tx.length(&tasks_id);
-                insert_json_elem(tx, &tasks_id, at, &clean, EntityKind::Task, 0)?;
+                append_clean_task(tx, &tasks_id, next_obj)?;
             }
         }
 
-        // 3. Append newly added tasks
+        // 3. Append newly added keyed tasks
         for add_obj in &added {
-            let id = add_obj.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            if !id.is_empty() && resolve_entity_in_list(tx, &tasks_id, id, "Task")?.is_none() {
-                let clean =
-                    strip_null_optionals(&JsonValue::Object((*add_obj).clone()), OPTIONAL_TASK_KEYS);
-                let at = tx.length(&tasks_id);
-                insert_json_elem(tx, &tasks_id, at, &clean, EntityKind::Task, 0)?;
+            if let Some(id) = non_blank_id(add_obj) {
+                if resolve_entity_in_list(tx, &tasks_id, id, "Task")?.is_none() {
+                    append_clean_task(tx, &tasks_id, add_obj)?;
+                }
             }
         }
 
-        // 4. If user explicitly reordered tasks (Eisenhower priority order), reorder surviving IDs
+        // 4. Apply unkeyed (missing or blank `id`) task edits, deletions, and additions
+        if !unkeyed_ops.is_empty() {
+            let mut delete_objs: HashSet<ObjId> = HashSet::new();
+            for op in &unkeyed_ops {
+                match op {
+                    UnkeyedOp::Patch {
+                        prev_idx,
+                        prev,
+                        next,
+                    } => {
+                        if let Some(Some(doc_obj)) = unkeyed_doc_objs.get(*prev_idx) {
+                            diff_task_fields(tx, doc_obj, prev, next)?;
+                        } else {
+                            append_clean_task(tx, &tasks_id, next)?;
+                        }
+                    }
+                    UnkeyedOp::Delete { prev_idx } => {
+                        if let Some(Some(doc_obj)) = unkeyed_doc_objs.get(*prev_idx) {
+                            delete_objs.insert(doc_obj.clone());
+                        }
+                    }
+                    UnkeyedOp::Insert { next } => {
+                        append_clean_task(tx, &tasks_id, next)?;
+                    }
+                }
+            }
+            if !delete_objs.is_empty() {
+                for i in (0..tx.length(&tasks_id)).rev() {
+                    if let Ok(Some((AmValue::Object(ObjType::Map), item_id))) =
+                        tx.get(&tasks_id, i)
+                    {
+                        if delete_objs.contains(&item_id) {
+                            tx.delete(&tasks_id, i)
+                                .map_err(|e| err("WRITE_ERROR", e))?;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. If user explicitly reordered keyed tasks (Eisenhower priority order), reorder surviving IDs
         //    while keeping any concurrent remotely-added tasks intact at the end.
         if reordered {
             reorder_list_by_ids(tx, &tasks_id, &next_order, EntityKind::Task)?;

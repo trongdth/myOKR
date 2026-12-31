@@ -102,6 +102,9 @@ class InMemoryAutomergeStore extends AutomergeStore {
   }
 
   @override
+  Future<bool> sharesHistoryWithRemote(Uint8List remoteBinary) async => true;
+
+  @override
   Future<Uint8List> mergeExternalBinary(Uint8List remoteBinary) async {
     _persisted = true;
     return remoteBinary;

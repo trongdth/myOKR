@@ -66,7 +66,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.12.0';
 
   @override
-  int get rustContentHash => 2132703526;
+  int get rustContentHash => -1779766476;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -335,6 +335,11 @@ abstract class RustLibApi extends BaseApi {
   Future<bool> crateApiAutomergeOpsAutomergeDocHandleSetWalkthroughState({
     required AutomergeDocHandle that,
     required String stateVal,
+  });
+
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleSharesHistoryWithRemote({
+    required AutomergeDocHandle that,
+    required List<int> remoteBytes,
   });
 
   Future<String>
@@ -2247,6 +2252,46 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<bool> crateApiAutomergeOpsAutomergeDocHandleSharesHistoryWithRemote({
+    required AutomergeDocHandle that,
+    required List<int> remoteBytes,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerAutomergeDocHandle(
+            that,
+            serializer,
+          );
+          sse_encode_list_prim_u_8_loose(remoteBytes, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 44,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiAutomergeOpsAutomergeDocHandleSharesHistoryWithRemoteConstMeta,
+        argValues: [that, remoteBytes],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiAutomergeOpsAutomergeDocHandleSharesHistoryWithRemoteConstMeta =>
+      const TaskConstMeta(
+        debugName: "AutomergeDocHandle_shares_history_with_remote",
+        argNames: ["that", "remoteBytes"],
+      );
+
+  @override
   Future<String>
   crateApiAutomergeOpsAutomergeDocHandleSyncKeyResultsFromReviewsInPlace({
     required AutomergeDocHandle that,
@@ -2264,7 +2309,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 44,
+            funcId: 45,
             port: port_,
           );
         },
@@ -2309,7 +2354,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 45,
+            funcId: 46,
             port: port_,
           );
         },
@@ -2355,7 +2400,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 46,
+            funcId: 47,
             port: port_,
           );
         },
@@ -2399,7 +2444,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 47,
+            funcId: 48,
             port: port_,
           );
         },
@@ -2441,7 +2486,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 48,
+            funcId: 49,
             port: port_,
           );
         },
@@ -2487,7 +2532,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 49,
+            funcId: 50,
             port: port_,
           );
         },
@@ -2525,7 +2570,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 50,
+            funcId: 51,
             port: port_,
           );
         },
@@ -3497,6 +3542,16 @@ class AutomergeDocHandleImpl extends RustOpaque implements AutomergeDocHandle {
         that: this,
         stateVal: stateVal,
       );
+
+  /// Returns `true` when `self` and `remote_bytes` share at least one Automerge
+  /// change (common ancestor, one ahead of the other, or either doc is empty).
+  /// Rejects empty or unparseable remote payloads with `REMOTE_CORRUPT`.
+  Future<bool> sharesHistoryWithRemote({required List<int> remoteBytes}) =>
+      RustLib.instance.api
+          .crateApiAutomergeOpsAutomergeDocHandleSharesHistoryWithRemote(
+            that: this,
+            remoteBytes: remoteBytes,
+          );
 
   Future<String> syncKeyResultsFromReviewsInPlace({
     required String nowIso,

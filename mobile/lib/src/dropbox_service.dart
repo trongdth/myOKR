@@ -509,8 +509,12 @@ class DropboxService {
 
   /// Performs full synchronization with Dropbox:
   /// 1. Reads local binary (guaranteed initialized/compacted)
-  /// 2. Downloads remote file (unless forceUpload or compactedSinceLastSync)
-  /// 3. Merges / adopts / folds via [mergeExternalBinary]
+  /// 2. Downloads remote file (unless [forceUpload], or [compactedSinceLastSync]
+  ///    without a [sharesHistoryWithRemote] check)
+  /// 3. When [compactedSinceLastSync] and [sharesHistoryWithRemote] is provided:
+  ///    verifies whether remote still predates compaction (`!shared`); if remote
+  ///    already shares history (stale flag from crash/rollback), merges instead
+  ///    of overwriting remote edits.
   /// 4. Uploads non-empty resulting binary (skips upload cleanly on fresh install + empty cloud)
   Future<bool> syncWithDropbox({
     required String clientId,
@@ -518,6 +522,7 @@ class DropboxService {
     required Future<Uint8List> Function() getLocalBinary,
     required Future<Uint8List> Function(Uint8List remoteBinary)
         mergeExternalBinary,
+    Future<bool> Function(Uint8List remoteBinary)? sharesHistoryWithRemote,
     bool forceUpload = false,
     bool compactedSinceLastSync = false,
   }) async {
@@ -534,17 +539,31 @@ class DropboxService {
     // Acquire one access token for the whole sync cycle.
     final accessToken = await _getAccessToken(clientId, refreshToken);
 
-    if (!forceUpload && !compactedSinceLastSync) {
+    if (!forceUpload &&
+        (!compactedSinceLastSync || sharesHistoryWithRemote != null)) {
       final remoteBinary = await downloadFromDropbox(
         clientId,
         refreshToken,
         accessToken: accessToken,
       );
       if (remoteBinary != null) {
-        // Pass even 0-byte HTTP 200 payloads to mergeExternalBinary so Rust
-        // rejects corrupt empty cloud files with REMOTE_CORRUPT instead of
-        // silently treating them like 409 path/not_found.
-        finalBinary = await mergeExternalBinary(remoteBinary);
+        if (compactedSinceLastSync && sharesHistoryWithRemote != null) {
+          final shared = await sharesHistoryWithRemote(remoteBinary);
+          if (shared) {
+            // Stale compaction flag (compacted doc already landed on cloud, or
+            // compaction rolled back): merge normally so remote edits survive.
+            finalBinary = await mergeExternalBinary(remoteBinary);
+          } else {
+            // Confirmed pre-compaction remote: skip merge and re-read latest
+            // local binary in case an edit landed while downloading.
+            finalBinary = await getLocalBinary();
+          }
+        } else {
+          // Pass even 0-byte HTTP 200 payloads to mergeExternalBinary so Rust
+          // rejects corrupt empty cloud files with REMOTE_CORRUPT instead of
+          // silently treating them like 409 path/not_found.
+          finalBinary = await mergeExternalBinary(remoteBinary);
+        }
       } else {
         // Re-read local in case an edit occurred while download was in flight.
         finalBinary = await getLocalBinary();

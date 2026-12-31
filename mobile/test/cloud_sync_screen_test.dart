@@ -69,6 +69,7 @@ class _FakeDropboxService extends DropboxService {
     required Future<Uint8List> Function() getLocalBinary,
     required Future<Uint8List> Function(Uint8List remoteBinary)
         mergeExternalBinary,
+    Future<bool> Function(Uint8List remoteBinary)? sharesHistoryWithRemote,
     bool forceUpload = false,
     bool compactedSinceLastSync = false,
   }) async {

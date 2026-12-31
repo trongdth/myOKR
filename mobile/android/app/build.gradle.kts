@@ -24,7 +24,10 @@ android {
         applicationId = "com.example.myokr_mobile"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        // Android 11 (API 30) enforces OS-level StrandHogg task-hijacking
+        // mitigation, which is required because flutter_web_auth_2 #113
+        // requires omitting `android:taskAffinity` on MainActivity.
+        minSdk = 30
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName

@@ -97,7 +97,7 @@ flowchart TD
 - **`localStorage`:** two device-local keys, each wrapped in `try/catch` with an in-memory fallback (Rule 8):
   - `myokr_drift_nudge_dismissed`: `{ v: 1, entries: { "<cycleId>:<keyResultId>": { snoozeUntil: 'YYYY-MM-DD', count } } }`. `snoozeUntil` is the first local date the key result may show again. Entries are pruned only on write, only when the active cycle is known (other cycles' entries are dropped), and never because they expired, so the ladder keeps its count.
   - `myokr_day_plan_prompt`: `{ v: 1, date, promptId, krId, outcome, dismissStreak, weeklyUntil }`, the slot's record of today's prompt and the weekly backoff.
-- **Mobile (`mobile/`):** out of scope. Known risk, tracked separately: mobile saves replace whole lists (`mobile/rust/src/api/simple.rs`), so a phone write made before it syncs erases desktop in-place writes to that list on merge. This affects every desktop in-place helper, including the starter task. Because "acted on today" is derived from the document, a lost rescue simply makes the key result eligible again.
+- **Mobile (`mobile/`):** out of scope. Historically tracked as a known risk because legacy mobile saves replaced whole lists (`mobile/rust/src/api/simple.rs`), which could erase desktop in-place writes on merge. *(Resolved by RFC 0009: mobile now writes in place via `mobile/rust/src/api/automerge_ops.rs` and folds foreign histories via `mobile/rust/src/foreign_merge.rs`.)*
 
 ## 5. Safety
 

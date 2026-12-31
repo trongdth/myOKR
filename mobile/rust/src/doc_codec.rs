@@ -1,10 +1,13 @@
 //! Automerge 0.10.0 codec, `ObjType::Text` interoperability, canonical ID
 //! resolution, transaction helpers, and shared cycle tie-breaking.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use automerge::hydrate;
 use automerge::transaction::{CommitOptions, Failure, Transactable, Transaction};
-use automerge::{Automerge, ObjId, ObjType, Prop, ReadDoc, ScalarValue, Value as AmValue, ROOT};
+use automerge::{
+    Automerge, ObjId, ObjType, Prop, ReadDoc, ScalarValue, TextEncoding, Value as AmValue, ROOT,
+};
 use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 
 /// Maximum recursion depth for reading/writing/copying Automerge trees
@@ -82,25 +85,6 @@ pub fn is_prose_field(kind: EntityKind, key: &str) -> bool {
             | (EntityKind::ReviewEntry, "note")
             | (EntityKind::ReviewPrompt, "text" | "answer")
     )
-}
-
-pub fn child_entity_kind(parent: EntityKind, key: &str) -> EntityKind {
-    match (parent, key) {
-        (EntityKind::Root, "tasks") => EntityKind::Task,
-        (EntityKind::Root, "objectives") => EntityKind::Objective,
-        (EntityKind::Root, "keyResults") => EntityKind::KeyResult,
-        (EntityKind::Root, "habits") => EntityKind::Habit,
-        (EntityKind::Root, "cycles") => EntityKind::Cycle,
-        (EntityKind::Root, "reviews") => EntityKind::Review,
-        (EntityKind::Root, "history") => EntityKind::History,
-        (EntityKind::Root, "settings") => EntityKind::Settings,
-        (EntityKind::Task, "todos") => EntityKind::Todo,
-        (EntityKind::Task, "comments") => EntityKind::Comment,
-        (EntityKind::Review, "entries") => EntityKind::ReviewEntry,
-        (EntityKind::Review, "prompts") => EntityKind::ReviewPrompt,
-        (EntityKind::History, "sessions") => EntityKind::Session,
-        _ => EntityKind::Generic,
-    }
 }
 
 /// Reads either an `ObjType::Text` object or a legacy `ScalarValue::Str` as a plain `String`.
@@ -271,25 +255,22 @@ fn read_object_to_json<D: ReadDoc>(
             Ok(JsonValue::String(text))
         }
         ObjType::List => {
-            let len = doc.length(id);
-            let mut arr = Vec::with_capacity(len);
-            for i in 0..len {
-                match doc.get(id, i) {
-                    Ok(Some((val, child_id))) => {
-                        arr.push(read_value_to_json(doc, val, child_id, depth + 1)?);
-                    }
-                    Ok(None) => arr.push(JsonValue::Null),
-                    Err(e) => return Err(err("READ_ERROR", e)),
-                }
+            let mut arr = Vec::new();
+            for item in doc.list_range(id, ..) {
+                let child_id = item.id();
+                arr.push(read_value_to_json(doc, item.value.into_value(), child_id, depth + 1)?);
             }
             Ok(JsonValue::Array(arr))
         }
         ObjType::Map | ObjType::Table => {
             let mut map = JsonMap::new();
-            for key in doc.keys(id) {
-                if let Ok(Some((val, child_id))) = doc.get(id, key.as_str()) {
-                    map.insert(key, read_value_to_json(doc, val, child_id, depth + 1)?);
-                }
+            for item in doc.map_range(id, ..) {
+                let child_id = item.id();
+                let key = item.key.into_owned();
+                map.insert(
+                    key,
+                    read_value_to_json(doc, item.value.into_value(), child_id, depth + 1)?,
+                );
             }
             Ok(JsonValue::Object(map))
         }
@@ -377,6 +358,77 @@ pub fn insert_text_elem(
     Ok(())
 }
 
+fn json_number_to_scalar(n: &JsonNumber) -> ScalarValue {
+    if let Some(i) = n.as_i64() {
+        ScalarValue::Int(i)
+    } else if let Some(u) = n.as_u64() {
+        ScalarValue::Uint(u)
+    } else if let Some(f) = n.as_f64() {
+        if f.is_finite()
+            && f.fract() == 0.0
+            && (-MAX_SAFE_INT as f64..=MAX_SAFE_INT as f64).contains(&f)
+        {
+            ScalarValue::Int(if f == 0.0 { 0i64 } else { f as i64 })
+        } else if f.is_finite() {
+            ScalarValue::F64(f)
+        } else {
+            ScalarValue::Null
+        }
+    } else {
+        ScalarValue::Null
+    }
+}
+
+/// Converts a JSON value into an `automerge::hydrate::Value` with every string
+/// represented as `ObjType::Text` (Desktop v3 compatible) and unsafe keys
+/// stripped, enabling O(n) `batch_create_object` / `init_root_from_hydrate`.
+pub fn json_to_hydrate(val: &JsonValue, depth: usize) -> Result<hydrate::Value, String> {
+    if depth > MAX_DEPTH {
+        return Err(err("MAX_DEPTH", "JSON payload nesting exceeds limit"));
+    }
+    Ok(match val {
+        JsonValue::Null => hydrate::Value::Scalar(ScalarValue::Null),
+        JsonValue::Bool(b) => hydrate::Value::Scalar(ScalarValue::Boolean(*b)),
+        JsonValue::Number(n) => hydrate::Value::Scalar(json_number_to_scalar(n)),
+        JsonValue::String(s) => hydrate::Value::text(TextEncoding::platform_default(), s),
+        JsonValue::Array(arr) => {
+            let mut items = Vec::with_capacity(arr.len());
+            for elem in arr {
+                items.push(json_to_hydrate(elem, depth + 1)?);
+            }
+            hydrate::Value::List(hydrate::List::from(items))
+        }
+        JsonValue::Object(map) => {
+            let mut hm = HashMap::with_capacity(map.len());
+            for (k, v) in map {
+                if is_unsafe_key(k) {
+                    continue;
+                }
+                hm.insert(k.clone(), json_to_hydrate(v, depth + 1)?);
+            }
+            hydrate::Value::Map(hydrate::Map::from(hm))
+        }
+    })
+}
+
+/// Initializes an empty document root from a JSON map in a single O(n) batch.
+#[cfg(test)]
+pub fn init_root_from_json(
+    tx: &mut Transaction<'_>,
+    map: &JsonMap<String, JsonValue>,
+) -> Result<(), String> {
+    let mut hm = HashMap::with_capacity(map.len());
+    for (k, v) in map {
+        if is_unsafe_key(k) {
+            continue;
+        }
+        hm.insert(k.clone(), json_to_hydrate(v, 1)?);
+    }
+    let hmap = hydrate::Map::from(hm);
+    tx.init_root_from_hydrate(&hmap)
+        .map_err(|e| err("WRITE_ERROR", e))
+}
+
 /// Puts a JSON scalar or nested object/array onto `(obj, key)` using `ObjType::Text`
 /// for all strings (choosing `update_text` vs LWW per `EntityKind`).
 pub fn put_json_field(
@@ -401,7 +453,8 @@ pub fn put_json_field(
             tx.put(obj, key, *b).map_err(|e| err("WRITE_ERROR", e))?;
         }
         JsonValue::Number(n) => {
-            put_json_number_map(tx, obj, key, n)?;
+            tx.put(obj, key, json_number_to_scalar(n))
+                .map_err(|e| err("WRITE_ERROR", e))?;
         }
         JsonValue::String(s) => {
             if is_prose_field(parent_kind, key) {
@@ -410,36 +463,43 @@ pub fn put_json_field(
                 put_text_lww(tx, obj, key, s)?;
             }
         }
-        JsonValue::Array(arr) => {
-            let child_kind = child_entity_kind(parent_kind, key);
-            let list_id = tx
-                .put_object(obj, key, ObjType::List)
+        JsonValue::Array(_) | JsonValue::Object(_) => {
+            let hv = json_to_hydrate(val, depth)?;
+            tx.batch_create_object(obj, key, &hv, false)
                 .map_err(|e| err("WRITE_ERROR", e))?;
-            for (i, elem) in arr.iter().enumerate() {
-                insert_json_elem(tx, &list_id, i, elem, child_kind, depth + 1)?;
-            }
-        }
-        JsonValue::Object(map) => {
-            let child_kind = child_entity_kind(parent_kind, key);
-            let map_id = tx
-                .put_object(obj, key, ObjType::Map)
-                .map_err(|e| err("WRITE_ERROR", e))?;
-            for (k, v) in map {
-                put_json_field(tx, &map_id, k, v, child_kind, depth + 1)?;
-            }
         }
     }
     Ok(())
 }
 
+/// Appends multiple JSON items to an Automerge `ObjType::List` in a single O(n)
+/// `tx.splice` batch (avoiding O(n^2) per-element OpSet shifts on large folds).
+pub fn append_json_elems(
+    tx: &mut Transaction<'_>,
+    list_id: &ObjId,
+    items: &[JsonValue],
+) -> Result<(), String> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let base_len = tx.length(list_id);
+    let mut vals = Vec::with_capacity(items.len());
+    for item in items {
+        vals.push(json_to_hydrate(item, 0)?);
+    }
+    tx.splice(list_id, base_len, 0, vals)
+        .map_err(|e| err("WRITE_ERROR", e))
+}
+
 /// Inserts a JSON value at `index` inside an Automerge `ObjType::List` without
-/// double-op `insert(()) + put_object`.
+/// double-op `insert(()) + put_object`, using O(n) `batch_create_object` for
+/// nested maps and arrays.
 pub fn insert_json_elem(
     tx: &mut Transaction<'_>,
     list_id: &ObjId,
     index: usize,
     val: &JsonValue,
-    elem_kind: EntityKind,
+    _elem_kind: EntityKind,
     depth: usize,
 ) -> Result<(), String> {
     if depth > MAX_DEPTH {
@@ -455,26 +515,16 @@ pub fn insert_json_elem(
                 .map_err(|e| err("WRITE_ERROR", e))?;
         }
         JsonValue::Number(n) => {
-            insert_json_number_list(tx, list_id, index, n)?;
+            tx.insert(list_id, index, json_number_to_scalar(n))
+                .map_err(|e| err("WRITE_ERROR", e))?;
         }
         JsonValue::String(s) => {
             insert_text_elem(tx, list_id, index, s)?;
         }
-        JsonValue::Array(arr) => {
-            let nested_id = tx
-                .insert_object(list_id, index, ObjType::List)
+        JsonValue::Array(_) | JsonValue::Object(_) => {
+            let hv = json_to_hydrate(val, depth)?;
+            tx.batch_create_object(list_id, index, &hv, true)
                 .map_err(|e| err("WRITE_ERROR", e))?;
-            for (i, elem) in arr.iter().enumerate() {
-                insert_json_elem(tx, &nested_id, i, elem, EntityKind::Generic, depth + 1)?;
-            }
-        }
-        JsonValue::Object(map) => {
-            let map_id = tx
-                .insert_object(list_id, index, ObjType::Map)
-                .map_err(|e| err("WRITE_ERROR", e))?;
-            for (k, v) in map {
-                put_json_field(tx, &map_id, k, v, elem_kind, depth + 1)?;
-            }
         }
     }
     Ok(())
@@ -487,7 +537,7 @@ pub fn replace_json_elem(
     list_id: &ObjId,
     index: usize,
     val: &JsonValue,
-    elem_kind: EntityKind,
+    _elem_kind: EntityKind,
     depth: usize,
 ) -> Result<(), String> {
     if depth > MAX_DEPTH {
@@ -503,107 +553,15 @@ pub fn replace_json_elem(
                 .map_err(|e| err("WRITE_ERROR", e))?;
         }
         JsonValue::Number(n) => {
-            put_json_number_list(tx, list_id, index, n)?;
+            tx.put(list_id, index, json_number_to_scalar(n))
+                .map_err(|e| err("WRITE_ERROR", e))?;
         }
         JsonValue::String(s) => {
             put_text_lww(tx, list_id, index, s)?;
         }
-        JsonValue::Array(arr) => {
-            let nested_id = tx
-                .put_object(list_id, index, ObjType::List)
-                .map_err(|e| err("WRITE_ERROR", e))?;
-            for (i, elem) in arr.iter().enumerate() {
-                insert_json_elem(tx, &nested_id, i, elem, EntityKind::Generic, depth + 1)?;
-            }
-        }
-        JsonValue::Object(map) => {
-            let map_id = tx
-                .put_object(list_id, index, ObjType::Map)
-                .map_err(|e| err("WRITE_ERROR", e))?;
-            for (k, v) in map {
-                put_json_field(tx, &map_id, k, v, elem_kind, depth + 1)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn put_json_number_map(
-    tx: &mut Transaction<'_>,
-    obj: &ObjId,
-    key: &str,
-    n: &JsonNumber,
-) -> Result<(), String> {
-    if let Some(i) = n.as_i64() {
-        tx.put(obj, key, i).map_err(|e| err("WRITE_ERROR", e))?;
-    } else if let Some(u) = n.as_u64() {
-        tx.put(obj, key, u).map_err(|e| err("WRITE_ERROR", e))?;
-    } else if let Some(f) = n.as_f64() {
-        if f.is_finite() && f.fract() == 0.0 && (-MAX_SAFE_INT as f64..=MAX_SAFE_INT as f64).contains(&f)
-        {
-            let i = if f == 0.0 { 0i64 } else { f as i64 };
-            tx.put(obj, key, i).map_err(|e| err("WRITE_ERROR", e))?;
-        } else if f.is_finite() {
-            tx.put(obj, key, f).map_err(|e| err("WRITE_ERROR", e))?;
-        } else {
-            tx.put(obj, key, ()).map_err(|e| err("WRITE_ERROR", e))?;
-        }
-    }
-    Ok(())
-}
-
-fn put_json_number_list(
-    tx: &mut Transaction<'_>,
-    list_id: &ObjId,
-    index: usize,
-    n: &JsonNumber,
-) -> Result<(), String> {
-    if let Some(i) = n.as_i64() {
-        tx.put(list_id, index, i)
-            .map_err(|e| err("WRITE_ERROR", e))?;
-    } else if let Some(u) = n.as_u64() {
-        tx.put(list_id, index, u)
-            .map_err(|e| err("WRITE_ERROR", e))?;
-    } else if let Some(f) = n.as_f64() {
-        if f.is_finite() && f.fract() == 0.0 && (-MAX_SAFE_INT as f64..=MAX_SAFE_INT as f64).contains(&f)
-        {
-            let i = if f == 0.0 { 0i64 } else { f as i64 };
-            tx.put(list_id, index, i)
-                .map_err(|e| err("WRITE_ERROR", e))?;
-        } else if f.is_finite() {
-            tx.put(list_id, index, f)
-                .map_err(|e| err("WRITE_ERROR", e))?;
-        } else {
-            tx.put(list_id, index, ())
-                .map_err(|e| err("WRITE_ERROR", e))?;
-        }
-    }
-    Ok(())
-}
-
-fn insert_json_number_list(
-    tx: &mut Transaction<'_>,
-    list_id: &ObjId,
-    index: usize,
-    n: &JsonNumber,
-) -> Result<(), String> {
-    if let Some(i) = n.as_i64() {
-        tx.insert(list_id, index, i)
-            .map_err(|e| err("WRITE_ERROR", e))?;
-    } else if let Some(u) = n.as_u64() {
-        tx.insert(list_id, index, u)
-            .map_err(|e| err("WRITE_ERROR", e))?;
-    } else if let Some(f) = n.as_f64() {
-        if f.is_finite() && f.fract() == 0.0 && (-MAX_SAFE_INT as f64..=MAX_SAFE_INT as f64).contains(&f)
-        {
-            let i = if f == 0.0 { 0i64 } else { f as i64 };
-            tx.insert(list_id, index, i)
-                .map_err(|e| err("WRITE_ERROR", e))?;
-        } else if f.is_finite() {
-            tx.insert(list_id, index, f)
-                .map_err(|e| err("WRITE_ERROR", e))?;
-        } else {
-            tx.insert(list_id, index, ())
+        JsonValue::Array(_) | JsonValue::Object(_) => {
+            let hv = json_to_hydrate(val, depth)?;
+            tx.batch_create_object(list_id, index, &hv, false)
                 .map_err(|e| err("WRITE_ERROR", e))?;
         }
     }

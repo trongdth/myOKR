@@ -365,5 +365,71 @@ void main() {
       expect(parsed.code, 'C1');
       expect(parsed.state, 'S1');
     });
+
+    test(
+        'compactedSinceLastSync verifies sharesHistoryWithRemote: overwrites when false, merges when true',
+        () async {
+      final remotePayload = Uint8List.fromList([9, 9, 9]);
+      final localPayload = Uint8List.fromList([1, 2, 3]);
+      final mergedPayload = Uint8List.fromList([4, 5, 6]);
+
+      Future<(bool downloaded, bool merged, List<int>? uploaded)> runCase({
+        required bool sharedHistory,
+      }) async {
+        var downloaded = false;
+        var merged = false;
+        List<int>? uploaded;
+        final service = DropboxService(
+          client: _StreamingFakeClient((request) async {
+            if (request.url.path.contains('/oauth2/token')) {
+              return http.StreamedResponse(
+                Stream.value('{"access_token":"at-1"}'.codeUnits),
+                200,
+              );
+            }
+            if (request.url.path.contains('/files/download')) {
+              downloaded = true;
+              return http.StreamedResponse(
+                Stream.value(remotePayload),
+                200,
+                contentLength: remotePayload.length,
+              );
+            }
+            uploaded = await request.finalize().toBytes();
+            return http.StreamedResponse(Stream.value('{}'.codeUnits), 200);
+          }),
+        );
+
+        final ok = await service.syncWithDropbox(
+          clientId: 'c',
+          refreshToken: 'rt',
+          getLocalBinary: () async => localPayload,
+          mergeExternalBinary: (remote) async {
+            merged = true;
+            expect(remote, remotePayload);
+            return mergedPayload;
+          },
+          sharesHistoryWithRemote: (remote) async {
+            expect(remote, remotePayload);
+            return sharedHistory;
+          },
+          compactedSinceLastSync: true,
+        );
+        expect(ok, isTrue);
+        return (downloaded, merged, uploaded);
+      }
+
+      // Disjoint history -> confirmed pre-compaction remote -> overwrite without merge.
+      final overwriteCase = await runCase(sharedHistory: false);
+      expect(overwriteCase.$1, isTrue);
+      expect(overwriteCase.$2, isFalse);
+      expect(overwriteCase.$3, localPayload);
+
+      // Shared history -> stale compaction flag -> MUST merge instead of overwriting!
+      final staleFlagCase = await runCase(sharedHistory: true);
+      expect(staleFlagCase.$1, isTrue);
+      expect(staleFlagCase.$2, isTrue);
+      expect(staleFlagCase.$3, mergedPayload);
+    });
   });
 }

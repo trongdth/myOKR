@@ -8,8 +8,8 @@ use automerge::{Automerge, ChangeHash, ObjId, ObjType, ReadDoc, ScalarValue, Val
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
 use crate::doc_codec::{
-    canonical_json_number_from_f64, cycle_beats, ensure_root_list, err, get_root_list,
-    insert_json_elem, is_unsafe_key, json_as_i64, put_json_field, put_text_lww, read_plain_str,
+    append_json_elems, canonical_json_number_from_f64, cycle_beats, ensure_root_list, err,
+    get_root_list, is_unsafe_key, json_as_i64, put_json_field, put_text_lww, read_plain_str,
     replace_json_elem, run_tx, EntityKind, MAX_DEPTH, MAX_SAFE_INT,
 };
 use crate::time_utils::session_minutes_from_iso;
@@ -98,25 +98,22 @@ fn read_obj_strict(
             Ok(JsonValue::String(s))
         }
         ObjType::List => {
-            let len = doc.length(id);
-            let mut arr = Vec::with_capacity(len);
-            for i in 0..len {
-                match doc.get(id, i) {
-                    Ok(Some((val, child_id))) => {
-                        arr.push(read_val_strict(doc, val, child_id, depth + 1)?);
-                    }
-                    Ok(None) => arr.push(JsonValue::Null),
-                    Err(e) => return Err(err("READ_ERROR", e)),
-                }
+            let mut arr = Vec::new();
+            for item in doc.list_range(id, ..) {
+                let child_id = item.id();
+                arr.push(read_val_strict(doc, item.value.into_value(), child_id, depth + 1)?);
             }
             Ok(JsonValue::Array(arr))
         }
         ObjType::Map | ObjType::Table => {
             let mut map = JsonMap::new();
-            for key in doc.keys(id) {
-                if let Ok(Some((val, child_id))) = doc.get(id, key.as_str()) {
-                    map.insert(key, read_val_strict(doc, val, child_id, depth + 1)?);
-                }
+            for item in doc.map_range(id, ..) {
+                let child_id = item.id();
+                let key = item.key.into_owned();
+                map.insert(
+                    key,
+                    read_val_strict(doc, item.value.into_value(), child_id, depth + 1)?,
+                );
             }
             Ok(JsonValue::Object(map))
         }
@@ -357,7 +354,7 @@ fn push_missing(
     view: &mut JsonMap<String, JsonValue>,
     key: &str,
     items: Option<&JsonValue>,
-    elem_kind: EntityKind,
+    _elem_kind: EntityKind,
     remap: Option<&HashMap<String, String>>,
 ) -> Result<(), String> {
     let Some(JsonValue::Array(src)) = items else {
@@ -399,10 +396,7 @@ fn push_missing(
         fresh.push(cloned);
     }
 
-    let base_len = tx.length(&list_id);
-    for (offset, item) in fresh.iter().enumerate() {
-        insert_json_elem(tx, &list_id, base_len + offset, item, elem_kind, 0)?;
-    }
+    append_json_elems(tx, &list_id, &fresh)?;
     view_list.extend(fresh);
     Ok(())
 }
@@ -487,10 +481,7 @@ fn fold_cycles(
         fresh.push(c.clone());
     }
 
-    let base_len = tx.length(&list_id);
-    for (offset, item) in fresh.iter().enumerate() {
-        insert_json_elem(tx, &list_id, base_len + offset, item, EntityKind::Cycle, 0)?;
-    }
+    append_json_elems(tx, &list_id, &fresh)?;
     view_list.extend(fresh);
     Ok(remap)
 }
@@ -573,10 +564,7 @@ fn fold_reviews(
         fresh.push(item);
     }
 
-    let base_len = tx.length(&list_id);
-    for (offset, item) in fresh.iter().enumerate() {
-        insert_json_elem(tx, &list_id, base_len + offset, item, EntityKind::Review, 0)?;
-    }
+    append_json_elems(tx, &list_id, &fresh)?;
     view_list.extend(fresh);
     Ok(())
 }
@@ -619,11 +607,7 @@ fn fold_history(
         };
 
         if let Some(&at) = at_date.get(date) {
-            let draft_day_id = match tx.get(&list_id, at) {
-                Ok(Some((AmValue::Object(ObjType::Map), id))) => Some(id),
-                _ => None,
-            };
-            unite_day(tx, draft_day_id.as_ref(), &mut view_list[at], rec)?;
+            unite_day(tx, Some((&list_id, at)), &mut view_list[at], rec)?;
         } else if let Some(&earlier) = fresh_by_date.get(date) {
             unite_day(tx, None, &mut fresh[earlier], rec)?;
         } else {
@@ -632,17 +616,14 @@ fn fold_history(
         }
     }
 
-    let base_len = tx.length(&list_id);
-    for (offset, item) in fresh.iter().enumerate() {
-        insert_json_elem(tx, &list_id, base_len + offset, item, EntityKind::History, 0)?;
-    }
+    append_json_elems(tx, &list_id, &fresh)?;
     view_list.extend(fresh);
     Ok(())
 }
 
 fn unite_day(
     tx: &mut automerge::transaction::Transaction<'_>,
-    draft_day_id: Option<&ObjId>,
+    draft_day_slot: Option<(&ObjId, usize)>,
     day: &mut JsonValue,
     rec: &JsonValue,
 ) -> Result<(), String> {
@@ -697,38 +678,52 @@ fn unite_day(
         }
     }
 
+    let next_pomos = (num_f64(day_obj.get("completedPomodoros")) + focus_added as f64)
+        .max(num_f64(rec_obj.get("completedPomodoros")));
+    let next_mins = (num_f64(day_obj.get("totalFocusMinutes")) + minutes_added as f64)
+        .max(num_f64(rec_obj.get("totalFocusMinutes")));
+    let next_tasks =
+        num_f64(day_obj.get("tasksCompleted")).max(num_f64(rec_obj.get("tasksCompleted")));
+
+    let numbers_changed = (next_pomos - num_f64(day_obj.get("completedPomodoros"))).abs() != 0.0
+        || (next_mins - num_f64(day_obj.get("totalFocusMinutes"))).abs() != 0.0
+        || (next_tasks - num_f64(day_obj.get("tasksCompleted"))).abs() != 0.0;
+
+    // Fast path: skip resolving the Automerge day ObjId when nothing changed!
+    if fresh_sessions.is_empty() && !numbers_changed {
+        return Ok(());
+    }
+
+    let draft_day_id = match draft_day_slot {
+        Some((list_id, at)) => match tx.get(list_id, at) {
+            Ok(Some((AmValue::Object(ObjType::Map), id))) => Some(id),
+            _ => None,
+        },
+        None => None,
+    };
+
     if !fresh_sessions.is_empty() {
         let needs_list = !day_obj.get("sessions").map(|v| v.is_array()).unwrap_or(false);
         if needs_list {
             day_obj.insert("sessions".to_owned(), JsonValue::Array(Vec::new()));
         }
-        if let Some(draft_id) = draft_day_id {
+        if let Some(ref draft_id) = draft_day_id {
             let sessions_id = match tx.get(draft_id, "sessions") {
                 Ok(Some((AmValue::Object(ObjType::List), id))) if !needs_list => id,
                 _ => tx
                     .put_object(draft_id, "sessions", ObjType::List)
                     .map_err(|e| err("WRITE_ERROR", e))?,
             };
-            let base = tx.length(&sessions_id);
-            for (offset, s) in fresh_sessions.iter().enumerate() {
-                insert_json_elem(tx, &sessions_id, base + offset, s, EntityKind::Session, 0)?;
-            }
+            append_json_elems(tx, &sessions_id, &fresh_sessions)?;
         }
         if let Some(JsonValue::Array(day_sessions)) = day_obj.get_mut("sessions") {
             day_sessions.extend(fresh_sessions);
         }
     }
 
-    let next_pomos =
-        (num_f64(day_obj.get("completedPomodoros")) + focus_added as f64).max(num_f64(rec_obj.get("completedPomodoros")));
-    let next_mins =
-        (num_f64(day_obj.get("totalFocusMinutes")) + minutes_added as f64).max(num_f64(rec_obj.get("totalFocusMinutes")));
-    let next_tasks =
-        num_f64(day_obj.get("tasksCompleted")).max(num_f64(rec_obj.get("tasksCompleted")));
-
-    set_day_number(tx, draft_day_id, day_obj, "completedPomodoros", next_pomos)?;
-    set_day_number(tx, draft_day_id, day_obj, "totalFocusMinutes", next_mins)?;
-    set_day_number(tx, draft_day_id, day_obj, "tasksCompleted", next_tasks)?;
+    set_day_number(tx, draft_day_id.as_ref(), day_obj, "completedPomodoros", next_pomos)?;
+    set_day_number(tx, draft_day_id.as_ref(), day_obj, "totalFocusMinutes", next_mins)?;
+    set_day_number(tx, draft_day_id.as_ref(), day_obj, "tasksCompleted", next_tasks)?;
     Ok(())
 }
 
@@ -785,7 +780,10 @@ fn fold_other(
 pub fn fold_local_into_remote(local: &Automerge, remote: &Automerge) -> Result<Automerge, String> {
     let mine = read_doc_strict(local)?;
     let mut view = read_doc_strict(remote)?;
-    let mut target = remote.clone();
+    // MUST use `fork()` (fresh random ActorId), NEVER `clone()`! `clone()` keeps
+    // remote's ActorId, causing `DuplicateSeqNumber` on the next merge if remote
+    // makes concurrent edits on the other device.
+    let mut target = remote.fork();
 
     run_tx(&mut target, FOLD_MESSAGE, |tx| {
         let cycle_ids = fold_cycles(tx, &mut view, mine.get("cycles"), None)?;
@@ -1051,7 +1049,7 @@ pub fn reconcile_root_collection_conflicts(doc: &mut Automerge) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc_codec::read_map_to_json;
+    use crate::doc_codec::{insert_json_elem, read_map_to_json};
     use serde_json::json;
 
     const AT: &str = "2031-01-01T00:00:00.000Z";
@@ -1558,5 +1556,1142 @@ mod tests {
         // Idempotence: folding the same local doc again adds nothing.
         let folded_again = fold_local_into_remote(&local_doc, &folded).unwrap();
         assert_eq!(plain(&folded_again), out);
+    }
+
+    // ===== Complete 1-to-1 port of Desktop `tests/first-sync-fold.spec.ts` (54 cases) =====
+
+    fn doc_with_actor(actor_byte: u8, init: JsonValue) -> Automerge {
+        let mut doc = Automerge::new().with_actor(automerge::ActorId::from(vec![actor_byte; 16]));
+        run_tx(&mut doc, "init", |tx| {
+            if let JsonValue::Object(map) = &init {
+                crate::doc_codec::init_root_from_json(tx, map)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        doc
+    }
+
+    fn remote_doc(init: JsonValue) -> Automerge {
+        doc_with_actor(0x00, init)
+    }
+
+    fn local_doc(init: JsonValue) -> Automerge {
+        doc_with_actor(0xff, init)
+    }
+
+    fn push_item(doc: &mut Automerge, key: &str, item: JsonValue, kind: EntityKind) {
+        run_tx(doc, "push", |tx| {
+            let l = ensure_root_list(tx, key)?;
+            let at = tx.length(&l);
+            insert_json_elem(tx, &l, at, &item, kind, 0)
+        })
+        .unwrap();
+    }
+
+    fn task_item(id: &str) -> JsonValue {
+        json!({
+            "id": id,
+            "title": id,
+            "estimatedPomodoros": 1,
+            "completedPomodoros": 0,
+            "isCompleted": false,
+            "category": "do",
+            "createdAt": AT,
+            "todos": [],
+            "comments": []
+        })
+    }
+
+    fn review_item(id: &str, week: &str, completed: bool, cycle_id: &str) -> JsonValue {
+        let mut m = json!({
+            "id": id,
+            "cycleId": cycle_id,
+            "weekStartDate": week,
+            "weekEndDate": week,
+            "entries": [],
+            "prompts": []
+        });
+        if completed {
+            m["completedAt"] = json!(AT);
+        }
+        m
+    }
+
+    fn fold(local: &Automerge, remote: &Automerge) -> Automerge {
+        fold_local_into_remote(local, remote).unwrap()
+    }
+
+    // --- sharesHistory (Cases 1–6) ---
+
+    #[test]
+    fn parity_01_shares_history_concurrent_edits_on_common_ancestor() {
+        let root = doc_with_actor(0x11, empty_state());
+        let mut a = root.fork();
+        push_item(&mut a, "habits", habit("a", "a"), EntityKind::Habit);
+        let mut b = root.fork();
+        push_item(&mut b, "habits", habit("b", "b"), EntityKind::Habit);
+        assert!(shares_history(&a, &b));
+        assert!(shares_history(&b, &a));
+    }
+
+    #[test]
+    fn parity_02_shares_history_one_side_ahead_of_the_other() {
+        let root = doc_with_actor(0x11, empty_state());
+        let mut ahead = root.fork();
+        push_item(&mut ahead, "habits", habit("a", "a"), EntityKind::Habit);
+        assert!(shares_history(&root, &ahead));
+        assert!(shares_history(&ahead, &root));
+    }
+
+    #[test]
+    fn parity_03_shares_history_docs_built_separately_share_none_even_with_identical_content() {
+        assert!(!shares_history(&remote_doc(empty_state()), &local_doc(empty_state())));
+    }
+
+    #[test]
+    fn parity_04_shares_history_doc_that_absorbed_unrelated_doc_shares_with_descendant() {
+        let mut other = remote_doc(empty_state());
+        push_item(&mut other, "habits", habit("h-other", "h-other"), EntityKind::Habit);
+        let mut mine = local_doc(empty_state());
+        mine.merge(&mut other.fork()).unwrap();
+        let mut remote = other.fork();
+        push_item(&mut remote, "habits", habit("h-later", "h-later"), EntityKind::Habit);
+        assert!(shares_history(&mine, &remote));
+        assert!(shares_history(&remote, &mine));
+
+        let mut mine_other_way = other.fork();
+        mine_other_way.merge(&mut local_doc(empty_state())).unwrap();
+        assert!(shares_history(&mine_other_way, &remote));
+    }
+
+    #[test]
+    fn parity_05_shares_history_does_not_depend_on_which_doc_is_larger() {
+        let mut big = remote_doc(empty_state());
+        for i in 0..40 {
+            push_item(&mut big, "habits", habit(&format!("h-{i}"), &format!("h-{i}")), EntityKind::Habit);
+        }
+        let small = local_doc(empty_state());
+        assert!(!shares_history(&big, &small));
+        assert!(!shares_history(&small, &big));
+
+        let mut bigger = small.fork();
+        push_item(&mut bigger, "habits", habit("h-new", "h-new"), EntityKind::Habit);
+        for i in 0..40 {
+            push_item(&mut bigger, "habits", habit(&format!("g-{i}"), &format!("g-{i}")), EntityKind::Habit);
+        }
+        let mut concurrent = small.fork();
+        push_item(&mut concurrent, "habits", habit("h-side", "h-side"), EntityKind::Habit);
+        assert!(shares_history(&bigger, &concurrent));
+        assert!(shares_history(&concurrent, &bigger));
+    }
+
+    #[test]
+    fn parity_06_shares_history_empty_doc_does_not_count_as_foreign() {
+        let root = doc_with_actor(0x11, empty_state());
+        let empty = Automerge::new();
+        assert!(shares_history(&root, &empty));
+        assert!(shares_history(&empty, &root));
+    }
+
+    // --- Core foldLocalIntoRemote (Cases 7–22) ---
+
+    #[test]
+    fn parity_07_keeps_every_item_from_both_sides_in_place_whichever_would_win_plain_merge() {
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "habits", habit("h-remote", "h-remote"), EntityKind::Habit);
+        push_item(&mut remote, "tasks", task_item("t-remote"), EntityKind::Task);
+        push_item(&mut remote, "cycles", cycle("c-remote", 0, 2031), EntityKind::Cycle);
+        push_item(&mut remote, "objectives", objective("o-remote", "c-remote"), EntityKind::Objective);
+        push_item(&mut remote, "keyResults", json!({"id": "kr-remote", "objectiveId": "o-remote", "title": "kr"}), EntityKind::KeyResult);
+        push_item(&mut remote, "reviews", json!({"id": "r-remote", "cycleId": "c-remote", "weekStartDate": "2031-01-06", "entries": []}), EntityKind::Review);
+
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "habits", habit("h-local", "h-local"), EntityKind::Habit);
+        push_item(&mut local, "tasks", task_item("t-local"), EntityKind::Task);
+        push_item(&mut local, "cycles", cycle("c-local", 5, 2031), EntityKind::Cycle);
+        push_item(&mut local, "objectives", objective("o-local", "c-local"), EntityKind::Objective);
+        push_item(&mut local, "keyResults", json!({"id": "kr-local", "objectiveId": "o-local", "title": "kr"}), EntityKind::KeyResult);
+        push_item(&mut local, "reviews", json!({"id": "r-local", "cycleId": "c-local", "weekStartDate": "2031-06-02", "entries": []}), EntityKind::Review);
+
+        // Plain merge loses remote list because local actor (0xff..) wins root LWW conflict.
+        let mut plain_merged = local.clone();
+        plain_merged.merge(&mut remote.clone()).unwrap();
+        assert_eq!(ids(&plain(&plain_merged)["habits"]), vec!["h-local"]);
+
+        let out = plain(&fold(&local, &remote));
+        assert_eq!(ids(&out["habits"]), vec!["h-remote", "h-local"]);
+        assert_eq!(ids(&out["tasks"]), vec!["t-remote", "t-local"]);
+        assert_eq!(ids(&out["cycles"]), vec!["c-remote", "c-local"]);
+        assert_eq!(ids(&out["objectives"]), vec!["o-remote", "o-local"]);
+        assert_eq!(ids(&out["keyResults"]), vec!["kr-remote", "kr-local"]);
+        assert_eq!(ids(&out["reviews"]), vec!["r-remote", "r-local"]);
+    }
+
+    #[test]
+    fn parity_08_item_on_both_sides_keeps_remote_version_and_is_not_duplicated() {
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "habits", habit("h-1", "Remote name"), EntityKind::Habit);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "habits", habit("h-1", "Local name"), EntityKind::Habit);
+        let out = plain(&fold(&local, &remote));
+        assert_eq!(out["habits"].as_array().unwrap().len(), 1);
+        assert_eq!(out["habits"][0]["name"], "Remote name");
+    }
+
+    #[test]
+    fn parity_09_remote_settings_and_walkthrough_state_win() {
+        let mut r = empty_state();
+        r["settings"] = json!({"focusDuration": 33});
+        r["walkthroughState"] = json!("dismissed");
+        let mut l = empty_state();
+        l["settings"] = json!({"focusDuration": 50});
+        l["walkthroughState"] = json!("not_seen");
+        let out = plain(&fold(&local_doc(l), &remote_doc(r)));
+        assert_eq!(out["settings"]["focusDuration"], 33);
+        assert_eq!(out["walkthroughState"], "dismissed");
+    }
+
+    #[test]
+    fn parity_10_timer_state_stays_the_local_one() {
+        let timer = json!({
+            "sessionType": "focus",
+            "timeLeft": 100,
+            "isRunning": false,
+            "lastUpdated": AT,
+            "activeTaskId": null,
+            "completedPomos": 0,
+            "sessionStartedAt": null
+        });
+        let r = empty_state();
+        let mut l = empty_state();
+        l["timerState"] = timer.clone();
+        assert_eq!(plain(&fold(&local_doc(l), &remote_doc(r)))["timerState"], timer);
+    }
+
+    #[test]
+    fn parity_11_key_remote_lacks_is_created_or_copied_from_local() {
+        let remote = remote_doc(json!({ "tasks": [task_item("t-remote")] }));
+        let mut l = empty_state();
+        l["settings"] = json!({"focusDuration": 50});
+        let mut local = local_doc(l);
+        push_item(&mut local, "habits", habit("h-local", "h-local"), EntityKind::Habit);
+        let out = plain(&fold(&local, &remote));
+        assert_eq!(ids(&out["tasks"]), vec!["t-remote"]);
+        assert_eq!(ids(&out["habits"]), vec!["h-local"]);
+        assert_eq!(out["settings"]["focusDuration"], 50);
+        assert_eq!(out["walkthroughState"], "not_seen");
+    }
+
+    #[test]
+    fn parity_12_items_without_id_kept_once_told_apart_by_content() {
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "habits", json!({"name": "on both sides, no id"}), EntityKind::Habit);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "habits", json!({"name": "on both sides, no id"}), EntityKind::Habit);
+        push_item(&mut local, "habits", json!({"name": "only local, no id"}), EntityKind::Habit);
+        push_item(&mut local, "habits", habit("h-ok", "h-ok"), EntityKind::Habit);
+
+        let once = fold(&local, &remote);
+        let once_plain = plain(&once);
+        let names: Vec<&str> = once_plain["habits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["on both sides, no id", "only local, no id", "h-ok"]);
+        assert_eq!(plain(&fold(&local, &once))["habits"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn parity_13_unknown_root_key_is_folded_too() {
+        let mut r = empty_state();
+        r["projects"] = json!([{"id": "p-remote"}]);
+        r["tags"] = json!(["a"]);
+        r["prefs"] = json!({"theme": "light"});
+        let mut l = empty_state();
+        l["projects"] = json!([{"id": "p-local"}, {"id": "p-remote"}]);
+        l["tags"] = json!(["a", "b"]);
+        l["prefs"] = json!({"theme": "dark"});
+        l["flags"] = json!({"beta": true});
+
+        let out = plain(&fold(&local_doc(l), &remote_doc(r)));
+        assert_eq!(ids(&out["projects"]), vec!["p-remote", "p-local"]);
+        assert_eq!(out["tags"], json!(["a", "b"]));
+        assert_eq!(out["prefs"], json!({"theme": "light"}));
+        assert_eq!(out["flags"], json!({"beta": true}));
+    }
+
+    #[test]
+    fn parity_14_more_items_than_one_chunk_are_all_pushed_in_order() {
+        let mut remote = remote_doc(empty_state());
+        for id in ["t-remote-1", "t-remote-2", "t-remote-3"] {
+            push_item(&mut remote, "tasks", task_item(id), EntityKind::Task);
+        }
+        let mut l = empty_state();
+        l["tasks"] = JsonValue::Array((0..1203).map(|i| task_item(&format!("t-local-{i}"))).collect());
+        let local = local_doc(l);
+        let out = plain(&fold(&local, &remote));
+        let all_ids = ids(&out["tasks"]);
+        assert_eq!(all_ids.len(), 1206);
+        assert_eq!(&all_ids[0..3], &["t-remote-1", "t-remote-2", "t-remote-3"]);
+        let expected_tail: Vec<String> = (0..1203).map(|i| format!("t-local-{i}")).collect();
+        assert_eq!(&all_ids[3..], expected_tail.as_slice());
+    }
+
+    #[test]
+    fn parity_15_items_told_apart_by_content_do_not_depend_on_key_order() {
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "habits", json!({"name": "Read", "createdAt": "T"}), EntityKind::Habit);
+        let remote_reloaded = Automerge::load(&remote.save()).unwrap();
+
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "habits", json!({"name": "Read"}), EntityKind::Habit);
+        run_tx(&mut local, "add createdAt later", |tx| {
+            let l = get_root_list(tx, "habits").unwrap();
+            let (_, h0) = tx.get(&l, 0).unwrap().unwrap();
+            put_text_lww(tx, &h0, "createdAt", "T")
+        })
+        .unwrap();
+
+        assert_eq!(plain(&fold(&local, &remote_reloaded))["habits"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn parity_16_null_remote_value_counts_as_absent_and_proto_named_key_is_a_key() {
+        let mut r = empty_state();
+        r["projects"] = JsonValue::Null;
+        let mut l = empty_state();
+        l["projects"] = json!([{"id": "p-local"}]);
+        l["toString"] = json!([{"id": "x-local"}]);
+
+        let out = plain(&fold(&local_doc(l), &remote_doc(r)));
+        assert_eq!(ids(&out["projects"]), vec!["p-local"]);
+        assert_eq!(ids(&out["toString"]), vec!["x-local"]);
+    }
+
+    #[test]
+    fn parity_17_list_under_proto_named_key_on_both_sides_keeps_remote_list_without_throwing() {
+        let mut r = empty_state();
+        r["toString"] = json!([{"id": "a"}]);
+        let mut l = empty_state();
+        l["toString"] = json!([{"id": "b"}]);
+        l["habits"] = json!([habit("h-local", "h-local")]);
+
+        let out = plain(&fold(&local_doc(l), &remote_doc(r)));
+        assert_eq!(ids(&out["toString"]), vec!["a"]);
+        assert_eq!(ids(&out["habits"]), vec!["h-local"]);
+    }
+
+    #[test]
+    fn parity_18_local_doc_holding_legacy_scalar_strings_is_read_as_plain_values() {
+        let mut local = local_doc(empty_state());
+        run_tx(&mut local, "scalar habit", |tx| {
+            let l = ensure_root_list(tx, "habits")?;
+            let h = tx.insert_object(&l, 0, ObjType::Map).map_err(|e| e.to_string())?;
+            tx.put(&h, "id", "h-1").map_err(|e| e.to_string())?;
+            tx.put(&h, "name", "Read").map_err(|e| e.to_string())?;
+            tx.put(&h, "status", "in_progress").map_err(|e| e.to_string())?;
+            tx.put_object(&h, "ticks", ObjType::List).map_err(|e| e.to_string())?;
+            tx.put(&h, "createdAt", AT).map_err(|e| e.to_string())?;
+            tx.put(&h, "updatedAt", AT).map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "habits", habit("h-1", "Remote name"), EntityKind::Habit);
+
+        let out = plain(&fold(&local, &remote));
+        assert_eq!(out["habits"].as_array().unwrap().len(), 1);
+        assert_eq!(out["habits"][0]["name"], "Remote name");
+    }
+
+    #[test]
+    fn parity_19_unsafe_root_keys_constructor_prototype_do_not_stop_the_rest() {
+        let mut l = empty_state();
+        l["prototype"] = json!([{"id": "x"}]);
+        l["constructor"] = json!([{"id": "y"}]);
+        l["habits"] = json!([habit("h-local", "h-local")]);
+        let out = plain(&fold(&local_doc(l), &remote_doc(empty_state())));
+        assert_eq!(ids(&out["habits"]), vec!["h-local"]);
+        assert!(out.get("prototype").is_none());
+        assert!(out.get("constructor").is_none());
+    }
+
+    #[test]
+    fn parity_20_fold_is_idempotent() {
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "habits", habit("h-remote", "h-remote"), EntityKind::Habit);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "habits", habit("h-local", "h-local"), EntityKind::Habit);
+        push_item(&mut local, "tasks", task_item("t-local"), EntityKind::Task);
+        let once = fold(&local, &remote);
+        let twice = fold(&local, &once);
+        assert_eq!(plain(&twice), plain(&once));
+    }
+
+    #[test]
+    fn parity_21_result_shares_history_with_remote_so_later_plain_merge_keeps_both() {
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "habits", habit("h-1", "Read"), EntityKind::Habit);
+        let local = local_doc(empty_state());
+        let mut mine = fold(&local, &remote);
+        assert!(shares_history(&mine, &remote));
+
+        run_tx(&mut mine, "tick", |tx| {
+            let l = get_root_list(tx, "habits").unwrap();
+            let (_, h0) = tx.get(&l, 0).unwrap().unwrap();
+            let (_, ticks) = tx.get(&h0, "ticks").unwrap().unwrap();
+            insert_json_elem(tx, &ticks, 0, &json!("2031-01-05"), EntityKind::Habit, 0)
+        })
+        .unwrap();
+        // `phone` continues editing on top of `remote` (same actor or forked) while
+        // `mine` (the folded result) MUST have its own fresh ActorId so `mine.merge(&mut phone)`
+        // never triggers `DuplicateSeqNumber`.
+        let mut phone = remote.clone();
+        run_tx(&mut phone, "rename", |tx| {
+            let l = get_root_list(tx, "habits").unwrap();
+            let (_, h0) = tx.get(&l, 0).unwrap().unwrap();
+            put_text_lww(tx, &h0, "name", "Read 20 pages")
+        })
+        .unwrap();
+
+        mine.merge(&mut phone).unwrap();
+        let merged = plain(&mine);
+        assert_eq!(merged["habits"][0]["name"], "Read 20 pages");
+        assert_eq!(merged["habits"][0]["ticks"], json!(["2031-01-05"]));
+    }
+
+    #[test]
+    fn parity_22_saves_as_one_loadable_snapshot() {
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "habits", habit("h-remote", "h-remote"), EntityKind::Habit);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "habits", habit("h-local", "h-local"), EntityKind::Habit);
+        let bytes = fold(&local, &remote).save();
+        let loaded = Automerge::load(&bytes).unwrap();
+        assert_eq!(ids(&plain(&loaded)["habits"]), vec!["h-remote", "h-local"]);
+    }
+
+    // --- cycles (Cases 23–27) ---
+
+    #[test]
+    fn parity_23_local_cycle_for_remote_month_adopted_and_goals_reviews_remapped() {
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "cycles", cycle("c-remote", 0, 2031), EntityKind::Cycle);
+        push_item(&mut remote, "objectives", objective("o-remote", "c-remote"), EntityKind::Objective);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "cycles", cycle("c-local", 0, 2031), EntityKind::Cycle);
+        push_item(&mut local, "objectives", json!({"id": "o-local", "cycleId": "c-local", "title": "o-local", "order": 1, "createdAt": AT}), EntityKind::Objective);
+        push_item(&mut local, "reviews", json!({"id": "r-local", "cycleId": "c-local", "weekStartDate": "2031-01-06", "entries": []}), EntityKind::Review);
+
+        let out = plain(&fold(&local, &remote));
+        assert_eq!(ids(&out["cycles"]), vec!["c-remote"]);
+        let obj_pairs: Vec<(&str, &str)> = out["objectives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| (o["id"].as_str().unwrap(), o["cycleId"].as_str().unwrap()))
+            .collect();
+        assert_eq!(obj_pairs, vec![("o-remote", "c-remote"), ("o-local", "c-remote")]);
+        assert_eq!(out["reviews"][0]["cycleId"], "c-remote");
+    }
+
+    #[test]
+    fn parity_24_local_cycle_for_another_month_kept_as_is() {
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "cycles", cycle("c-remote", 0, 2031), EntityKind::Cycle);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "cycles", cycle("c-local", 1, 2031), EntityKind::Cycle);
+        push_item(&mut local, "objectives", objective("o-local", "c-local"), EntityKind::Objective);
+
+        let out = plain(&fold(&local, &remote));
+        assert_eq!(ids(&out["cycles"]), vec!["c-remote", "c-local"]);
+        assert_eq!(out["objectives"][0]["cycleId"], "c-local");
+    }
+
+    #[test]
+    fn parity_25_same_month_in_another_year_is_not_same_cycle() {
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "cycles", cycle("c-remote", 0, 2031), EntityKind::Cycle);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "cycles", cycle("c-local", 0, 2032), EntityKind::Cycle);
+        assert_eq!(ids(&plain(&fold(&local, &remote))["cycles"]), vec!["c-remote", "c-local"]);
+    }
+
+    #[test]
+    fn parity_26_twin_cycles_of_local_both_kept_when_remote_has_none_for_month() {
+        let remote = remote_doc(empty_state());
+        let mut local = local_doc(empty_state());
+        let mut c1 = cycle("c-l1", 0, 2031);
+        c1["createdAt"] = json!("2031-01-05T00:00:00.000Z");
+        let mut c2 = cycle("c-l2", 0, 2031);
+        c2["createdAt"] = json!("2031-01-03T00:00:00.000Z");
+        push_item(&mut local, "cycles", c1, EntityKind::Cycle);
+        push_item(&mut local, "cycles", c2, EntityKind::Cycle);
+        push_item(&mut local, "objectives", objective("o-1", "c-l1"), EntityKind::Objective);
+        push_item(&mut local, "objectives", objective("o-2", "c-l2"), EntityKind::Objective);
+
+        let out = plain(&fold(&local, &remote));
+        assert_eq!(ids(&out["cycles"]), vec!["c-l1", "c-l2"]);
+        let obj_pairs: Vec<(&str, &str)> = out["objectives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| (o["id"].as_str().unwrap(), o["cycleId"].as_str().unwrap()))
+            .collect();
+        assert_eq!(obj_pairs, vec![("o-1", "c-l1"), ("o-2", "c-l2")]);
+    }
+
+    #[test]
+    fn parity_27_cycle_both_sides_already_have_same_id_not_duplicated_or_remapped() {
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "cycles", cycle("c-1", 0, 2031), EntityKind::Cycle);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "cycles", cycle("c-1", 0, 2031), EntityKind::Cycle);
+        push_item(&mut local, "objectives", objective("o-local", "c-1"), EntityKind::Objective);
+
+        let out = plain(&fold(&local, &remote));
+        assert_eq!(ids(&out["cycles"]), vec!["c-1"]);
+        assert_eq!(out["objectives"][0]["cycleId"], "c-1");
+    }
+
+    // --- history (Cases 28–36) ---
+
+    #[test]
+    fn parity_28_history_day_only_local_has_is_added() {
+        let day = "2031-01-10";
+        let remote = remote_doc(empty_state());
+        let mut local = local_doc(empty_state());
+        push_item(
+            &mut local,
+            "history",
+            json!({
+                "date": day,
+                "completedPomodoros": 1,
+                "totalFocusMinutes": 25,
+                "tasksCompleted": 1,
+                "sessions": [focus(day, 9)]
+            }),
+            EntityKind::History,
+        );
+        assert_eq!(plain(&fold(&local, &remote))["history"], plain(&local)["history"]);
+    }
+
+    #[test]
+    fn parity_29_history_shared_day_unites_sessions_and_adds_totals() {
+        let day = "2031-01-10";
+        let mut remote = remote_doc(empty_state());
+        push_item(
+            &mut remote,
+            "history",
+            json!({
+                "date": day,
+                "completedPomodoros": 2,
+                "totalFocusMinutes": 50,
+                "tasksCompleted": 1,
+                "sessions": [focus(day, 8), focus(day, 9)]
+            }),
+            EntityKind::History,
+        );
+        let mut brk = focus(day, 15);
+        brk["type"] = json!("break");
+        let mut local = local_doc(empty_state());
+        push_item(
+            &mut local,
+            "history",
+            json!({
+                "date": day,
+                "completedPomodoros": 2,
+                "totalFocusMinutes": 50,
+                "tasksCompleted": 3,
+                "sessions": [focus(day, 9), focus(day, 14), brk]
+            }),
+            EntityKind::History,
+        );
+        let out = plain(&fold(&local, &remote));
+        assert_eq!(out["history"].as_array().unwrap().len(), 1);
+        let rec = &out["history"][0];
+        assert_eq!(rec["sessions"].as_array().unwrap().len(), 4);
+        assert_eq!(rec["completedPomodoros"], 3);
+        assert_eq!(rec["totalFocusMinutes"], 75);
+        assert_eq!(rec["tasksCompleted"], 3);
+    }
+
+    #[test]
+    fn parity_30_history_record_without_date_kept_once_told_apart_by_content() {
+        let orphan = json!({
+            "completedPomodoros": 1,
+            "totalFocusMinutes": 25,
+            "tasksCompleted": 0,
+            "sessions": []
+        });
+        let mut orphan2 = orphan.clone();
+        orphan2["completedPomodoros"] = json!(2);
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "history", orphan.clone(), EntityKind::History);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "history", orphan, EntityKind::History);
+        push_item(&mut local, "history", orphan2, EntityKind::History);
+
+        let once = fold(&local, &remote);
+        let pomos: Vec<i64> = plain(&once)["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["completedPomodoros"].as_i64().unwrap())
+            .collect();
+        assert_eq!(pomos, vec![1, 2]);
+        assert_eq!(plain(&fold(&local, &once))["history"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn parity_31_history_as_long_as_compacted_remote_folds_in_linear_time() {
+        // 2000 days x 6 sessions each (matching Desktop first-sync-fold.spec.ts:363)
+        let days: usize = 2000;
+        let mut history = Vec::with_capacity(days);
+        let (mut y, mut m, mut d) = (2028_i32, 1_u32, 1_u32);
+        let days_in_month = |yr: i32, mo: u32| -> u32 {
+            match mo {
+                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                4 | 6 | 9 | 11 => 30,
+                2 => if (yr % 4 == 0 && yr % 100 != 0) || (yr % 400 == 0) { 29 } else { 28 },
+                _ => 30,
+            }
+        };
+        for _ in 0..days {
+            let date = format!("{y:04}-{m:02}-{d:02}");
+            let sessions: Vec<JsonValue> = [8, 9, 10, 11, 12, 13]
+                .iter()
+                .map(|&h| focus(&date, h))
+                .collect();
+            history.push(json!({
+                "date": date,
+                "completedPomodoros": 6,
+                "totalFocusMinutes": 150,
+                "tasksCompleted": 2,
+                "sessions": sessions
+            }));
+            d += 1;
+            if d > days_in_month(y, m) {
+                d = 1;
+                m += 1;
+                if m > 12 {
+                    m = 1;
+                    y += 1;
+                }
+            }
+        }
+        let mut r_init = empty_state();
+        r_init["history"] = JsonValue::Array(history.clone());
+        let mut l_init = empty_state();
+        l_init["history"] = JsonValue::Array(history);
+        let remote = remote_doc(r_init);
+        let local = local_doc(l_init);
+
+        let started = std::time::Instant::now();
+        let folded = fold(&local, &remote);
+        let elapsed = started.elapsed();
+
+        // Linear-time guard (debug Rust build is slower than V8 JIT, so verify well under 10s, not O(n^2)).
+        assert!(
+            elapsed.as_secs() < 10,
+            "2000-day history fold took {:?}, expected linear time",
+            elapsed
+        );
+        let out = plain(&folded);
+        assert_eq!(out["history"].as_array().unwrap().len(), days);
+        assert_eq!(out["history"][0]["sessions"].as_array().unwrap().len(), 6);
+        assert_eq!(out["history"][days - 1]["completedPomodoros"], 6);
+    }
+
+    #[test]
+    fn parity_32_history_shared_day_with_totals_but_no_sessions_keeps_larger_totals() {
+        let day = "2031-01-10";
+        let mut remote = remote_doc(empty_state());
+        push_item(
+            &mut remote,
+            "history",
+            json!({"date": day, "completedPomodoros": 2, "totalFocusMinutes": 50, "tasksCompleted": 1, "sessions": []}),
+            EntityKind::History,
+        );
+        let mut local = local_doc(empty_state());
+        push_item(
+            &mut local,
+            "history",
+            json!({"date": day, "completedPomodoros": 6, "totalFocusMinutes": 150, "tasksCompleted": 4, "sessions": []}),
+            EntityKind::History,
+        );
+        let rec = &plain(&fold(&local, &remote))["history"][0];
+        assert_eq!(rec["completedPomodoros"], 6);
+        assert_eq!(rec["totalFocusMinutes"], 150);
+        assert_eq!(rec["tasksCompleted"], 4);
+    }
+
+    #[test]
+    fn parity_33_history_two_local_records_of_one_day_are_united() {
+        let day = "2031-01-10";
+        let remote = remote_doc(empty_state());
+        let mut local = local_doc(empty_state());
+        push_item(
+            &mut local,
+            "history",
+            json!({"date": day, "completedPomodoros": 1, "totalFocusMinutes": 25, "tasksCompleted": 0, "sessions": [focus(day, 9)]}),
+            EntityKind::History,
+        );
+        push_item(
+            &mut local,
+            "history",
+            json!({"date": day, "completedPomodoros": 1, "totalFocusMinutes": 25, "tasksCompleted": 0, "sessions": [focus(day, 10)]}),
+            EntityKind::History,
+        );
+        let out = plain(&fold(&local, &remote));
+        assert_eq!(out["history"].as_array().unwrap().len(), 1);
+        assert_eq!(out["history"][0]["sessions"].as_array().unwrap().len(), 2);
+        assert_eq!(out["history"][0]["completedPomodoros"], 2);
+        assert_eq!(out["history"][0]["totalFocusMinutes"], 50);
+    }
+
+    #[test]
+    fn parity_34_history_remote_day_with_no_sessions_list_gets_local_sessions() {
+        let day = "2031-01-10";
+        let mut remote = remote_doc(empty_state());
+        push_item(
+            &mut remote,
+            "history",
+            json!({"date": day, "completedPomodoros": 1, "totalFocusMinutes": 25, "tasksCompleted": 0}),
+            EntityKind::History,
+        );
+        let mut local = local_doc(empty_state());
+        push_item(
+            &mut local,
+            "history",
+            json!({"date": day, "completedPomodoros": 1, "totalFocusMinutes": 25, "tasksCompleted": 0, "sessions": [focus(day, 9)]}),
+            EntityKind::History,
+        );
+        let out = plain(&fold(&local, &remote));
+        assert_eq!(out["history"][0]["sessions"], json!([focus(day, 9)]));
+        assert_eq!(out["history"][0]["completedPomodoros"], 2);
+        assert_eq!(out["history"][0]["totalFocusMinutes"], 50);
+    }
+
+    #[test]
+    fn parity_35_history_minutes_of_new_session_are_the_time_it_ran() {
+        let day = "2031-01-10";
+        let long_session = json!({
+            "startedAt": format!("{day}T14:00:00.000Z"),
+            "endedAt": format!("{day}T14:40:00.000Z"),
+            "type": "focus",
+            "completed": true
+        });
+        let mut remote = remote_doc(empty_state());
+        push_item(
+            &mut remote,
+            "history",
+            json!({"date": day, "completedPomodoros": 1, "totalFocusMinutes": 25, "tasksCompleted": 0, "sessions": [focus(day, 9)]}),
+            EntityKind::History,
+        );
+        let mut local = local_doc(empty_state());
+        push_item(
+            &mut local,
+            "history",
+            json!({"date": day, "completedPomodoros": 0, "totalFocusMinutes": 0, "tasksCompleted": 0, "sessions": [focus(day, 9), long_session]}),
+            EntityKind::History,
+        );
+        let rec = &plain(&fold(&local, &remote))["history"][0];
+        assert_eq!(rec["completedPomodoros"], 2);
+        assert_eq!(rec["totalFocusMinutes"], 65);
+    }
+
+    #[test]
+    fn parity_36_history_shared_day_whose_local_sessions_all_on_remote_adds_nothing() {
+        let day = "2031-01-10";
+        let same = json!({
+            "date": day,
+            "completedPomodoros": 1,
+            "totalFocusMinutes": 25,
+            "tasksCompleted": 0,
+            "sessions": [focus(day, 9)]
+        });
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "history", same.clone(), EntityKind::History);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "history", same.clone(), EntityKind::History);
+        assert_eq!(plain(&fold(&local, &remote))["history"], json!([same]));
+    }
+
+    // --- blank ID (Case 37) ---
+
+    #[test]
+    fn parity_37_empty_or_blank_id_is_no_id_kept_told_apart_by_content() {
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "habits", json!({"id": "", "name": "remote one"}), EntityKind::Habit);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "habits", json!({"id": "", "name": "local one"}), EntityKind::Habit);
+        push_item(&mut local, "habits", json!({"id": " ", "name": "local two"}), EntityKind::Habit);
+        push_item(&mut local, "habits", json!({"id": " ", "name": "local three"}), EntityKind::Habit);
+
+        let out = plain(&fold(&local, &remote));
+        let names: Vec<&str> = out["habits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["remote one", "local one", "local two", "local three"]);
+    }
+
+    // --- reviews (Cases 38–49) ---
+
+    #[test]
+    fn parity_38_review_finished_on_both_sides_keeps_remote() {
+        let week = "2031-01-06";
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "reviews", review_item("r-remote", week, true, "c-1"), EntityKind::Review);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "reviews", review_item("r-local", week, true, "c-1"), EntityKind::Review);
+        assert_eq!(ids(&plain(&fold(&local, &remote))["reviews"]), vec!["r-remote"]);
+    }
+
+    #[test]
+    fn parity_39_review_remote_draft_replaced_by_local_finished() {
+        let week = "2031-01-06";
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "reviews", review_item("r-remote", week, false, "c-1"), EntityKind::Review);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "reviews", review_item("r-local", week, true, "c-1"), EntityKind::Review);
+        let out = plain(&fold(&local, &remote));
+        assert_eq!(out["reviews"].as_array().unwrap().len(), 1);
+        assert_eq!(out["reviews"][0]["id"], "r-local");
+        assert_eq!(out["reviews"][0]["completedAt"], AT);
+    }
+
+    #[test]
+    fn parity_40_review_local_draft_does_not_replace_finished_remote() {
+        let week = "2031-01-06";
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "reviews", review_item("r-remote", week, true, "c-1"), EntityKind::Review);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "reviews", review_item("r-local", week, false, "c-1"), EntityKind::Review);
+        assert_eq!(ids(&plain(&fold(&local, &remote))["reviews"]), vec!["r-remote"]);
+    }
+
+    #[test]
+    fn parity_41_review_finished_replaces_remote_draft_of_same_id() {
+        let week = "2031-01-06";
+        let id = format!("draft-{week}");
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "reviews", review_item(&id, week, false, "c-1"), EntityKind::Review);
+        let mut local = local_doc(empty_state());
+        let mut done = review_item(&id, week, true, "c-1");
+        done["entries"] = json!([{"keyResultId": "k", "currentValue": 9}]);
+        push_item(&mut local, "reviews", done, EntityKind::Review);
+
+        let out = plain(&fold(&local, &remote));
+        assert_eq!(out["reviews"].as_array().unwrap().len(), 1);
+        assert_eq!(out["reviews"][0]["id"], id);
+        assert_eq!(out["reviews"][0]["completedAt"], AT);
+        assert_eq!(out["reviews"][0]["entries"][0]["currentValue"], 9);
+    }
+
+    #[test]
+    fn parity_42_review_same_id_finished_on_remote_stays_whatever_local_has() {
+        let week = "2031-01-06";
+        let id = format!("draft-{week}");
+        let mut remote = remote_doc(empty_state());
+        let mut r_done = review_item(&id, week, true, "c-1");
+        r_done["entries"] = json!([{"keyResultId": "k", "currentValue": 1}]);
+        push_item(&mut remote, "reviews", r_done, EntityKind::Review);
+
+        let mut finished_here = local_doc(empty_state());
+        let mut l_done = review_item(&id, week, true, "c-1");
+        l_done["entries"] = json!([{"keyResultId": "k", "currentValue": 2}]);
+        push_item(&mut finished_here, "reviews", l_done, EntityKind::Review);
+
+        let mut draft_here = local_doc(empty_state());
+        push_item(&mut draft_here, "reviews", review_item(&id, week, false, "c-1"), EntityKind::Review);
+
+        assert_eq!(
+            plain(&fold(&finished_here, &remote))["reviews"][0]["entries"][0]["currentValue"],
+            1
+        );
+        assert_eq!(
+            plain(&fold(&draft_here, &remote))["reviews"][0]["completedAt"],
+            AT
+        );
+    }
+
+    #[test]
+    fn parity_43_review_two_of_one_week_on_local_keeps_finished_in_either_order() {
+        let week = "2031-01-06";
+        let remote = remote_doc(empty_state());
+        let mut draft_first = local_doc(empty_state());
+        push_item(&mut draft_first, "reviews", review_item("r-draft", week, false, "c-1"), EntityKind::Review);
+        push_item(&mut draft_first, "reviews", review_item("r-done", week, true, "c-1"), EntityKind::Review);
+
+        let mut done_first = local_doc(empty_state());
+        push_item(&mut done_first, "reviews", review_item("r-done", week, true, "c-1"), EntityKind::Review);
+        push_item(&mut done_first, "reviews", review_item("r-draft", week, false, "c-1"), EntityKind::Review);
+
+        assert_eq!(ids(&plain(&fold(&draft_first, &remote))["reviews"]), vec!["r-done"]);
+        assert_eq!(ids(&plain(&fold(&done_first, &remote))["reviews"]), vec!["r-done"]);
+    }
+
+    #[test]
+    fn parity_44_review_remote_holding_draft_and_finished_of_one_week_counts_finished() {
+        let week = "2031-01-06";
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "reviews", review_item("r-draft", week, false, "c-1"), EntityKind::Review);
+        push_item(&mut remote, "reviews", review_item("r-done", week, true, "c-1"), EntityKind::Review);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "reviews", review_item("r-other", week, true, "c-1"), EntityKind::Review);
+        assert_eq!(ids(&plain(&fold(&local, &remote))["reviews"]), vec!["r-draft", "r-done"]);
+    }
+
+    #[test]
+    fn parity_45_review_replaced_draft_id_is_free_for_another_week() {
+        let week = "2031-01-06";
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "reviews", review_item("r1", week, false, "c-1"), EntityKind::Review);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "reviews", review_item("r-done", week, true, "c-1"), EntityKind::Review);
+        push_item(&mut local, "reviews", review_item("r1", "2031-01-13", true, "c-1"), EntityKind::Review);
+        let out = plain(&fold(&local, &remote));
+        let pairs: Vec<(&str, &str)> = out["reviews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["id"].as_str().unwrap(), r["weekStartDate"].as_str().unwrap()))
+            .collect();
+        assert_eq!(pairs, vec![("r-done", week), ("r1", "2031-01-13")]);
+    }
+
+    #[test]
+    fn parity_46_review_finished_replacing_remote_draft_follows_adopted_cycle() {
+        let week = "2031-01-06";
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "cycles", cycle("c-remote", 0, 2031), EntityKind::Cycle);
+        push_item(&mut remote, "reviews", review_item("r-remote", week, false, "c-remote"), EntityKind::Review);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "cycles", cycle("c-local", 0, 2031), EntityKind::Cycle);
+        push_item(&mut local, "reviews", review_item("r-local", week, true, "c-local"), EntityKind::Review);
+        let out = plain(&fold(&local, &remote));
+        let pairs: Vec<(&str, &str)> = out["reviews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["id"].as_str().unwrap(), r["cycleId"].as_str().unwrap()))
+            .collect();
+        assert_eq!(pairs, vec![("r-local", "c-remote")]);
+    }
+
+    #[test]
+    fn parity_47_review_two_finished_of_new_week_on_local_keeps_first() {
+        let week = "2031-01-06";
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "reviews", review_item("r-1", week, true, "c-1"), EntityKind::Review);
+        push_item(&mut local, "reviews", review_item("r-2", week, true, "c-1"), EntityKind::Review);
+        assert_eq!(ids(&plain(&fold(&local, &remote_doc(empty_state())))["reviews"]), vec!["r-1"]);
+    }
+
+    #[test]
+    fn parity_48_review_id_of_review_that_replaced_draft_is_taken() {
+        let week = "2031-01-06";
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "reviews", review_item("r1", week, false, "c-1"), EntityKind::Review);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "reviews", review_item("a", week, true, "c-1"), EntityKind::Review);
+        push_item(&mut local, "reviews", review_item("a", "2031-01-13", true, "c-1"), EntityKind::Review);
+        let out = plain(&fold(&local, &remote));
+        let pairs: Vec<(&str, &str)> = out["reviews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["id"].as_str().unwrap(), r["weekStartDate"].as_str().unwrap()))
+            .collect();
+        assert_eq!(pairs, vec![("a", week)]);
+    }
+
+    #[test]
+    fn parity_49_reviews_of_different_weeks_kept_and_follow_adopted_cycle() {
+        let week = "2031-01-06";
+        let mut remote = remote_doc(empty_state());
+        push_item(&mut remote, "cycles", cycle("c-remote", 0, 2031), EntityKind::Cycle);
+        push_item(&mut remote, "reviews", review_item("r-remote", week, true, "c-remote"), EntityKind::Review);
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "cycles", cycle("c-local", 0, 2031), EntityKind::Cycle);
+        push_item(&mut local, "reviews", review_item("r-local", "2031-01-13", true, "c-local"), EntityKind::Review);
+        let out = plain(&fold(&local, &remote));
+        let pairs: Vec<(&str, &str)> = out["reviews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["id"].as_str().unwrap(), r["cycleId"].as_str().unwrap()))
+            .collect();
+        assert_eq!(pairs, vec![("r-remote", "c-remote"), ("r-local", "c-remote")]);
+    }
+
+    // --- which remote cycle adopts a local one (Cases 50–52) ---
+
+    fn adopted_cycle_id(remote_cycles: Vec<JsonValue>, remote_goals: Vec<JsonValue>) -> String {
+        let mut remote = remote_doc(empty_state());
+        for c in remote_cycles {
+            push_item(&mut remote, "cycles", c, EntityKind::Cycle);
+        }
+        for g in remote_goals {
+            push_item(&mut remote, "objectives", g, EntityKind::Objective);
+        }
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "cycles", cycle("c-local", 0, 2031), EntityKind::Cycle);
+        push_item(&mut local, "objectives", objective("o-local", "c-local"), EntityKind::Objective);
+        plain(&fold(&local, &remote))["objectives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["id"] == "o-local")
+            .unwrap()["cycleId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn parity_50_adopted_cycle_prefers_twin_with_goals_even_when_newer() {
+        let mut older = cycle("c-b", 0, 2031);
+        older["createdAt"] = json!("2031-01-01T00:00:00.000Z");
+        let mut newer = cycle("c-a", 0, 2031);
+        newer["createdAt"] = json!("2031-01-09T00:00:00.000Z");
+        assert_eq!(adopted_cycle_id(vec![older, newer], vec![objective("o-remote", "c-a")]), "c-a");
+    }
+
+    #[test]
+    fn parity_51_adopted_cycle_else_oldest_twin() {
+        let mut older = cycle("c-b", 0, 2031);
+        older["createdAt"] = json!("2031-01-01T00:00:00.000Z");
+        let mut newer = cycle("c-a", 0, 2031);
+        newer["createdAt"] = json!("2031-01-09T00:00:00.000Z");
+        assert_eq!(adopted_cycle_id(vec![newer, older], vec![]), "c-b");
+    }
+
+    #[test]
+    fn parity_52_adopted_cycle_else_lowest_id() {
+        let a = cycle("c-a", 0, 2031);
+        let b = cycle("c-b", 0, 2031);
+        assert_eq!(adopted_cycle_id(vec![b, a], vec![]), "c-a");
+    }
+
+    // --- a remote written by legacy mobile (scalar strings, Cases 53–54) ---
+
+    fn legacy_scalar_mobile_remote() -> Automerge {
+        let mut remote = remote_doc(empty_state());
+        run_tx(&mut remote, "legacy scalar remote", |tx| {
+            let hl = ensure_root_list(tx, "habits")?;
+            let h = tx.insert_object(&hl, 0, ObjType::Map).map_err(|e| e.to_string())?;
+            tx.put(&h, "id", "h-1").map_err(|e| e.to_string())?;
+            tx.put(&h, "name", "Read").map_err(|e| e.to_string())?;
+            tx.put(&h, "status", "in_progress").map_err(|e| e.to_string())?;
+            tx.put_object(&h, "ticks", ObjType::List).map_err(|e| e.to_string())?;
+            tx.put(&h, "createdAt", AT).map_err(|e| e.to_string())?;
+            tx.put(&h, "updatedAt", AT).map_err(|e| e.to_string())?;
+
+            let tl = ensure_root_list(tx, "tasks")?;
+            let t = tx.insert_object(&tl, 0, ObjType::Map).map_err(|e| e.to_string())?;
+            tx.put(&t, "id", "t-1").map_err(|e| e.to_string())?;
+            tx.put(&t, "title", "Remote task").map_err(|e| e.to_string())?;
+            tx.put(&t, "isCompleted", false).map_err(|e| e.to_string())?;
+            tx.put_object(&t, "todos", ObjType::List).map_err(|e| e.to_string())?;
+            tx.put_object(&t, "comments", ObjType::List).map_err(|e| e.to_string())?;
+
+            let cl = ensure_root_list(tx, "cycles")?;
+            let c = tx.insert_object(&cl, 0, ObjType::Map).map_err(|e| e.to_string())?;
+            tx.put(&c, "id", "c-1").map_err(|e| e.to_string())?;
+            tx.put(&c, "name", "January").map_err(|e| e.to_string())?;
+            tx.put(&c, "month", 0_i64).map_err(|e| e.to_string())?;
+            tx.put(&c, "year", 2031_i64).map_err(|e| e.to_string())?;
+            tx.put(&c, "isActive", false).map_err(|e| e.to_string())?;
+            tx.put(&c, "createdAt", AT).map_err(|e| e.to_string())?;
+
+            let ol = ensure_root_list(tx, "objectives")?;
+            let o = tx.insert_object(&ol, 0, ObjType::Map).map_err(|e| e.to_string())?;
+            tx.put(&o, "id", "o-1").map_err(|e| e.to_string())?;
+            tx.put(&o, "cycleId", "c-1").map_err(|e| e.to_string())?;
+            tx.put(&o, "title", "Remote goal").map_err(|e| e.to_string())?;
+            tx.put(&o, "order", 0_i64).map_err(|e| e.to_string())?;
+            tx.put(&o, "createdAt", AT).map_err(|e| e.to_string())?;
+
+            let rl = ensure_root_list(tx, "reviews")?;
+            let r = tx.insert_object(&rl, 0, ObjType::Map).map_err(|e| e.to_string())?;
+            tx.put(&r, "id", "r-1").map_err(|e| e.to_string())?;
+            tx.put(&r, "cycleId", "c-1").map_err(|e| e.to_string())?;
+            tx.put(&r, "weekStartDate", "2031-01-06").map_err(|e| e.to_string())?;
+            tx.put(&r, "completedAt", AT).map_err(|e| e.to_string())?;
+            tx.put_object(&r, "entries", ObjType::List).map_err(|e| e.to_string())?;
+
+            let hist = ensure_root_list(tx, "history")?;
+            let day = tx.insert_object(&hist, 0, ObjType::Map).map_err(|e| e.to_string())?;
+            tx.put(&day, "date", "2031-01-10").map_err(|e| e.to_string())?;
+            tx.put(&day, "completedPomodoros", 1_i64).map_err(|e| e.to_string())?;
+            tx.put(&day, "totalFocusMinutes", 25_i64).map_err(|e| e.to_string())?;
+            tx.put(&day, "tasksCompleted", 0_i64).map_err(|e| e.to_string())?;
+            let sl = tx.put_object(&day, "sessions", ObjType::List).map_err(|e| e.to_string())?;
+            let s = tx.insert_object(&sl, 0, ObjType::Map).map_err(|e| e.to_string())?;
+            tx.put(&s, "startedAt", "2031-01-10T09:00:00.000Z").map_err(|e| e.to_string())?;
+            tx.put(&s, "endedAt", "2031-01-10T09:25:00.000Z").map_err(|e| e.to_string())?;
+            tx.put(&s, "type", "focus").map_err(|e| e.to_string())?;
+            tx.put(&s, "completed", true).map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+        remote
+    }
+
+    #[test]
+    fn parity_53_mobile_scalar_remote_items_not_duplicated_and_remote_version_stays() {
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "habits", habit("h-1", "Local name"), EntityKind::Habit);
+        push_item(&mut local, "habits", habit("h-2", "h-2"), EntityKind::Habit);
+        push_item(&mut local, "tasks", task_item("t-1"), EntityKind::Task);
+        push_item(&mut local, "tasks", task_item("t-2"), EntityKind::Task);
+        push_item(&mut local, "reviews", json!({"id": "r-local", "cycleId": "c-local", "weekStartDate": "2031-01-06", "completedAt": AT, "entries": []}), EntityKind::Review);
+        push_item(&mut local, "history", json!({"date": "2031-01-10", "completedPomodoros": 1, "totalFocusMinutes": 25, "tasksCompleted": 0, "sessions": [focus("2031-01-10", 9)]}), EntityKind::History);
+
+        let out = plain(&fold(&local, &legacy_scalar_mobile_remote()));
+        let habit_pairs: Vec<(&str, &str)> = out["habits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| (h["id"].as_str().unwrap(), h["name"].as_str().unwrap()))
+            .collect();
+        assert_eq!(habit_pairs, vec![("h-1", "Read"), ("h-2", "h-2")]);
+        let task_pairs: Vec<(&str, &str)> = out["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (t["id"].as_str().unwrap(), t["title"].as_str().unwrap()))
+            .collect();
+        assert_eq!(task_pairs, vec![("t-1", "Remote task"), ("t-2", "t-2")]);
+        assert_eq!(ids(&out["reviews"]), vec!["r-1"]);
+        assert_eq!(out["history"].as_array().unwrap().len(), 1);
+        assert_eq!(out["history"][0]["completedPomodoros"], 1);
+        assert_eq!(out["history"][0]["totalFocusMinutes"], 25);
+        assert_eq!(out["history"][0]["sessions"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn parity_54_mobile_scalar_remote_adopts_local_cycle_for_same_month() {
+        let mut local = local_doc(empty_state());
+        push_item(&mut local, "cycles", cycle("c-local", 0, 2031), EntityKind::Cycle);
+        push_item(&mut local, "objectives", objective("o-local", "c-local"), EntityKind::Objective);
+
+        let out = plain(&fold(&local, &legacy_scalar_mobile_remote()));
+        assert_eq!(ids(&out["cycles"]), vec!["c-1"]);
+        let obj_pairs: Vec<(&str, &str)> = out["objectives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| (o["id"].as_str().unwrap(), o["cycleId"].as_str().unwrap()))
+            .collect();
+        assert_eq!(obj_pairs, vec![("o-1", "c-1"), ("o-local", "c-1")]);
     }
 }

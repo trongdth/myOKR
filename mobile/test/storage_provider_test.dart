@@ -12,6 +12,23 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'helpers/ffi_test_helper.dart';
 
+class _NoOpTasksStore extends InMemoryAutomergeStore {
+  bool persistDiffs = false;
+  String? lastPrevTasksJson;
+
+  _NoOpTasksStore({super.initialState, super.hasPersistedDoc});
+
+  @override
+  Future<bool> applyTasksDiffInPlace(
+    String prevTasksJson,
+    List<Map<String, dynamic>> nextTasks,
+  ) async {
+    lastPrevTasksJson = prevTasksJson;
+    if (!persistDiffs) return false;
+    return super.applyTasksDiffInPlace(prevTasksJson, nextTasks);
+  }
+}
+
 class _ScriptedDropboxService extends DropboxService {
   Future<bool> Function({
     required Future<Uint8List> Function() getLocalBinary,
@@ -28,6 +45,7 @@ class _ScriptedDropboxService extends DropboxService {
     required Future<Uint8List> Function() getLocalBinary,
     required Future<Uint8List> Function(Uint8List remoteBinary)
         mergeExternalBinary,
+    Future<bool> Function(Uint8List remoteBinary)? sharesHistoryWithRemote,
     bool forceUpload = false,
     bool compactedSinceLastSync = false,
   }) async {
@@ -695,5 +713,96 @@ void main() {
     expect(mergeRan, isFalse);
     expect(provider.isDropboxConnected, isFalse);
     expect(provider.syncError, isNull);
+  });
+
+  test(
+      'saveTasks persists edits, additions, and deletions on legacy ID-less tasks across reload',
+      () async {
+    final (_, okrStorage, _, provider) =
+        await createProvider('provider_unkeyed_tasks_');
+
+    await okrStorage.saveProperty('tasks', [
+      {
+        'title': 'Legacy task',
+        'estimatedPomodoros': 1,
+        'completedPomodoros': 0,
+        'isCompleted': false,
+      },
+    ]);
+
+    await provider.loadAllData();
+    expect(provider.tasks.length, 1);
+    expect(provider.tasks.single['title'], 'Legacy task');
+
+    final edited = [
+      {
+        ...provider.tasks.single,
+        'title': 'Legacy task edited',
+        'isCompleted': true,
+      },
+    ];
+    await provider.saveTasks(edited);
+    await provider.reloadFromStore();
+    expect(provider.tasks.length, 1);
+    expect(provider.tasks.single['title'], 'Legacy task edited');
+    expect(provider.tasks.single['isCompleted'], isTrue);
+
+    // Replace with a different newly added ID-less task (delete + add)
+    await provider.saveTasks([
+      {
+        'title': 'Imported no-id',
+        'estimatedPomodoros': 2,
+        'completedPomodoros': 0,
+        'isCompleted': false,
+      },
+    ]);
+    await provider.reloadFromStore();
+    expect(provider.tasks.length, 1);
+    expect(provider.tasks.single['title'], 'Imported no-id');
+  });
+
+  test(
+      'saveTasks reloads UI and does not advance baseline when applyTasksDiffInPlace reports no-op on differing payload',
+      () async {
+    final store = _NoOpTasksStore(
+      initialState: {
+        'tasks': [
+          {
+            'id': 't1',
+            'title': 'Original',
+            'estimatedPomodoros': 1,
+            'completedPomodoros': 0,
+            'isCompleted': false,
+            'bucket': 'backlog',
+          },
+        ],
+      },
+      hasPersistedDoc: true,
+    );
+    final provider = StorageProvider(
+      okrStorage: OkrStorage(store: store),
+      pomodoroStorage: PomodoroStorage(store: store),
+    );
+    addTearDown(provider.dispose);
+
+    await provider.loadAllData();
+    expect(provider.tasks.single['title'], 'Original');
+
+    // Store refuses/no-ops the diff (returns false) for a differing payload.
+    await provider.saveTasks([
+      {...provider.tasks.single, 'title': 'Unwritten edit'},
+    ]);
+
+    // UI must reload true disk state instead of drifting silently.
+    expect(provider.tasks.single['title'], 'Original');
+
+    // Subsequent real save must diff against 'Original', NOT 'Unwritten edit'.
+    store.persistDiffs = true;
+    await provider.saveTasks([
+      {...provider.tasks.single, 'title': 'Unwritten edit'},
+    ]);
+    expect(store.lastPrevTasksJson, contains('"Original"'));
+    expect(store.lastPrevTasksJson, isNot(contains('"Unwritten edit"')));
+    expect(provider.tasks.single['title'], 'Unwritten edit');
   });
 }

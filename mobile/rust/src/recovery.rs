@@ -1,10 +1,15 @@
 //! Rule-4/5/6 chunk-framed Automerge corruption recovery and lossless compaction.
 
+use std::collections::HashMap;
+
+use automerge::hydrate;
 use automerge::transaction::Transactable;
-use automerge::{Automerge, ObjId, ObjType, ReadDoc, ScalarValue, Value as AmValue, ROOT};
+use automerge::{
+    Automerge, ObjId, ObjType, ReadDoc, ScalarValue, TextEncoding, Value as AmValue, ROOT,
+};
 use sha2::{Digest, Sha256};
 
-use crate::doc_codec::{err, is_unsafe_key, put_text_lww, run_tx, MAX_DEPTH};
+use crate::doc_codec::{err, is_unsafe_key, run_tx, MAX_DEPTH};
 
 const CHUNK_MAGIC: [u8; 4] = [0x85, 0x6F, 0x4A, 0x83];
 
@@ -144,147 +149,85 @@ pub fn recover_from_chunks(raw: &[u8]) -> ChunkRecoveryResult {
 }
 
 /// Rebuilds a brand-new `Automerge` doc (fresh actor ID, zero change history)
-/// copying all materialized root keys directly from Automerge values:
+/// copying all materialized root keys in one O(n) `init_root_from_hydrate` batch:
 /// - Upgrades any legacy `ScalarValue::Str` to `ObjType::Text` for Desktop parity.
 /// - Preserves `Counter`, `Timestamp`, `Bytes`, `Int`, `Uint`, `F64`, `Boolean`,
 ///   `Null`, and unknown future root keys losslessly without JSON round-tripping.
 pub fn compact_doc(source: &Automerge) -> Result<Automerge, String> {
+    let root_map = hydrate_map_from_doc(source, &ROOT, 0)?;
     let mut compacted = Automerge::new();
     run_tx(&mut compacted, "Compact document", |tx| {
-        copy_map_entries(source, &ROOT, tx, &ROOT, 0)
+        tx.init_root_from_hydrate(&root_map)
+            .map_err(|e| err("WRITE_ERROR", e))
     })?;
     Ok(compacted)
 }
 
-fn copy_map_entries(
+fn hydrate_map_from_doc(
     src: &Automerge,
     src_obj: &ObjId,
-    tx: &mut automerge::transaction::Transaction<'_>,
-    dst_obj: &ObjId,
     depth: usize,
-) -> Result<(), String> {
+) -> Result<hydrate::Map, String> {
     if depth > MAX_DEPTH {
         return Err(err("MAX_DEPTH", "Compaction nesting exceeds maximum depth"));
     }
-    for key in src.keys(src_obj) {
+    let mut entries = HashMap::new();
+    for item in src.map_range(src_obj, ..) {
+        let child_id = item.id();
+        let key = item.key.into_owned();
         if is_unsafe_key(&key) {
             continue;
         }
-        if let Ok(Some((val, child_id))) = src.get(src_obj, key.as_str()) {
-            copy_value_to_map(src, val, &child_id, tx, dst_obj, &key, depth + 1)?;
-        }
+        let val = hydrate_value_from_doc(src, item.value.into_value(), &child_id, depth + 1)?;
+        entries.insert(key, val);
     }
-    Ok(())
+    Ok(hydrate::Map::from(entries))
 }
 
-fn copy_list_entries(
+fn hydrate_list_from_doc(
     src: &Automerge,
     src_list: &ObjId,
-    tx: &mut automerge::transaction::Transaction<'_>,
-    dst_list: &ObjId,
     depth: usize,
-) -> Result<(), String> {
+) -> Result<hydrate::List, String> {
     if depth > MAX_DEPTH {
         return Err(err("MAX_DEPTH", "Compaction nesting exceeds maximum depth"));
     }
-    let len = src.length(src_list);
-    for i in 0..len {
-        match src.get(src_list, i) {
-            Ok(Some((val, child_id))) => {
-                copy_value_to_list(src, val, &child_id, tx, dst_list, i, depth + 1)?;
-            }
-            Ok(None) => {
-                tx.insert(dst_list, i, ())
-                    .map_err(|e| err("WRITE_ERROR", e))?;
-            }
-            Err(e) => return Err(err("READ_ERROR", e)),
-        }
+    let mut items = Vec::new();
+    for item in src.list_range(src_list, ..) {
+        let child_id = item.id();
+        items.push(hydrate_value_from_doc(
+            src,
+            item.value.into_value(),
+            &child_id,
+            depth + 1,
+        )?);
     }
-    Ok(())
+    Ok(hydrate::List::from(items))
 }
 
-fn copy_value_to_map(
+fn hydrate_value_from_doc(
     src: &Automerge,
     val: AmValue<'_>,
     src_child_id: &ObjId,
-    tx: &mut automerge::transaction::Transaction<'_>,
-    dst_obj: &ObjId,
-    key: &str,
     depth: usize,
-) -> Result<(), String> {
+) -> Result<hydrate::Value, String> {
     match val {
         AmValue::Object(ObjType::Text) => {
             let text = src.text(src_child_id).map_err(|e| err("READ_ERROR", e))?;
-            put_text_lww(tx, dst_obj, key, &text)
+            Ok(hydrate::Value::text(TextEncoding::platform_default(), &text))
         }
         AmValue::Object(ObjType::Map | ObjType::Table) => {
-            let dst_child = tx
-                .put_object(dst_obj, key, ObjType::Map)
-                .map_err(|e| err("WRITE_ERROR", e))?;
-            copy_map_entries(src, src_child_id, tx, &dst_child, depth)
+            Ok(hydrate::Value::Map(hydrate_map_from_doc(src, src_child_id, depth)?))
         }
         AmValue::Object(ObjType::List) => {
-            let dst_child = tx
-                .put_object(dst_obj, key, ObjType::List)
-                .map_err(|e| err("WRITE_ERROR", e))?;
-            copy_list_entries(src, src_child_id, tx, &dst_child, depth)
+            Ok(hydrate::Value::List(hydrate_list_from_doc(src, src_child_id, depth)?))
         }
         AmValue::Scalar(s) => match s.as_ref() {
-            ScalarValue::Str(smol) => put_text_lww(tx, dst_obj, key, smol.as_str()),
-            other => tx
-                .put(dst_obj, key, other.clone())
-                .map_err(|e| err("WRITE_ERROR", e)),
-        },
-    }
-}
-
-fn copy_value_to_list(
-    src: &Automerge,
-    val: AmValue<'_>,
-    src_child_id: &ObjId,
-    tx: &mut automerge::transaction::Transaction<'_>,
-    dst_list: &ObjId,
-    index: usize,
-    depth: usize,
-) -> Result<(), String> {
-    match val {
-        AmValue::Object(ObjType::Text) => {
-            let text = src.text(src_child_id).map_err(|e| err("READ_ERROR", e))?;
-            let dst_text = tx
-                .insert_object(dst_list, index, ObjType::Text)
-                .map_err(|e| err("WRITE_ERROR", e))?;
-            if !text.is_empty() {
-                tx.splice_text(&dst_text, 0, 0, &text)
-                    .map_err(|e| err("WRITE_ERROR", e))?;
-            }
-            Ok(())
-        }
-        AmValue::Object(ObjType::Map | ObjType::Table) => {
-            let dst_child = tx
-                .insert_object(dst_list, index, ObjType::Map)
-                .map_err(|e| err("WRITE_ERROR", e))?;
-            copy_map_entries(src, src_child_id, tx, &dst_child, depth)
-        }
-        AmValue::Object(ObjType::List) => {
-            let dst_child = tx
-                .insert_object(dst_list, index, ObjType::List)
-                .map_err(|e| err("WRITE_ERROR", e))?;
-            copy_list_entries(src, src_child_id, tx, &dst_child, depth)
-        }
-        AmValue::Scalar(s) => match s.as_ref() {
-            ScalarValue::Str(smol) => {
-                let dst_text = tx
-                    .insert_object(dst_list, index, ObjType::Text)
-                    .map_err(|e| err("WRITE_ERROR", e))?;
-                if !smol.is_empty() {
-                    tx.splice_text(&dst_text, 0, 0, smol.as_str())
-                        .map_err(|e| err("WRITE_ERROR", e))?;
-                }
-                Ok(())
-            }
-            other => tx
-                .insert(dst_list, index, other.clone())
-                .map_err(|e| err("WRITE_ERROR", e)),
+            ScalarValue::Str(smol) => Ok(hydrate::Value::text(
+                TextEncoding::platform_default(),
+                smol.as_str(),
+            )),
+            other => Ok(hydrate::Value::Scalar(other.clone())),
         },
     }
 }

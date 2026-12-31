@@ -61,6 +61,8 @@ class AutomergeStore {
   bool _hasPersistedDoc = false;
   bool _requiresFullSave = false;
   bool _disposed = false;
+  int _compactionGeneration = 0;
+  bool _rollbackLeftStaleFlag = false;
 
   final Queue<Future<void> Function()> _queue = Queue<Future<void> Function()>();
   bool _isProcessingQueue = false;
@@ -85,6 +87,15 @@ class AutomergeStore {
 
   /// Exposed for diagnostics/tests only.
   bool get requiresFullSave => _requiresFullSave;
+
+  /// Monotonically incremented each time [_compactOnLoad] commits a compacted
+  /// document, allowing callers to enforce at-most-once overwrite semantics
+  /// even if clearing the preference key fails in-process.
+  int get compactionGeneration => _compactionGeneration;
+
+  /// True when a failed compaction write rolled back and clearing the
+  /// force-sync-overwrite preference also failed in this process.
+  bool get rollbackLeftStaleFlag => _rollbackLeftStaleFlag;
 
   Future<Directory> _resolveDirectory() {
     if (testDirectory != null) return Future<Directory>.value(testDirectory!);
@@ -155,16 +166,23 @@ class AutomergeStore {
     }
   }
 
-  Future<void> _clearForceOverwriteFlag() async {
+  Future<bool> _clearForceOverwriteFlag() async {
     if (_onCompactedClearFlag != null) {
       await _onCompactedClearFlag();
-      return;
+      return true;
     }
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(kForceSyncOverwritePrefKey);
+      final removed = await prefs.remove(kForceSyncOverwritePrefKey);
+      if (!removed) {
+        debugPrint(
+          'myOKR: SharedPreferences.remove($kForceSyncOverwritePrefKey) returned false',
+        );
+      }
+      return removed;
     } catch (e) {
       debugPrint('myOKR: failed to clear force-sync-overwrite flag: $e');
+      return false;
     }
   }
 
@@ -396,7 +414,13 @@ class AutomergeStore {
     } catch (e) {
       debugPrint('myOKR: compacted main file write failed; reverting to loaded doc: $e');
       if (!hadExistingFlag) {
-        await _clearForceOverwriteFlag();
+        final cleared = await _clearForceOverwriteFlag();
+        if (!cleared) {
+          _rollbackLeftStaleFlag = true;
+          debugPrint(
+            'myOKR: rollback could not clear force-sync-overwrite flag; next sync will verify remote history before overwriting',
+          );
+        }
       }
       candidate.handle.dispose();
       _handle = loadedHandle;
@@ -415,6 +439,8 @@ class AutomergeStore {
     _persistedBuffer = candidate.fullSnapshot;
     _hasPersistedDoc = true;
     _requiresFullSave = false;
+    _rollbackLeftStaleFlag = false;
+    _compactionGeneration++;
     debugPrint(
       'myOKR: compacted ${preCompactBytes.length} -> ${candidate.fullSnapshot.length} bytes',
     );
@@ -671,6 +697,22 @@ class AutomergeStore {
         return snapshot;
       }
       return _persistedBuffer!;
+    });
+  }
+
+  /// Checks whether the local Automerge doc shares any change history with
+  /// [remoteBinary] (rejecting empty or unparseable remote payloads with
+  /// `REMOTE_CORRUPT`). Serialized on the FIFO queue against [_handle].
+  Future<bool> sharesHistoryWithRemote(Uint8List remoteBinary) {
+    return _enqueue<bool>(() async {
+      await ensureInitialized();
+      try {
+        return await _handle!.sharesHistoryWithRemote(
+          remoteBytes: remoteBinary,
+        );
+      } catch (e) {
+        throw CrdtWriteException.fromError(e);
+      }
     });
   }
 

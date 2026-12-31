@@ -141,6 +141,18 @@ impl AutomergeDocHandle {
         })
     }
 
+    fn load_remote_doc(remote_bytes: &[u8]) -> Result<Automerge, String> {
+        if remote_bytes.is_empty() {
+            return Err(err("REMOTE_CORRUPT", "Remote Automerge binary is empty"));
+        }
+        Automerge::load(remote_bytes).map_err(|e| {
+            err(
+                "REMOTE_CORRUPT",
+                format!("Remote Automerge file is corrupted or invalid: {e}"),
+            )
+        })
+    }
+
     /// Validates `remote_bytes` ONCE and produces a `MergeCandidate` (`adopted`,
     /// `merged`, or `folded`) without mutating `self`. Dart writes `.bak` /
     /// `.pre-fold.bak` and atomically renames `myokr-data.automerge` before
@@ -150,15 +162,7 @@ impl AutomergeDocHandle {
         remote_bytes: Vec<u8>,
         has_persisted_doc: bool,
     ) -> Result<MergeCandidate, String> {
-        if remote_bytes.is_empty() {
-            return Err(err("REMOTE_CORRUPT", "Remote Automerge binary is empty"));
-        }
-        let mut remote_doc = Automerge::load(&remote_bytes).map_err(|e| {
-            err(
-                "REMOTE_CORRUPT",
-                format!("Remote Automerge file is corrupted or invalid: {e}"),
-            )
-        })?;
+        let mut remote_doc = Self::load_remote_doc(&remote_bytes)?;
 
         let (mode, next_doc) = {
             let state = self.lock_state()?;
@@ -186,6 +190,15 @@ impl AutomergeDocHandle {
             handle: Self::from_doc(next_doc, heads),
             full_snapshot,
         })
+    }
+
+    /// Returns `true` when `self` and `remote_bytes` share at least one Automerge
+    /// change (common ancestor, one ahead of the other, or either doc is empty).
+    /// Rejects empty or unparseable remote payloads with `REMOTE_CORRUPT`.
+    pub fn shares_history_with_remote(&self, remote_bytes: Vec<u8>) -> Result<bool, String> {
+        let remote_doc = Self::load_remote_doc(&remote_bytes)?;
+        let state = self.lock_state()?;
+        Ok(shares_history(&state.doc, &remote_doc))
     }
 
     pub fn read_all_state(&self) -> Result<String, String> {
@@ -1136,5 +1149,1066 @@ mod tests {
         let hist = after["history"].as_array().unwrap();
         assert_eq!(hist.len(), 1);
         assert_eq!(hist[0]["completedPomodoros"], 1);
+    }
+
+    #[test]
+    fn apply_tasks_diff_in_place_persists_edits_adds_and_deletes_on_unkeyed_and_blank_id_tasks() {
+        let base = AutomergeDocHandle::new_empty();
+        base.set_root_property(
+            "tasks".to_owned(),
+            json!([
+                {
+                    "title": "Legacy task",
+                    "estimatedPomodoros": 1,
+                    "completedPomodoros": 0,
+                    "isCompleted": false
+                },
+                {
+                    "id": "   ",
+                    "title": "Blank id task",
+                    "estimatedPomodoros": 2,
+                    "completedPomodoros": 0,
+                    "isCompleted": false
+                },
+                {
+                    "id": "t-keyed",
+                    "title": "Keyed task",
+                    "estimatedPomodoros": 1,
+                    "completedPomodoros": 0,
+                    "isCompleted": false
+                }
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let base_bytes = base.save_full().unwrap();
+
+        let mobile = AutomergeDocHandle::load_bytes(base_bytes.clone()).unwrap();
+        let desktop = AutomergeDocHandle::load_bytes(base_bytes).unwrap();
+
+        // No-op diff must return false and leave unsaved changes untouched.
+        let prev_json = mobile.get_property("tasks".to_owned()).unwrap();
+        assert!(!mobile
+            .apply_tasks_diff_in_place(prev_json.clone(), prev_json.clone())
+            .unwrap());
+        assert!(!mobile.has_unsaved_changes().unwrap());
+
+        // 1. Edit both the ID-less and blank-ID tasks on mobile while desktop
+        //    concurrently edits the keyed task and appends a new desktop task.
+        let mut next_arr: Vec<JsonValue> = serde_json::from_str(&prev_json).unwrap();
+        next_arr[0]["title"] = json!("Legacy task edited");
+        next_arr[0]["isCompleted"] = json!(true);
+        next_arr[1]["title"] = json!("Blank id edited");
+        let next_json = serde_json::to_string(&next_arr).unwrap();
+
+        let changed = mobile
+            .apply_tasks_diff_in_place(prev_json, next_json.clone())
+            .unwrap();
+        assert!(changed, "editing unkeyed tasks must persist and return true");
+
+        desktop
+            .update_task_in_place(
+                "t-keyed".to_owned(),
+                json!({ "title": "Desktop edited keyed" }).to_string(),
+                None,
+                NOW.to_owned(),
+            )
+            .unwrap();
+        desktop
+            .append_task(
+                json!({
+                    "id": "t-desktop-new",
+                    "title": "From desktop",
+                    "estimatedPomodoros": 1,
+                    "completedPomodoros": 0,
+                    "isCompleted": false
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+        let merged = mobile
+            .prepare_remote_merge(desktop.save_full().unwrap(), true)
+            .unwrap();
+        assert_eq!(merged.mode, "merged");
+        let state: JsonValue =
+            serde_json::from_str(&merged.handle.read_all_state().unwrap()).unwrap();
+        let tasks = state["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 4);
+        assert_eq!(tasks[0]["title"], "Legacy task edited");
+        assert_eq!(tasks[0]["isCompleted"], true);
+        assert_eq!(tasks[1]["title"], "Blank id edited");
+        assert_eq!(tasks[2]["title"], "Desktop edited keyed");
+        assert_eq!(tasks[3]["id"], "t-desktop-new");
+
+        // 2. Delete the first unkeyed task (keeping the second untouched) and
+        //    append a brand-new unkeyed task — surviving unkeyed item must keep
+        //    its Automerge identity across concurrent edits!
+        let m2_base = merged.handle.save_full().unwrap();
+        let m2 = AutomergeDocHandle::load_bytes(m2_base.clone()).unwrap();
+        let d2 = AutomergeDocHandle::load_bytes(m2_base).unwrap();
+
+        let prev2_json = m2.get_property("tasks".to_owned()).unwrap();
+        let mut next2_arr: Vec<JsonValue> = serde_json::from_str(&prev2_json).unwrap();
+        next2_arr.remove(0); // delete "Legacy task edited"
+        next2_arr.push(json!({
+            "title": "Newly added unkeyed",
+            "estimatedPomodoros": 3,
+            "completedPomodoros": 0,
+            "isCompleted": false
+        }));
+        assert!(m2
+            .apply_tasks_diff_in_place(prev2_json, serde_json::to_string(&next2_arr).unwrap())
+            .unwrap());
+
+        // Concurrently edit the surviving 2nd unkeyed task on d2 via another diff.
+        let d2_prev = d2.get_property("tasks".to_owned()).unwrap();
+        let mut d2_next: Vec<JsonValue> = serde_json::from_str(&d2_prev).unwrap();
+        d2_next[1]["estimatedPomodoros"] = json!(5);
+        assert!(d2
+            .apply_tasks_diff_in_place(d2_prev, serde_json::to_string(&d2_next).unwrap())
+            .unwrap());
+
+        let merged2 = m2.prepare_remote_merge(d2.save_full().unwrap(), true).unwrap();
+        let out2: JsonValue =
+            serde_json::from_str(&merged2.handle.read_all_state().unwrap()).unwrap();
+        let titles: Vec<&str> = out2["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["title"].as_str().unwrap())
+            .collect();
+        assert!(!titles.contains(&"Legacy task edited"));
+        assert!(titles.contains(&"Blank id edited"));
+        assert!(titles.contains(&"Newly added unkeyed"));
+        let surviving = out2["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["title"] == "Blank id edited")
+            .unwrap();
+        assert_eq!(
+            surviving["estimatedPomodoros"], 5,
+            "deleting an earlier unkeyed task must preserve the surviving unkeyed task's CRDT ObjId"
+        );
+
+        // 3. Normalized default `"bucket": "backlog"` in prev_json must still match
+        //    legacy unkeyed tasks omitting `bucket` on disk, even after a remote unkeyed prepend,
+        //    and editing the first of duplicate unkeyed tasks must patch it in-place.
+        let norm_doc = AutomergeDocHandle::new_empty();
+        norm_doc
+            .set_root_property(
+                "tasks".to_owned(),
+                json!([
+                    { "title": "Remote unkeyed first", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false },
+                    { "title": "Legacy no bucket", "estimatedPomodoros": 2, "completedPomodoros": 0, "isCompleted": false }
+                ])
+                .to_string(),
+            )
+            .unwrap();
+        let norm_prev = json!([
+            { "title": "Legacy no bucket", "estimatedPomodoros": 2, "completedPomodoros": 0, "isCompleted": false, "bucket": "backlog" }
+        ])
+        .to_string();
+        let norm_next = json!([
+            { "title": "Legacy edited", "estimatedPomodoros": 2, "completedPomodoros": 0, "isCompleted": true, "bucket": "backlog" }
+        ])
+        .to_string();
+        assert!(norm_doc
+            .apply_tasks_diff_in_place(norm_prev, norm_next)
+            .unwrap());
+        let norm_tasks: JsonValue =
+            serde_json::from_str(&norm_doc.get_property("tasks".to_owned()).unwrap()).unwrap();
+        assert_eq!(norm_tasks[0]["title"], "Remote unkeyed first");
+        assert_eq!(norm_tasks[1]["title"], "Legacy edited");
+        assert_eq!(norm_tasks[1]["isCompleted"], true);
+
+        // Duplicate unkeyed edit [U, U] -> [U', U] patches slot 0 without dropping/reordering slot 1.
+        let dup_doc = AutomergeDocHandle::new_empty();
+        let dup_init = json!([
+            { "title": "Same", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false },
+            { "title": "Same", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false }
+        ])
+        .to_string();
+        dup_doc
+            .set_root_property("tasks".to_owned(), dup_init.clone())
+            .unwrap();
+        let dup_next = json!([
+            { "title": "First Edited", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false },
+            { "title": "Same", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false }
+        ])
+        .to_string();
+        assert!(dup_doc.apply_tasks_diff_in_place(dup_init, dup_next).unwrap());
+        let dup_out: JsonValue =
+            serde_json::from_str(&dup_doc.get_property("tasks".to_owned()).unwrap()).unwrap();
+        assert_eq!(dup_out[0]["title"], "First Edited");
+        assert_eq!(dup_out[1]["title"], "Same");
+    }
+
+    #[test]
+    fn shares_history_with_remote_distinguishes_compacted_shared_and_corrupt_remotes() {
+        let original = AutomergeDocHandle::load_bytes(desktop_fixture()).unwrap();
+        let pre_compact_remote = original.save_full().unwrap();
+
+        // Compact creates a fresh actor with zero shared history against pre-compaction remote.
+        let compacted = original.compact().unwrap().handle;
+        assert!(
+            !compacted
+                .shares_history_with_remote(pre_compact_remote.clone())
+                .unwrap(),
+            "compacted doc must not share history with pre-compaction remote"
+        );
+
+        // Once the compacted doc lands on cloud and Desktop edits on top of it,
+        // local compacted doc and remote MUST share history!
+        let desktop_after_compact =
+            AutomergeDocHandle::load_bytes(compacted.save_full().unwrap()).unwrap();
+        desktop_after_compact
+            .patch_settings_fields(json!({ "focusDuration": 42 }).to_string())
+            .unwrap();
+        assert!(
+            compacted
+                .shares_history_with_remote(desktop_after_compact.save_full().unwrap())
+                .unwrap(),
+            "compacted doc must share history with remote derived from it"
+        );
+
+        // Pre-compaction doc (e.g. compaction rollback) still shares history with remote.
+        assert!(original
+            .shares_history_with_remote(pre_compact_remote)
+            .unwrap());
+
+        // Empty and corrupt remote binaries fail closed with REMOTE_CORRUPT.
+        assert!(compacted
+            .shares_history_with_remote(vec![])
+            .unwrap_err()
+            .contains("REMOTE_CORRUPT"));
+        assert!(compacted
+            .shares_history_with_remote(vec![0xde, 0xad, 0xbe, 0xef])
+            .unwrap_err()
+            .contains("REMOTE_CORRUPT"));
+    }
+
+    #[test]
+    fn task_writers_cover_create_toggle_delete_assign_krs_record_session_and_occ_comments() {
+        let handle = AutomergeDocHandle::load_bytes(desktop_fixture()).unwrap();
+
+        // 1. create_task_in_place: happy path + duplicate ID rollback + missing KR rollback
+        let created: JsonValue = serde_json::from_str(
+            &handle
+                .create_task_in_place(
+                    json!({
+                        "id": "task-created",
+                        "title": "Created task",
+                        "notes": "Initial note",
+                        "keyResultId": "kr-1",
+                        "todos": [{ "id": "td-1", "text": "Step 1" }]
+                    })
+                    .to_string(),
+                    NOW.to_owned(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(created["id"], "task-created");
+        assert_eq!(created["keyResultId"], "kr-1");
+        assert_eq!(created["todos"][0]["id"], "td-1");
+
+        assert!(handle
+            .create_task_in_place(
+                json!({ "id": "task-created", "title": "Dup" }).to_string(),
+                NOW.to_owned(),
+            )
+            .unwrap_err()
+            .contains("CONFLICT"));
+        assert!(handle
+            .create_task_in_place(
+                json!({ "id": "task-bad-kr", "title": "Bad", "keyResultId": "kr-missing" })
+                    .to_string(),
+                NOW.to_owned(),
+            )
+            .unwrap_err()
+            .contains("NOT_FOUND"));
+
+        // 2. update_task_in_place: OCC CONFLICT, commentOps add/update/delete, todoOps, allowClearNotes
+        assert!(handle
+            .update_task_in_place(
+                "task-created".to_owned(),
+                json!({ "title": "Stale" }).to_string(),
+                Some("2020-01-01T00:00:00.000Z".to_owned()),
+                NOW.to_owned(),
+            )
+            .unwrap_err()
+            .contains("CONFLICT"));
+
+        let updated: JsonValue = serde_json::from_str(
+            &handle
+                .update_task_in_place(
+                    "task-created".to_owned(),
+                    json!({
+                        "notes": "",
+                        "allowClearNotes": true,
+                        "todoOps": {
+                            "toggleIds": ["td-1"],
+                            "update": [{ "id": "td-1", "text": "Step 1 edited" }]
+                        },
+                        "commentOps": {
+                            "add": [
+                                { "id": "cm-1", "text": "First comment" },
+                                { "id": "cm-2", "text": "Second comment" }
+                            ]
+                        }
+                    })
+                    .to_string(),
+                    None,
+                    NOW.to_owned(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(updated.get("description").is_none());
+        assert_eq!(updated["todos"][0]["completed"], true);
+        assert_eq!(updated["todos"][0]["text"], "Step 1 edited");
+        assert_eq!(updated["comments"].as_array().unwrap().len(), 2);
+
+        let updated2: JsonValue = serde_json::from_str(
+            &handle
+                .update_task_in_place(
+                    "task-created".to_owned(),
+                    json!({
+                        "todoOps": { "removeIds": ["td-1"] },
+                        "commentOps": {
+                            "update": [{ "id": "cm-1", "text": "First edited" }],
+                            "removeIds": ["cm-2"]
+                        }
+                    })
+                    .to_string(),
+                    None,
+                    NOW.to_owned(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(updated2["todos"].as_array().unwrap().is_empty());
+        assert_eq!(updated2["comments"].as_array().unwrap().len(), 1);
+        assert_eq!(updated2["comments"][0]["text"], "First edited");
+
+        // 3. toggle_tasks_completion_in_place
+        assert!(!handle
+            .toggle_tasks_completion_in_place(vec![], true, NOW.to_owned())
+            .unwrap());
+        assert!(handle
+            .toggle_tasks_completion_in_place(
+                vec!["task-created".to_owned()],
+                true,
+                NOW.to_owned()
+            )
+            .unwrap());
+        let tasks_after_done: JsonValue =
+            serde_json::from_str(&handle.get_property("tasks".to_owned()).unwrap()).unwrap();
+        let done_task = tasks_after_done
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "task-created")
+            .unwrap();
+        assert_eq!(done_task["isCompleted"], true);
+        assert_eq!(done_task["completedAt"], NOW);
+
+        assert!(handle
+            .toggle_tasks_completion_in_place(
+                vec!["task-created".to_owned()],
+                false,
+                NOW.to_owned()
+            )
+            .unwrap());
+        let tasks_after_reopen: JsonValue =
+            serde_json::from_str(&handle.get_property("tasks".to_owned()).unwrap()).unwrap();
+        let reopened = tasks_after_reopen
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "task-created")
+            .unwrap();
+        assert_eq!(reopened["isCompleted"], false);
+        assert!(reopened.get("completedAt").is_none());
+
+        // 4. assign_task_key_results_in_place: strict vs non-strict + only_unlinked_for_cycle_id + unlink
+        let skip_res: JsonValue = serde_json::from_str(
+            &handle
+                .assign_task_key_results_in_place(
+                    json!({
+                        "task-created": "kr-2", // already linked to kr-1 in cycle-2026-08
+                        "task-missing": "kr-1"
+                    })
+                    .to_string(),
+                    Some("cycle-2026-08".to_owned()),
+                    false,
+                    NOW.to_owned(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(skip_res["updatedTaskIds"].as_array().unwrap().is_empty());
+        assert_eq!(skip_res["skippedTaskIds"].as_array().unwrap().len(), 2);
+
+        assert!(handle
+            .assign_task_key_results_in_place(
+                json!({ "task-created": "kr-2" }).to_string(),
+                Some("cycle-2026-08".to_owned()),
+                true,
+                NOW.to_owned(),
+            )
+            .unwrap_err()
+            .contains("ALREADY_LINKED"));
+
+        let unlink_res: JsonValue = serde_json::from_str(
+            &handle
+                .assign_task_key_results_in_place(
+                    json!({ "task-created": null }).to_string(),
+                    None,
+                    true,
+                    NOW.to_owned(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(unlink_res["updatedTaskIds"], json!(["task-created"]));
+
+        // 5. delete_task_in_place: happy path + NOT_FOUND
+        let del_ok: JsonValue = serde_json::from_str(
+            &handle
+                .delete_task_in_place("task-created".to_owned(), true)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(del_ok["deleted"], true);
+        assert!(handle
+            .delete_task_in_place("task-created".to_owned(), true)
+            .unwrap_err()
+            .contains("NOT_FOUND"));
+
+        // 6. record_session_in_history: new day focus + break session without bumping focus count
+        assert!(handle
+            .record_session_in_history(
+                json!({
+                    "startedAt": "2026-08-15T09:00:00.000Z",
+                    "endedAt": "2026-08-15T09:30:00.000Z",
+                    "type": "focus",
+                    "completed": true
+                })
+                .to_string(),
+                "2026-08-15".to_owned(),
+                30,
+            )
+            .unwrap());
+        assert!(handle
+            .record_session_in_history(
+                json!({
+                    "startedAt": "2026-08-15T09:30:00.000Z",
+                    "endedAt": "2026-08-15T09:35:00.000Z",
+                    "type": "shortBreak",
+                    "completed": true
+                })
+                .to_string(),
+                "2026-08-15".to_owned(),
+                5,
+            )
+            .unwrap());
+        let hist: JsonValue =
+            serde_json::from_str(&handle.get_property("history".to_owned()).unwrap()).unwrap();
+        let aug15 = hist
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["date"] == "2026-08-15")
+            .unwrap();
+        assert_eq!(aug15["completedPomodoros"], 1);
+        assert_eq!(aug15["totalFocusMinutes"], 30);
+        assert_eq!(aug15["sessions"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn okr_and_cycle_writers_cover_ensure_create_goal_crud_clone_and_copy_to_month() {
+        let handle = AutomergeDocHandle::new_empty();
+
+        // 1. ensure_cycles_exist: seeds when empty, no-op when non-empty
+        assert!(handle
+            .ensure_cycles_exist(
+                json!([{
+                    "id": "c-2026-08",
+                    "name": "August 2026",
+                    "month": 7,
+                    "year": 2026,
+                    "isActive": true,
+                    "createdAt": NOW
+                }])
+                .to_string()
+            )
+            .unwrap());
+        assert!(!handle
+            .ensure_cycles_exist(
+                json!([{ "id": "c-ignored", "name": "Ignored", "month": 8, "year": 2026 }])
+                    .to_string()
+            )
+            .unwrap());
+
+        // 2. ensure_cycle_for_month: creates new, idempotent on repeat, rejects colliding ID
+        let sep_created: JsonValue = serde_json::from_str(
+            &handle
+                .ensure_cycle_for_month(8, 2026, Some("c-2026-09".to_owned()), NOW.to_owned())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sep_created["created"], true);
+        assert_eq!(sep_created["cycle"]["id"], "c-2026-09");
+
+        let sep_existing: JsonValue = serde_json::from_str(
+            &handle
+                .ensure_cycle_for_month(8, 2026, None, NOW.to_owned())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sep_existing["created"], false);
+        assert_eq!(sep_existing["cycle"]["id"], "c-2026-09");
+
+        assert!(handle
+            .ensure_cycle_for_month(9, 2026, Some("c-2026-08".to_owned()), NOW.to_owned())
+            .unwrap_err()
+            .contains("CONFLICT"));
+
+        // 3. create_goal_atomic: creates cycle + objective + habit + habit-linked KR atomically
+        let goal_res: JsonValue = serde_json::from_str(
+            &handle
+                .create_goal_atomic(
+                    json!({
+                        "month": 9,
+                        "year": 2026,
+                        "newCycleId": "c-2026-10",
+                        "objectiveId": "obj-oct",
+                        "keyResultId": "kr-oct-habit",
+                        "habitId": "hab-oct",
+                        "objective": { "title": "Build stamina", "reward": "Spa day" },
+                        "habit": { "name": "Run 5k" },
+                        "keyResult": { "title": "Run 12 times", "mode": "habit", "targetValue": 12 }
+                    })
+                    .to_string(),
+                    NOW.to_owned(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(goal_res["cycleCreated"], true);
+        assert_eq!(goal_res["cycle"]["id"], "c-2026-10");
+        assert_eq!(goal_res["objective"]["id"], "obj-oct");
+        assert_eq!(goal_res["habit"]["id"], "hab-oct");
+        assert_eq!(goal_res["keyResult"]["habitId"], "hab-oct");
+
+        // 4. append_key_result: returns false on missing parent, appends cleanly when parent exists
+        assert!(!handle
+            .append_key_result(
+                json!({ "id": "kr-orphan", "objectiveId": "missing-obj", "title": "Orphan" })
+                    .to_string()
+            )
+            .unwrap());
+        assert!(handle
+            .append_key_result(
+                json!({
+                    "id": "kr-oct-manual",
+                    "objectiveId": "obj-oct",
+                    "title": "Manual KR",
+                    "targetValue": 10,
+                    "currentValue": 3,
+                    "completionMode": "manual"
+                })
+                .to_string()
+            )
+            .unwrap());
+
+        // 5. create_objective_in_place + update_objective_in_place
+        assert!(handle
+            .create_objective_in_place(
+                json!({ "id": "o-bad", "cycleId": "c-missing", "title": "Bad" }).to_string(),
+                NOW.to_owned(),
+                true,
+            )
+            .unwrap_err()
+            .contains("NOT_FOUND"));
+        let created_obj: JsonValue = serde_json::from_str(
+            &handle
+                .create_objective_in_place(
+                    json!({ "id": "obj-aug", "cycleId": "c-2026-08", "title": "Aug goal" })
+                        .to_string(),
+                    NOW.to_owned(),
+                    true,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(created_obj["order"], 0);
+
+        let updated_obj: JsonValue = serde_json::from_str(
+            &handle
+                .update_objective_in_place(
+                    "obj-aug".to_owned(),
+                    json!({
+                        "title": "Aug goal updated",
+                        "description": "Detailed plan",
+                        "reward": "Dinner",
+                        "order": 2
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(updated_obj["title"], "Aug goal updated");
+        assert_eq!(updated_obj["description"], "Detailed plan");
+        assert_eq!(updated_obj["order"], 2);
+
+        // 6. create_key_result_in_place + update_key_result_in_place (manual happy path)
+        assert!(handle
+            .create_key_result_in_place(
+                json!({
+                    "id": "kr-bad-derived",
+                    "objectiveId": "obj-aug",
+                    "title": "Bad",
+                    "completionMode": "focus_hours",
+                    "currentValue": 5
+                })
+                .to_string(),
+                NOW.to_owned(),
+                true,
+            )
+            .unwrap_err()
+            .contains("DERIVED_KR_READONLY"));
+        let created_kr: JsonValue = serde_json::from_str(
+            &handle
+                .create_key_result_in_place(
+                    json!({
+                        "id": "kr-aug-1",
+                        "objectiveId": "obj-aug",
+                        "title": "Ship PR",
+                        "targetValue": 5,
+                        "currentValue": 1,
+                        "completionMode": "manual"
+                    })
+                    .to_string(),
+                    NOW.to_owned(),
+                    true,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(created_kr["id"], "kr-aug-1");
+
+        let updated_kr: JsonValue = serde_json::from_str(
+            &handle
+                .update_key_result_in_place(
+                    "kr-aug-1".to_owned(),
+                    json!({ "currentValue": 4, "confidence": "on_track", "title": "Ship PR v2" })
+                        .to_string(),
+                    NOW.to_owned(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(updated_kr["currentValue"], 4);
+        assert_eq!(updated_kr["confidence"], "on_track");
+        assert_eq!(updated_kr["title"], "Ship PR v2");
+
+        // 7. copy_goals_to_month_atomic: source-missing + copies goals resetting progress & keeping habitId
+        let missing_copy: JsonValue = serde_json::from_str(
+            &handle
+                .copy_goals_to_month_atomic(
+                    "c-nope".to_owned(),
+                    10,
+                    2026,
+                    "c-2026-11".to_owned(),
+                    "nov".to_owned(),
+                    NOW.to_owned(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(missing_copy["status"], "source-missing");
+
+        let copy_res: JsonValue = serde_json::from_str(
+            &handle
+                .copy_goals_to_month_atomic(
+                    "c-2026-10".to_owned(),
+                    10,
+                    2026,
+                    "c-2026-11".to_owned(),
+                    "nov".to_owned(),
+                    NOW.to_owned(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(copy_res["status"], "copied");
+        assert_eq!(copy_res["cycleCreated"], true);
+        assert_eq!(copy_res["copied"], 1);
+        let state_after_copy: JsonValue =
+            serde_json::from_str(&handle.read_all_state().unwrap()).unwrap();
+        let nov_krs: Vec<&JsonValue> = state_after_copy["keyResults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|k| k["id"].as_str().unwrap().starts_with("nov_kr_"))
+            .collect();
+        assert_eq!(nov_krs.len(), 2);
+        assert!(nov_krs.iter().all(|k| k["currentValue"] == 0 && k["confidence"] == "not_set"));
+        assert!(nov_krs.iter().any(|k| k["habitId"] == "hab-oct"));
+
+        // 8. append_cloned_cycle_atomic: refuses empty objectives when disallowed, succeeds when allowed
+        let empty_refused: JsonValue = serde_json::from_str(
+            &handle
+                .append_cloned_cycle_atomic(
+                    json!({
+                        "cycle": { "id": "c-2026-12", "name": "December 2026", "month": 11, "year": 2026, "isActive": false, "createdAt": NOW },
+                        "objectives": [],
+                        "keyResults": []
+                    })
+                    .to_string(),
+                    false,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(empty_refused["status"], "refused");
+        assert_eq!(empty_refused["reason"], "nothing-to-copy");
+
+        let empty_allowed: JsonValue = serde_json::from_str(
+            &handle
+                .append_cloned_cycle_atomic(
+                    json!({
+                        "cycle": { "id": "c-2026-12", "name": "December 2026", "month": 11, "year": 2026, "isActive": false, "createdAt": NOW },
+                        "objectives": [],
+                        "keyResults": []
+                    })
+                    .to_string(),
+                    true,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(empty_allowed["status"], "copied");
+        assert_eq!(empty_allowed["cycleCreated"], true);
+
+        // 9. delete_key_result_in_place + delete_objective_in_place (cascade) + delete_cycle_in_place (happy path)
+        handle
+            .append_task(
+                json!({
+                    "id": "t-linked",
+                    "title": "Linked",
+                    "keyResultId": "kr-aug-1",
+                    "estimatedPomodoros": 1,
+                    "completedPomodoros": 0,
+                    "isCompleted": false
+                })
+                .to_string(),
+            )
+            .unwrap();
+        let del_kr: JsonValue = serde_json::from_str(
+            &handle
+                .delete_key_result_in_place("kr-aug-1".to_owned(), true, NOW.to_owned())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(del_kr["deleted"], true);
+        assert_eq!(del_kr["clearedTaskIds"], json!(["t-linked"]));
+
+        let del_obj: JsonValue = serde_json::from_str(
+            &handle
+                .delete_objective_in_place("obj-oct".to_owned(), true, true, NOW.to_owned())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(del_obj["deleted"], true);
+        assert_eq!(del_obj["deletedKrIds"].as_array().unwrap().len(), 2);
+
+        let del_cyc: JsonValue = serde_json::from_str(
+            &handle
+                .delete_cycle_in_place("c-2026-12".to_owned(), "2026-08-10".to_owned(), true)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(del_cyc["deleted"], true);
+        assert_eq!(del_cyc["cycleId"], "c-2026-12");
+    }
+
+    #[test]
+    fn habit_review_walkthrough_compact_and_recover_writers_direct_coverage() {
+        let handle = AutomergeDocHandle::load_bytes(desktop_fixture()).unwrap();
+
+        // 1. add_habit: happy path + refuse_used_id CONFLICT
+        assert!(handle
+            .add_habit(
+                json!({
+                    "id": "hab-new",
+                    "name": "Meditate",
+                    "status": "want_to_form",
+                    "ticks": [],
+                    "createdAt": NOW,
+                    "updatedAt": NOW
+                })
+                .to_string(),
+                true,
+            )
+            .unwrap());
+        assert!(handle
+            .add_habit(
+                json!({ "id": "hab-new", "name": "Dup" }).to_string(),
+                true,
+            )
+            .unwrap_err()
+            .contains("CONFLICT"));
+
+        // 2. set_habit_tick_in_place (untick & idempotence) + set_habit_status + update_habit_in_place
+        assert!(handle
+            .set_habit_tick_in_place("hab-new".to_owned(), "2026-08-04".to_owned(), true, NOW.to_owned())
+            .unwrap());
+        assert!(!handle
+            .set_habit_tick_in_place("hab-new".to_owned(), "2026-08-04".to_owned(), true, NOW.to_owned())
+            .unwrap());
+        assert!(handle
+            .set_habit_tick_in_place("hab-new".to_owned(), "2026-08-04".to_owned(), false, NOW.to_owned())
+            .unwrap());
+        assert!(handle
+            .set_habit_status("hab-new".to_owned(), "in_progress".to_owned(), NOW.to_owned())
+            .unwrap());
+        assert!(!handle
+            .set_habit_status("hab-new".to_owned(), "in_progress".to_owned(), NOW.to_owned())
+            .unwrap());
+        let upd_hab: JsonValue = serde_json::from_str(
+            &handle
+                .update_habit_in_place(
+                    "hab-new".to_owned(),
+                    Some("Meditate 15m".to_owned()),
+                    Some("formed".to_owned()),
+                    NOW.to_owned(),
+                )
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(upd_hab["name"], "Meditate 15m");
+        assert_eq!(upd_hab["status"], "formed");
+        assert!(handle
+            .update_habit_in_place("hab-missing".to_owned(), Some("X".to_owned()), None, NOW.to_owned())
+            .unwrap()
+            .is_none());
+
+        // 3. merge_review_draft_in_place: create + require_existing + dirty-set partial merge
+        let missing_draft: JsonValue = serde_json::from_str(
+            &handle
+                .merge_review_draft_in_place(
+                    json!({ "id": "draft-2026-08-17", "weekStartDate": "2026-08-17", "entries": [] })
+                        .to_string(),
+                    None,
+                    None,
+                    None,
+                    true,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(missing_draft["deletedExternally"], true);
+
+        let created_draft: JsonValue = serde_json::from_str(
+            &handle
+                .merge_review_draft_in_place(
+                    json!({
+                        "id": "draft-2026-08-17",
+                        "cycleId": "cycle-2026-08",
+                        "weekStartDate": "2026-08-17",
+                        "weekEndDate": "2026-08-23",
+                        "entries": [
+                            { "keyResultId": "kr-1", "previousValue": 1, "currentValue": 2, "confidence": "on_track", "note": "Desktop note" },
+                            { "keyResultId": "kr-2", "previousValue": 0, "currentValue": 1, "confidence": "at_risk" }
+                        ],
+                        "prompts": [
+                            { "id": "p-1", "text": "Prompt 1", "answer": "Desktop answer" },
+                            { "id": "p-2", "text": "Prompt 2", "answer": "Old answer" }
+                        ]
+                    })
+                    .to_string(),
+                    None,
+                    None,
+                    None,
+                    false,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(created_draft["review"]["id"], "draft-2026-08-17");
+
+        // Partial merge: only kr-2 is dirty_derived & p-2 is dirty_prompt -> kr-1 & p-1 stay untouched!
+        let partial_draft: JsonValue = serde_json::from_str(
+            &handle
+                .merge_review_draft_in_place(
+                    json!({
+                        "id": "draft-2026-08-17",
+                        "weekStartDate": "2026-08-17",
+                        "entries": [
+                            { "keyResultId": "kr-1", "previousValue": 1, "currentValue": 99, "confidence": "off_track", "note": "Stale" },
+                            { "keyResultId": "kr-2", "previousValue": 0, "currentValue": 3, "confidence": "on_track" }
+                        ],
+                        "prompts": [
+                            { "id": "p-1", "text": "Prompt 1", "answer": "Stale answer" },
+                            { "id": "p-2", "text": "Prompt 2", "answer": "Updated answer" }
+                        ]
+                    })
+                    .to_string(),
+                    Some(vec![]),
+                    Some(vec!["p-2".to_owned()]),
+                    Some(vec!["kr-2".to_owned()]),
+                    true,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let rev = &partial_draft["review"];
+        assert_eq!(rev["entries"][0]["note"], "Desktop note");
+        assert_eq!(rev["entries"][0]["currentValue"], 2);
+        assert_eq!(rev["entries"][1]["currentValue"], 3);
+        assert_eq!(rev["entries"][1]["confidence"], "at_risk");
+        assert_eq!(rev["prompts"][0]["answer"], "Desktop answer");
+        assert_eq!(rev["prompts"][1]["answer"], "Updated answer");
+
+        // 4. delete_review_draft_in_place: refuses completed review, deletes draft cleanly
+        assert!(handle
+            .delete_review_draft_in_place("2026-08-03".to_owned())
+            .unwrap_err()
+            .contains("REVIEW_COMPLETED"));
+        let del_draft: JsonValue = serde_json::from_str(
+            &handle
+                .delete_review_draft_in_place("2026-08-17".to_owned())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(del_draft["deleted"], true);
+        assert_eq!(del_draft["reviewId"], "draft-2026-08-17");
+
+        // 5. apply_review_repairs_in_place + sync_key_results_from_reviews_in_place
+        assert!(handle
+            .apply_review_repairs_in_place(
+                json!([{
+                    "id": "rev-2026-08-03",
+                    "weekStartDate": "2026-08-03",
+                    "entries": [
+                        { "keyResultId": "kr-1", "previousValue": 1, "currentValue": 7, "confidence": "on_track" }
+                    ]
+                }])
+                .to_string(),
+                NOW.to_owned(),
+            )
+            .unwrap());
+        let state_repaired: JsonValue =
+            serde_json::from_str(&handle.read_all_state().unwrap()).unwrap();
+        assert_eq!(state_repaired["keyResults"][0]["currentValue"], 7);
+        assert_eq!(
+            state_repaired["reviews"][0]["prompts"][0]["id"],
+            "prompt-one-change",
+            "repair must preserve Desktop prompts"
+        );
+
+        // Exercise real review-to-KR mutation via sync_key_results_from_reviews_in_place first,
+        // then confirm a second call is a 0-op.
+        handle
+            .create_key_result_in_place(
+                json!({
+                    "id": "kr-sync",
+                    "objectiveId": "obj-1",
+                    "title": "Sync target",
+                    "targetValue": 10,
+                    "currentValue": 1,
+                    "completionMode": "manual",
+                    "confidence": "not_set"
+                })
+                .to_string(),
+                NOW.to_owned(),
+                true,
+            )
+            .unwrap();
+        handle
+            .set_root_property(
+                "reviews".to_owned(),
+                json!([{
+                    "id": "rev-2026-08-03",
+                    "weekStartDate": "2026-08-03",
+                    "weekEndDate": "2026-08-09",
+                    "cycleId": "cycle-2026-08",
+                    "completedAt": "2026-08-10T09:00:00.000Z",
+                    "entries": [
+                        { "keyResultId": "kr-1", "previousValue": 1, "currentValue": 7, "confidence": "on_track" },
+                        { "keyResultId": "kr-sync", "previousValue": 1, "currentValue": 9, "confidence": "at_risk" }
+                    ],
+                    "prompts": [
+                        { "id": "prompt-one-change", "type": "one_change", "text": "Q", "answer": "A" }
+                    ]
+                }])
+                .to_string(),
+            )
+            .unwrap();
+        let sync_applied: JsonValue = serde_json::from_str(
+            &handle
+                .sync_key_results_from_reviews_in_place(NOW.to_owned())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sync_applied["updatedKeyResultIds"], json!(["kr-sync"]));
+        let krs_synced: JsonValue =
+            serde_json::from_str(&handle.get_property("keyResults".to_owned()).unwrap()).unwrap();
+        let kr_sync = krs_synced
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["id"] == "kr-sync")
+            .unwrap();
+        assert_eq!(kr_sync["currentValue"], 9);
+        assert_eq!(kr_sync["confidence"], "at_risk");
+
+        // Already synced -> sync_key_results_from_reviews_in_place is 0-op!
+        let sync_noop: JsonValue = serde_json::from_str(
+            &handle
+                .sync_key_results_from_reviews_in_place(NOW.to_owned())
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(sync_noop["updatedKeyResultIds"].as_array().unwrap().is_empty());
+
+        // 6. reopen_review_in_place + delete_review_by_id_in_place
+        assert!(handle.reopen_review_in_place("2026-08-03".to_owned()).unwrap());
+        assert!(!handle.reopen_review_in_place("2026-08-03".to_owned()).unwrap());
+        assert!(handle
+            .delete_review_by_id_in_place("rev-2026-08-03".to_owned(), NOW.to_owned())
+            .unwrap());
+        assert!(!handle
+            .delete_review_by_id_in_place("rev-2026-08-03".to_owned(), NOW.to_owned())
+            .unwrap());
+
+        // 7. set_walkthrough_state
+        assert!(handle.set_walkthrough_state("dismissed".to_owned()).unwrap());
+        assert!(!handle.set_walkthrough_state("dismissed".to_owned()).unwrap());
+        assert_eq!(
+            handle.get_property("walkthroughState".to_owned()).unwrap(),
+            "\"dismissed\""
+        );
+
+        // 8. Direct handle calls to compact() and recover_chunks()
+        let before_compact = handle.read_all_state().unwrap();
+        let compacted = handle.compact().unwrap();
+        assert_eq!(compacted.handle.read_all_state().unwrap(), before_compact);
+        assert!(!compacted
+            .handle
+            .shares_history_with_remote(handle.save_full().unwrap())
+            .unwrap());
+
+        let recovered = AutomergeDocHandle::recover_chunks(compacted.full_snapshot).unwrap();
+        assert!(recovered.chunks_recovered >= 1);
+        assert!(recovered.applied_changes >= 1);
+        assert_eq!(recovered.handle.read_all_state().unwrap(), before_compact);
     }
 }
