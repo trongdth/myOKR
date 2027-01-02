@@ -1,8 +1,89 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:myokr_mobile/src/providers/storage_provider.dart';
 import 'package:myokr_mobile/src/theme.dart';
+
+String? _nonBlankTaskId(Map<dynamic, dynamic> map) {
+  final raw = map['id'];
+  if (raw is String && raw.trim().isNotEmpty) return raw;
+  return null;
+}
+
+Object? _canonicalizeForKey(Object? value) {
+  if (value is Map) {
+    final keys = value.keys.map((k) => k.toString()).toList()..sort();
+    return <String, Object?>{
+      for (final k in keys) k: _canonicalizeForKey(value[k]),
+    };
+  }
+  if (value is List) {
+    return value.map(_canonicalizeForKey).toList();
+  }
+  if (value is double && value.isFinite && value == value.roundToDouble()) {
+    return value.toInt();
+  }
+  return value;
+}
+
+String _canonicalTaskJson(Map<dynamic, dynamic> map) =>
+    jsonEncode(_canonicalizeForKey(map));
+
+class _UnkeyedTaskSnapshot {
+  final Map<String, dynamic> ref;
+  final String canonicalJson;
+  final int occurrence;
+  final int index;
+  final String? uniqueTitle;
+
+  const _UnkeyedTaskSnapshot({
+    required this.ref,
+    required this.canonicalJson,
+    required this.occurrence,
+    required this.index,
+    required this.uniqueTitle,
+  });
+
+  factory _UnkeyedTaskSnapshot.capture(
+    Map<String, dynamic> ref,
+    List<Map<String, dynamic>> list,
+  ) {
+    final canon = _canonicalTaskJson(ref);
+    var idx = list.indexWhere((t) => identical(t, ref));
+    final occ = () {
+      var seen = 0;
+      for (var i = 0; i < list.length; i++) {
+        if (_nonBlankTaskId(list[i]) != null) continue;
+        if (_canonicalTaskJson(list[i]) == canon) {
+          if (i == idx) return seen;
+          seen++;
+        }
+      }
+      return 0;
+    }();
+    if (idx < 0) {
+      idx = list.indexWhere(
+        (t) => _nonBlankTaskId(t) == null && _canonicalTaskJson(t) == canon,
+      );
+    }
+    final title = ref['title'];
+    String? uniqueTitle;
+    if (title is String && title.trim().isNotEmpty) {
+      final matches = list
+          .where((t) => _nonBlankTaskId(t) == null && t['title'] == title)
+          .length;
+      if (matches == 1) uniqueTitle = title;
+    }
+    return _UnkeyedTaskSnapshot(
+      ref: ref,
+      canonicalJson: canon,
+      occurrence: occ,
+      index: idx,
+      uniqueTitle: uniqueTitle,
+    );
+  }
+}
 
 class TaskDetailsSheet extends StatefulWidget {
   final Map<String, dynamic> task;
@@ -36,6 +117,10 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
   late List<Map<String, dynamic>> _todos;
   late List<Map<String, dynamic>> _comments;
 
+  _UnkeyedTaskSnapshot? _committedSnapshot;
+  _UnkeyedTaskSnapshot? _pendingSnapshot;
+  int _saveSeq = 0;
+
   late int _estimatedPomodoros;
   late int _completedPomodoros;
   late int _weeklyPomodoroPlan;
@@ -65,6 +150,11 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
     _comments = List<Map<String, dynamic>>.from(
       (widget.task['comments'] as List?)?.map((item) => Map<String, dynamic>.from(item)) ?? [],
     );
+
+    if (_nonBlankTaskId(widget.task) == null) {
+      _committedSnapshot =
+          _UnkeyedTaskSnapshot.capture(widget.task, widget.provider.tasks);
+    }
   }
 
   @override
@@ -100,6 +190,8 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
   /// Completed focus sessions for this task within the current week
   /// (Monday start), read from the provider's daily history records.
   int get _completedThisWeek {
+    final taskId = _nonBlankTaskId(widget.task);
+    if (taskId == null) return 0;
     final now = DateTime.now();
     final monday = DateTime(now.year, now.month, now.day).subtract(Duration(days: now.weekday - 1));
     final sunday = monday.add(const Duration(days: 6));
@@ -113,7 +205,10 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
       final date = day['date'] as String? ?? '';
       if (date.compareTo(start) < 0 || date.compareTo(end) > 0) continue;
       for (final s in (day['sessions'] as List?) ?? const []) {
-        if (s is Map && s['type'] == 'focus' && s['completed'] == true && s['taskId'] == widget.task['id']) {
+        if (s is Map &&
+            s['type'] == 'focus' &&
+            s['completed'] == true &&
+            s['taskId'] == taskId) {
           count++;
         }
       }
@@ -121,13 +216,69 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
     return count;
   }
 
+  int _matchUnkeyedSnapshot(
+    List<Map<String, dynamic>> list,
+    _UnkeyedTaskSnapshot snap,
+  ) {
+    final byIdentity = list.indexWhere((t) => identical(t, snap.ref));
+    if (byIdentity >= 0) return byIdentity;
+
+    final matchingOccIndices = <int>[];
+    for (var i = 0; i < list.length; i++) {
+      if (_nonBlankTaskId(list[i]) == null &&
+          _canonicalTaskJson(list[i]) == snap.canonicalJson) {
+        matchingOccIndices.add(i);
+      }
+    }
+    if (snap.occurrence < matchingOccIndices.length) {
+      return matchingOccIndices[snap.occurrence];
+    }
+
+    // Only fall back to index + title if that title was unique among unkeyed
+    // tasks when captured and remains unique right now (never overwrite siblings).
+    if (snap.uniqueTitle != null &&
+        snap.index >= 0 &&
+        snap.index < list.length &&
+        _nonBlankTaskId(list[snap.index]) == null &&
+        list[snap.index]['title'] == snap.uniqueTitle) {
+      final liveSameTitle = list
+          .where(
+            (t) => _nonBlankTaskId(t) == null && t['title'] == snap.uniqueTitle,
+          )
+          .length;
+      if (liveSameTitle == 1) return snap.index;
+    }
+    return -1;
+  }
+
+  int _findLiveTaskIndex(List<Map<String, dynamic>> list) {
+    final taskId = _nonBlankTaskId(widget.task);
+    if (taskId != null) {
+      return list.indexWhere((t) => _nonBlankTaskId(t) == taskId);
+    }
+    // Unkeyed task: NEVER compare `null == null` or `"" == ""` (would wipe siblings).
+    final pending = _pendingSnapshot;
+    if (pending != null) {
+      final pendingIdx = _matchUnkeyedSnapshot(list, pending);
+      if (pendingIdx >= 0) return pendingIdx;
+    }
+    final committed = _committedSnapshot;
+    if (committed != null) {
+      return _matchUnkeyedSnapshot(list, committed);
+    }
+    return -1;
+  }
+
   void _saveTask() {
     // Merge onto the LIVE task in provider so concurrent sync updates to
     // unedited fields (e.g. completedPomodoros, isCompleted) are preserved.
-    final liveTask = widget.provider.tasks.firstWhere(
-      (t) => t['id'] == widget.task['id'],
-      orElse: () => widget.task,
-    );
+    final currentTasks = widget.provider.tasks;
+    final matchIndex = _findLiveTaskIndex(currentTasks);
+    if (matchIndex < 0) {
+      // Target was removed remotely — do not overwrite any unrelated task.
+      return;
+    }
+    final liveTask = currentTasks[matchIndex];
     final updatedTask = Map<String, dynamic>.from(liveTask);
     updatedTask['title'] = _titleController.text.trim();
     updatedTask['description'] = _descController.text.trim().isEmpty ? null : _descController.text.trim();
@@ -152,14 +303,29 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
     // preserves unknown keys, so legacy tasks without it stay absent until edited.
     updatedTask['updatedAt'] = DateTime.now().toIso8601String();
 
-    final updatedTasks = widget.provider.tasks.map((t) {
-      return t['id'] == widget.task['id'] ? updatedTask : t;
-    }).toList();
+    final updatedTasks = List<Map<String, dynamic>>.from(currentTasks);
+    updatedTasks[matchIndex] = updatedTask;
+
+    final seq = ++_saveSeq;
+    _UnkeyedTaskSnapshot? nextSnap;
+    if (_nonBlankTaskId(updatedTask) == null) {
+      nextSnap = _UnkeyedTaskSnapshot.capture(updatedTask, updatedTasks);
+      _pendingSnapshot = nextSnap;
+    }
 
     // Fire-and-forget (debounce + dispose callers can't await); a failing
-    // save must not escape as an unhandled async error (ticket 23).
+    // save must not escape as an unhandled async error (ticket 23) or advance
+    // the committed unkeyed snapshot.
     unawaited(
-      widget.provider.saveTasks(updatedTasks).catchError((Object e) {
+      widget.provider.saveTasks(updatedTasks).then((_) {
+        if (nextSnap != null && seq == _saveSeq) {
+          _committedSnapshot = nextSnap;
+          _pendingSnapshot = null;
+        }
+      }).catchError((Object e) {
+        if (seq == _saveSeq) {
+          _pendingSnapshot = null;
+        }
         debugPrint('task save failed: $e');
       }),
     );
@@ -627,7 +793,7 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
                             final todo = _todos[index];
                             final isCompleted = todo['completed'] == true;
                             return ListTile(
-                              key: ValueKey(todo['id']),
+                              key: ObjectKey(todo),
                               contentPadding: EdgeInsets.zero,
                               leading: Checkbox(
                                 value: isCompleted,

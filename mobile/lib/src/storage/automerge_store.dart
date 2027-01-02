@@ -97,6 +97,12 @@ class AutomergeStore {
   /// force-sync-overwrite preference also failed in this process.
   bool get rollbackLeftStaleFlag => _rollbackLeftStaleFlag;
 
+  /// Clears [rollbackLeftStaleFlag] once a subsequent sync confirms that
+  /// `kForceSyncOverwritePrefKey` has been durably removed from disk.
+  void clearRollbackStaleFlag() {
+    _rollbackLeftStaleFlag = false;
+  }
+
   Future<Directory> _resolveDirectory() {
     if (testDirectory != null) return Future<Directory>.value(testDirectory!);
     final existing = _cachedDirectory;
@@ -143,12 +149,21 @@ class AutomergeStore {
     return AutomergeDocHandle.loadBytes(bytes: bytes);
   }
 
-  Future<bool> _hasForceOverwriteFlag() async {
+  Future<bool?> _hasForceOverwriteFlag() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       return prefs.getString(kForceSyncOverwritePrefKey) == '1';
     } catch (_) {
-      return false;
+      return null;
+    }
+  }
+
+  Future<void> _bestEffortReloadPrefs(SharedPreferences? prefs) async {
+    if (prefs == null) return;
+    try {
+      await prefs.reload();
+    } catch (reloadErr) {
+      debugPrint('myOKR: prefs.reload() failed: $reloadErr');
     }
   }
 
@@ -157,11 +172,17 @@ class AutomergeStore {
       await _onCompactedSetFlag();
       return true;
     }
+    SharedPreferences? prefs;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      return await prefs.setString(kForceSyncOverwritePrefKey, '1');
+      prefs = await SharedPreferences.getInstance();
+      final saved = await prefs.setString(kForceSyncOverwritePrefKey, '1');
+      if (!saved) {
+        await _bestEffortReloadPrefs(prefs);
+      }
+      return saved;
     } catch (e) {
       debugPrint('myOKR: failed to set force-sync-overwrite flag: $e');
+      await _bestEffortReloadPrefs(prefs);
       return false;
     }
   }
@@ -171,17 +192,20 @@ class AutomergeStore {
       await _onCompactedClearFlag();
       return true;
     }
+    SharedPreferences? prefs;
     try {
-      final prefs = await SharedPreferences.getInstance();
+      prefs = await SharedPreferences.getInstance();
       final removed = await prefs.remove(kForceSyncOverwritePrefKey);
       if (!removed) {
         debugPrint(
           'myOKR: SharedPreferences.remove($kForceSyncOverwritePrefKey) returned false',
         );
+        await _bestEffortReloadPrefs(prefs);
       }
       return removed;
     } catch (e) {
       debugPrint('myOKR: failed to clear force-sync-overwrite flag: $e');
+      await _bestEffortReloadPrefs(prefs);
       return false;
     }
   }
@@ -392,8 +416,9 @@ class AutomergeStore {
     }
 
     // Record whether flag was already set from a prior compaction so a failed
-    // write never clobbers a pre-existing '1' flag.
-    final hadExistingFlag = _onCompactedSetFlag == null && await _hasForceOverwriteFlag();
+    // write never clobbers a pre-existing (or unreadable) '1' flag.
+    final bool? hadExistingFlag =
+        _onCompactedSetFlag == null ? await _hasForceOverwriteFlag() : false;
 
     // Set force-overwrite flag BEFORE writing compacted main file (Rule 6).
     // If setting the flag fails, abort compaction so we never strand a
@@ -401,6 +426,14 @@ class AutomergeStore {
     final flagSet = await _setForceOverwriteFlag();
     if (!flagSet) {
       debugPrint('myOKR: could not persist force-sync-overwrite flag; aborting compaction');
+      if (hadExistingFlag == false) {
+        final cleared = await _clearForceOverwriteFlag();
+        if (!cleared) {
+          _rollbackLeftStaleFlag = true;
+        }
+      } else {
+        _rollbackLeftStaleFlag = true;
+      }
       candidate.handle.dispose();
       _handle = loadedHandle;
       _persistedBuffer = preCompactBytes;
@@ -413,7 +446,7 @@ class AutomergeStore {
       await _writeAtomic(mainFile, candidate.fullSnapshot);
     } catch (e) {
       debugPrint('myOKR: compacted main file write failed; reverting to loaded doc: $e');
-      if (!hadExistingFlag) {
+      if (hadExistingFlag == false) {
         final cleared = await _clearForceOverwriteFlag();
         if (!cleared) {
           _rollbackLeftStaleFlag = true;
@@ -421,6 +454,8 @@ class AutomergeStore {
             'myOKR: rollback could not clear force-sync-overwrite flag; next sync will verify remote history before overwriting',
           );
         }
+      } else {
+        _rollbackLeftStaleFlag = true;
       }
       candidate.handle.dispose();
       _handle = loadedHandle;

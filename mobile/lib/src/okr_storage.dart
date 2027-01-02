@@ -19,6 +19,8 @@ class OkrStorage {
 
   bool get rollbackLeftStaleFlag => store.rollbackLeftStaleFlag;
 
+  void clearRollbackStaleFlag() => store.clearRollbackStaleFlag();
+
   Future<Uint8List> getAutomergeBinary() => store.getLocalBinary();
 
   Future<bool> sharesHistoryWithRemote(Uint8List remoteBinary) =>

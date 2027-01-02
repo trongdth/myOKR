@@ -65,7 +65,7 @@ class _EisenhowerMatrixScreenState extends State<EisenhowerMatrixScreen> {
   // shared doc like any task edit (relies on ticket 03). Clears the selection.
   Future<void> _assignSelectedTo(String category) async {
     final id = _selectedTaskId;
-    if (id == null) return;
+    if (id == null || id.trim().isEmpty) return;
     final updated = widget.provider.tasks.map((t) {
       if (t['id'] == id) {
         return Map<String, dynamic>.from(t)..['category'] = category;
@@ -116,10 +116,15 @@ class _EisenhowerMatrixScreenState extends State<EisenhowerMatrixScreen> {
         listenable: widget.provider,
         builder: (context, _) {
           final active = _activeTasks;
-          final selectedTask = active.firstWhere(
-            (t) => t['id'] == _selectedTaskId,
-            orElse: () => <String, dynamic>{},
-          );
+          final selectedId = _selectedTaskId;
+          final hasSelectedId =
+              selectedId != null && selectedId.trim().isNotEmpty;
+          final selectedTask = hasSelectedId
+              ? active.firstWhere(
+                  (t) => t['id'] == selectedId,
+                  orElse: () => <String, dynamic>{},
+                )
+              : <String, dynamic>{};
           final selectedTitle =
               selectedTask.isNotEmpty ? selectedTask['title'] as String? : null;
 
@@ -173,7 +178,8 @@ class _EisenhowerMatrixScreenState extends State<EisenhowerMatrixScreen> {
   }
 
   Widget _quadrantCard(_Quad q, List<Map<String, dynamic>> tasks) {
-    final canAssign = _selectedTaskId != null;
+    final canAssign =
+        _selectedTaskId != null && _selectedTaskId!.trim().isNotEmpty;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: InkWell(
@@ -242,8 +248,9 @@ class _EisenhowerMatrixScreenState extends State<EisenhowerMatrixScreen> {
   }
 
   Widget _taskChip(Map<String, dynamic> task, Color color) {
-    final id = task['id'] as String?;
-    final selected = id == _selectedTaskId;
+    final rawId = task['id'];
+    final id = rawId is String && rawId.trim().isNotEmpty ? rawId : null;
+    final selected = id != null && id == _selectedTaskId;
     return GestureDetector(
       key: id == null ? null : Key('task-$id'),
       onTap: id == null ? null : () => _toggleSelect(id),

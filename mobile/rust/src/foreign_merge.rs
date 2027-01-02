@@ -594,6 +594,9 @@ fn fold_history(
 
     let mut fresh: Vec<JsonValue> = Vec::new();
     let mut fresh_by_date: HashMap<String, usize> = HashMap::new();
+    // Lazily populated once via `list_range` on the first shared day that mutates,
+    // avoiding O(N^2) random `tx.get(&list_id, at)` lookups when many days change.
+    let mut cached_objs: Option<Vec<Option<ObjId>>> = None;
 
     for rec in src {
         let Some(date) = rec.as_object().and_then(|m| m.get("date")).and_then(|v| v.as_str()) else {
@@ -607,9 +610,9 @@ fn fold_history(
         };
 
         if let Some(&at) = at_date.get(date) {
-            unite_day(tx, Some((&list_id, at)), &mut view_list[at], rec)?;
+            unite_day(tx, Some((&list_id, at)), &mut cached_objs, &mut view_list[at], rec)?;
         } else if let Some(&earlier) = fresh_by_date.get(date) {
-            unite_day(tx, None, &mut fresh[earlier], rec)?;
+            unite_day(tx, None, &mut cached_objs, &mut fresh[earlier], rec)?;
         } else {
             fresh_by_date.insert(date.to_owned(), fresh.len());
             fresh.push(rec.clone());
@@ -624,6 +627,7 @@ fn fold_history(
 fn unite_day(
     tx: &mut automerge::transaction::Transaction<'_>,
     draft_day_slot: Option<(&ObjId, usize)>,
+    cached_objs: &mut Option<Vec<Option<ObjId>>>,
     day: &mut JsonValue,
     rec: &JsonValue,
 ) -> Result<(), String> {
@@ -695,10 +699,18 @@ fn unite_day(
     }
 
     let draft_day_id = match draft_day_slot {
-        Some((list_id, at)) => match tx.get(list_id, at) {
-            Ok(Some((AmValue::Object(ObjType::Map), id))) => Some(id),
-            _ => None,
-        },
+        Some((list_id, at)) => {
+            let objs = cached_objs.get_or_insert_with(|| {
+                tx.list_range(list_id, ..)
+                    .map(|item| {
+                        let id = item.id();
+                        matches!(item.value.into_value(), AmValue::Object(ObjType::Map))
+                            .then_some(id)
+                    })
+                    .collect()
+            });
+            objs.get(at).and_then(|opt| opt.clone())
+        }
         None => None,
     };
 
@@ -2194,16 +2206,92 @@ mod tests {
         let folded = fold(&local, &remote);
         let elapsed = started.elapsed();
 
-        // Linear-time guard (debug Rust build is slower than V8 JIT, so verify well under 10s, not O(n^2)).
+        // Linear-time guard: `< 2s` in release; `< 8s` in debug (unoptimized JSON/session hashing).
+        let bound = if cfg!(debug_assertions) {
+            std::time::Duration::from_secs(8)
+        } else {
+            std::time::Duration::from_secs(2)
+        };
         assert!(
-            elapsed.as_secs() < 10,
-            "2000-day history fold took {:?}, expected linear time",
-            elapsed
+            elapsed < bound,
+            "2000-day history fold took {:?}, expected < {:?}",
+            elapsed,
+            bound
         );
         let out = plain(&folded);
         assert_eq!(out["history"].as_array().unwrap().len(), days);
         assert_eq!(out["history"][0]["sessions"].as_array().unwrap().len(), 6);
         assert_eq!(out["history"][days - 1]["completedPomodoros"], 6);
+    }
+
+    #[test]
+    fn parity_31b_history_2000_mutating_shared_days_folds_in_linear_time() {
+        // automerge 0.10.0 runs O(total_ops) `seek_list_opid_slow` / `find_op_by_id_and_vis_slow`
+        // under `cfg(debug_assertions)`, so run 2000 mutating days in release (~<1.5s) and 50 in debug.
+        let days: usize = if cfg!(debug_assertions) { 50 } else { 2000 };
+        let mut r_history = Vec::with_capacity(days);
+        let mut l_history = Vec::with_capacity(days);
+        let (mut y, mut m, mut d) = (2028_i32, 1_u32, 1_u32);
+        let days_in_month = |yr: i32, mo: u32| -> u32 {
+            match mo {
+                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                4 | 6 | 9 | 11 => 30,
+                2 => if (yr % 4 == 0 && yr % 100 != 0) || (yr % 400 == 0) { 29 } else { 28 },
+                _ => 30,
+            }
+        };
+        for _ in 0..days {
+            let date = format!("{y:04}-{m:02}-{d:02}");
+            r_history.push(json!({
+                "date": date,
+                "completedPomodoros": 1,
+                "totalFocusMinutes": 25,
+                "tasksCompleted": 0,
+                "sessions": [focus(&date, 8)]
+            }));
+            l_history.push(json!({
+                "date": date,
+                "completedPomodoros": 2,
+                "totalFocusMinutes": 50,
+                "tasksCompleted": 1,
+                "sessions": [focus(&date, 8), focus(&date, 14)]
+            }));
+            d += 1;
+            if d > days_in_month(y, m) {
+                d = 1;
+                m += 1;
+                if m > 12 {
+                    m = 1;
+                    y += 1;
+                }
+            }
+        }
+        let mut r_init = empty_state();
+        r_init["history"] = JsonValue::Array(r_history);
+        let mut l_init = empty_state();
+        l_init["history"] = JsonValue::Array(l_history);
+        let remote = remote_doc(r_init);
+        let local = local_doc(l_init);
+
+        let started = std::time::Instant::now();
+        let folded = fold(&local, &remote);
+        let elapsed = started.elapsed();
+
+        let bound = if cfg!(debug_assertions) {
+            std::time::Duration::from_secs(12)
+        } else {
+            std::time::Duration::from_secs(2)
+        };
+        assert!(
+            elapsed < bound,
+            "{days} mutating-day history fold took {:?}, expected < {:?}",
+            elapsed,
+            bound
+        );
+        let out = plain(&folded);
+        assert_eq!(out["history"].as_array().unwrap().len(), days);
+        assert_eq!(out["history"][0]["sessions"].as_array().unwrap().len(), 2);
+        assert_eq!(out["history"][days - 1]["completedPomodoros"], 2);
     }
 
     #[test]

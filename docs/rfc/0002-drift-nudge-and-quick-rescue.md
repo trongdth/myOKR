@@ -112,7 +112,7 @@ flowchart TD
 ## 6. Open questions
 
 - **Settled decisions (2026-12-12):** the gate and the 7-day rules; the one-unit minimum gap; no manual key results; the habit lapse rule with a non-writing `Show habit` action; respecting `On track`; one prompt per day with weekly backoff; the 1/3/7-day snooze ladder; `Move to this cycle` for rolled-over tasks; final-week ranking; forward-looking copy with text labels; the starter task defaults; placement past the budget; the in-place write path.
-- **Tracked separately:** mobile in-place list writes and sync-on-resume; the habit pace mismatch in `pace.ts` (the marker counts span days, while ticks count only within the calendar month), which also affects RFC 0001's surfaces.
+- **Tracked separately:** the habit pace mismatch in `pace.ts` (the marker counts span days, while ticks count only within the calendar month), which also affects RFC 0001's surfaces. *(Mobile in-place list writes and sync-on-resume were resolved by RFC 0009.)*
 
 ## 7. Build steps
 

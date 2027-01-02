@@ -34,6 +34,14 @@ class FakeStorageProvider extends ChangeNotifier implements StorageProvider {
 
   @override
   String? activeTaskId;
+  final List<String?> setActiveCalls = [];
+
+  @override
+  Future<void> setActiveTaskId(String? id) async {
+    setActiveCalls.add(id);
+    activeTaskId = id;
+    notifyListeners();
+  }
 
   @override
   FocusMusicController? focusMusic;
@@ -151,6 +159,48 @@ void main() {
 
     expect(find.textContaining('Failed to save'), findsOneWidget);
     expect(find.text('Read a book'), findsOneWidget); // controller not cleared
+  });
+
+  testWidgets(
+      'null and blank-ID tasks never collide on activeTaskId display, play, or delete',
+      (WidgetTester tester) async {
+    final fakeProvider = FakeStorageProvider()
+      ..activeTaskId = '   '
+      ..tasks = [
+        {'id': '   ', 'title': 'Whitespace Task', 'completed': false, 'completedPomodoros': 0},
+        {'id': '', 'title': 'Empty Task', 'completed': false, 'completedPomodoros': 0},
+        {'title': 'Null Task', 'completed': false, 'completedPomodoros': 0},
+      ];
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: TimerScreen(provider: fakeProvider),
+      ),
+    ));
+
+    // Blank/whitespace activeTaskId must NOT resolve to a sibling task title.
+    expect(find.text('No task active'), findsOneWidget);
+    expect(find.text('Whitespace Task'), findsNothing);
+
+    await tester.tap(find.text('Tasks'));
+    await tester.pumpAndSettle(
+      const Duration(milliseconds: 100),
+      EnginePhase.sendSemanticsUpdate,
+      const Duration(seconds: 2),
+    );
+
+    // None of the blank/null tasks should render as active.
+    expect(find.byIcon(Icons.play_circle_filled), findsNothing);
+
+    // Deleting a sibling blank/whitespace task must NOT fire setActiveTaskId(null).
+    await tester.tap(find.byIcon(Icons.delete).first);
+    await tester.pump();
+    expect(fakeProvider.setActiveCalls, isEmpty);
+
+    // Tapping play on a blank/null task normalizes activeTaskId to null (never '').
+    await tester.tap(find.byIcon(Icons.play_circle_outline).first);
+    await tester.pump();
+    expect(fakeProvider.setActiveCalls, [null]);
   });
 }
 

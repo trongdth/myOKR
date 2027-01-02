@@ -62,7 +62,14 @@ pub fn set_habit_tick_in_place(
         let Some((_, h_obj, _)) = resolve_entity_in_list(tx, &habits_id, habit_id, "Habit")? else {
             return Ok(());
         };
-        let ticks_id = ensure_child_list(tx, &h_obj, "ticks")?;
+        let ticks_id = if ticked {
+            ensure_child_list(tx, &h_obj, "ticks")?
+        } else {
+            match tx.get(&h_obj, "ticks") {
+                Ok(Some((AmValue::Object(ObjType::List), id))) => id,
+                _ => return Ok(()),
+            }
+        };
         let mut modified = false;
 
         if ticked {
@@ -303,7 +310,13 @@ pub fn merge_review_draft_in_place(
         dirty_derived_entry_ids.map(|v| v.into_iter().collect());
 
     let (result_val, _) = run_tx(doc, "Save review draft in place", |tx| {
-        let reviews_id = ensure_root_list(tx, "reviews")?;
+        let Some(reviews_id) = (if require_existing {
+            get_root_list(tx, "reviews")
+        } else {
+            Some(ensure_root_list(tx, "reviews")?)
+        }) else {
+            return Ok(json!({ "review": null, "deletedExternally": true }));
+        };
         let len = tx.length(&reviews_id);
 
         // Scan ALL reviews first to check if this week already has a completed review.

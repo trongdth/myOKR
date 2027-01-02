@@ -257,5 +257,32 @@ void main() {
       await tester.pump();
       expect(fake.savedBatches, isEmpty); // no assign fired
     });
+
+    testWidgets(
+        'null and blank-ID tasks are never highlighted together or bulk-assigned',
+        (tester) async {
+      final fake = _FakeProvider([
+        {'title': 'Null A', 'category': 'do'},
+        {'id': '', 'title': 'Blank B', 'category': 'do'},
+        {'id': '   ', 'title': 'Whitespace C', 'category': 'do'},
+      ]);
+      await tester
+          .pumpWidget(MaterialApp(home: EisenhowerMatrixScreen(provider: fake)));
+
+      expect(
+        find.text('Tap a task, then tap a quadrant to set its priority.'),
+        findsOneWidget,
+      );
+
+      for (final label in ['Null A', 'Blank B', 'Whitespace C']) {
+        await tester.tap(find.text(label));
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('quadrant-decide')));
+        await tester.pump();
+      }
+
+      expect(fake.savedBatches, isEmpty);
+      expect(fake.tasks.every((t) => t['category'] == 'do'), isTrue);
+    });
   });
 }

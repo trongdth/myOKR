@@ -65,6 +65,7 @@ class StorageProvider extends ChangeNotifier {
   bool _isPaused = false;
   int _syncConnectionEpoch = 0;
   int? _consumedCompactionGeneration;
+  bool _pendingForceFlagClear = false;
   int _loadGeneration = 0;
   int _pendingOptimisticWrites = 0;
   int _taskWriteSeq = 0;
@@ -341,8 +342,9 @@ class StorageProvider extends ChangeNotifier {
           await prefs.remove('dropbox_refresh_token');
           // Clear any stale pre-connect compaction flag so initial connect
           // downloads & merges/adopts instead of overwriting the cloud account.
-          await prefs.remove(kForceSyncOverwritePrefKey);
+          await _removeForceOverwriteFlag(prefs);
         } catch (e) {
+          _pendingForceFlagClear = true;
           debugPrint('myOKR: non-fatal prefs cleanup failed on connect: $e');
         }
 
@@ -360,7 +362,7 @@ class StorageProvider extends ChangeNotifier {
         isSyncing = false;
         _safeNotifyListeners();
 
-        await syncData();
+        await syncData(allowCompactionOverwrite: false);
         return isDropboxConnected;
       } else {
         syncError = 'Failed to validate the connection. Please try again.';
@@ -391,21 +393,79 @@ class StorageProvider extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('dropbox_client_id');
       await prefs.remove('dropbox_refresh_token');
-      await prefs.remove(kForceSyncOverwritePrefKey);
+      await _removeForceOverwriteFlag(prefs);
     } catch (e) {
+      _pendingForceFlagClear = true;
       debugPrint('myOKR: non-fatal prefs cleanup failed on disconnect: $e');
     }
 
     dropboxClientId = null;
     dropboxRefreshToken = null;
-    _consumedCompactionGeneration = null;
+    _consumedCompactionGeneration = okrStorage.compactionGeneration;
     syncError = null;
     canForceOverwrite = false;
     _lastSyncAttemptAt = null;
     _safeNotifyListeners();
   }
 
-  Future<bool> syncData({bool forceUpload = false}) async {
+  Future<void> _bestEffortReloadPrefs(SharedPreferences? prefs) async {
+    if (prefs == null) return;
+    try {
+      await prefs.reload();
+    } catch (reloadErr) {
+      debugPrint('myOKR: prefs.reload() failed: $reloadErr');
+    }
+  }
+
+  Future<bool> _removeForceOverwriteFlag(SharedPreferences? prefs) async {
+    SharedPreferences? p = prefs;
+    try {
+      p ??= await SharedPreferences.getInstance();
+      final removed = await p.remove(kForceSyncOverwritePrefKey);
+      if (!removed) {
+        _pendingForceFlagClear = true;
+        await _bestEffortReloadPrefs(p);
+      }
+      return removed;
+    } catch (e) {
+      _pendingForceFlagClear = true;
+      await _bestEffortReloadPrefs(p);
+      debugPrint('myOKR: failed to remove $kForceSyncOverwritePrefKey: $e');
+      return false;
+    }
+  }
+
+  Future<void> _retryClearForceOverwriteFlag(
+    SharedPreferences? existingPrefs,
+  ) async {
+    SharedPreferences? p = existingPrefs;
+    var removed = false;
+    for (var attempt = 0; attempt < 2 && !removed; attempt++) {
+      try {
+        p ??= await SharedPreferences.getInstance();
+        removed = await p.remove(kForceSyncOverwritePrefKey);
+      } catch (e) {
+        debugPrint(
+          'myOKR: force-sync-overwrite clear attempt ${attempt + 1} threw: $e',
+        );
+      }
+    }
+    if (removed) {
+      _pendingForceFlagClear = false;
+      okrStorage.clearRollbackStaleFlag();
+    } else {
+      _pendingForceFlagClear = true;
+      await _bestEffortReloadPrefs(p);
+      debugPrint(
+        'myOKR: failed to clear $kForceSyncOverwritePrefKey after sync; in-process & history checks will prevent repeat overwrite',
+      );
+    }
+  }
+
+  Future<bool> syncData({
+    bool forceUpload = false,
+    bool allowCompactionOverwrite = true,
+  }) async {
     final clientId = dropboxClientId;
     final refreshToken = dropboxRefreshToken;
     if (clientId == null ||
@@ -437,18 +497,32 @@ class StorageProvider extends ChangeNotifier {
       SharedPreferences? prefs;
       final compactionGen = okrStorage.compactionGeneration;
       var compactedSinceLastSync = false;
-      var hasStaleCompactionFlag = false;
+      var hasStaleCompactionFlag =
+          okrStorage.rollbackLeftStaleFlag || _pendingForceFlagClear;
       try {
         prefs = await SharedPreferences.getInstance();
         final rawFlag = prefs.getString(kForceSyncOverwritePrefKey) == '1';
         if (rawFlag && initialLocalBin.isEmpty) {
-          await prefs.remove(kForceSyncOverwritePrefKey);
-        } else if (rawFlag &&
-            (_consumedCompactionGeneration == compactionGen ||
-                okrStorage.rollbackLeftStaleFlag)) {
+          final cleared = await _removeForceOverwriteFlag(prefs);
+          if (!cleared) {
+            hasStaleCompactionFlag = true;
+          }
+        } else if (rawFlag && !allowCompactionOverwrite) {
+          // Consume and attempt to clear any pre-init compaction flag BEFORE
+          // the network call so a transient offline error on connectDropbox()
+          // can never let the next syncData() overwrite the newly connected
+          // cloud account.
+          _consumedCompactionGeneration = compactionGen;
+          final cleared = await _removeForceOverwriteFlag(prefs);
+          if (!cleared) {
+            hasStaleCompactionFlag = true;
+          }
+        } else if (okrStorage.rollbackLeftStaleFlag ||
+            _pendingForceFlagClear ||
+            (rawFlag && _consumedCompactionGeneration == compactionGen)) {
           // A previous sync in this process already consumed this compaction
-          // generation (or a failed compaction rollback could not clear the
-          // pref): never force-overwrite; retry removing the pref after sync.
+          // generation, or a prior remove()/rollback failed to clear the pref:
+          // never force-overwrite; retry removing the pref after sync.
           hasStaleCompactionFlag = true;
         } else {
           compactedSinceLastSync = rawFlag;
@@ -489,24 +563,16 @@ class StorageProvider extends ChangeNotifier {
       }
 
       if (success) {
-        if (compactedSinceLastSync) {
+        if (compactedSinceLastSync || !allowCompactionOverwrite) {
           _consumedCompactionGeneration = compactionGen;
         }
         final nowStr = _clock().toIso8601String();
         lastSyncTime = nowStr;
+        if (compactedSinceLastSync || hasStaleCompactionFlag) {
+          await _retryClearForceOverwriteFlag(prefs);
+        }
         try {
           final p = prefs ?? await SharedPreferences.getInstance();
-          if (compactedSinceLastSync || hasStaleCompactionFlag) {
-            var removed = await p.remove(kForceSyncOverwritePrefKey);
-            if (!removed) {
-              removed = await p.remove(kForceSyncOverwritePrefKey);
-            }
-            if (!removed) {
-              debugPrint(
-                'myOKR: failed to clear $kForceSyncOverwritePrefKey after sync; in-process & history checks will prevent repeat overwrite',
-              );
-            }
-          }
           await p.setString('last_sync_time', nowStr);
         } catch (e) {
           debugPrint('myOKR: non-fatal prefs write failed after sync: $e');
