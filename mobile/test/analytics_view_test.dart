@@ -4,41 +4,17 @@ import 'package:myokr_mobile/src/okr_storage.dart';
 import 'package:myokr_mobile/src/pomodoro_storage.dart';
 import 'package:myokr_mobile/src/providers/storage_provider.dart';
 import 'package:myokr_mobile/src/widgets/analytics_view.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-class _FakeOkrStorage extends OkrStorage {}
-
-class _FakePomodoroStorage extends PomodoroStorage {}
-
-class _RecordingImportProvider extends StorageProvider {
-  _RecordingImportProvider()
-      : super(
-          okrStorage: _FakeOkrStorage(),
-          pomodoroStorage: _FakePomodoroStorage(),
-        ) {
-    isLoading = false;
-  }
-
-  int settingsSaves = 0;
-  int tasksSaves = 0;
-
-  @override
-  Future<void> saveSettings(Map<String, dynamic> newSettings) async {
-    settingsSaves++;
-    settings = newSettings;
-    notifyListeners();
-  }
-
-  @override
-  Future<void> saveTasks(List<Map<String, dynamic>> newTasks) async {
-    tasksSaves++;
-    tasks = newTasks;
-    notifyListeners();
-  }
-}
+import 'helpers/ffi_test_helper.dart';
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+  });
+
   group('parseImportPayload', () {
-    test('parses every supported section', () {
+    test('parses every supported section across all 9 synced root keys', () {
       final parsed = parseImportPayload('''
       {
         "settings": {"focusDuration": 30},
@@ -46,7 +22,10 @@ void main() {
         "history": [{"date": "2026-07-20"}],
         "cycles": [{"id": "c1"}],
         "objectives": [{"id": "o1"}],
-        "keyResults": [{"id": "k1"}]
+        "keyResults": [{"id": "k1"}],
+        "reviews": [{"id": "r1"}],
+        "habits": [{"id": "h1"}],
+        "walkthroughState": "dismissed"
       }
       ''');
 
@@ -56,12 +35,14 @@ void main() {
       expect(parsed['cycles'], isA<List<Map<String, dynamic>>>());
       expect(parsed['objectives'], isA<List<Map<String, dynamic>>>());
       expect(parsed['keyResults'], isA<List<Map<String, dynamic>>>());
+      expect(parsed['reviews'], isA<List<Map<String, dynamic>>>());
+      expect(parsed['habits'], isA<List<Map<String, dynamic>>>());
+      expect(parsed['walkthroughState'], 'dismissed');
     });
 
     test('a non-map entry in tasks throws', () {
       expect(
-        () => parseImportPayload(
-            '{"tasks": [{"id": "t1"}, "not-a-map"]}'),
+        () => parseImportPayload('{"tasks": [{"id": "t1"}, "not-a-map"]}'),
         throwsA(isA<TypeError>()),
       );
     });
@@ -72,11 +53,23 @@ void main() {
         throwsA(isA<TypeError>()),
       );
     });
+
+    test('invalid walkthroughState enum throws FormatException', () {
+      expect(
+        () => parseImportPayload('{"walkthroughState": "bogus"}'),
+        throwsA(isA<FormatException>()),
+      );
+    });
   });
 
   testWidgets('a payload with a bad entry imports NOTHING (no partial write)',
       (tester) async {
-    final provider = _RecordingImportProvider();
+    final store = InMemoryAutomergeStore();
+    final provider = StorageProvider(
+      okrStorage: OkrStorage(store: store),
+      pomodoroStorage: PomodoroStorage(store: store),
+    )..isLoading = false;
+    addTearDown(provider.dispose);
 
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(body: AnalyticsView(provider: provider)),
@@ -85,8 +78,6 @@ void main() {
     await tester.tap(find.text('Import'));
     await tester.pumpAndSettle();
 
-    // Settings is valid but tasks has a bad entry — settings must NOT be
-    // persisted before the whole payload validates (ticket 19).
     await tester.enterText(
       find.byType(TextField).last,
       '{"settings": {"focusDuration": 30}, "tasks": [{"id": "t1"}, "bad"]}',
@@ -94,8 +85,44 @@ void main() {
     await tester.tap(find.text('Import').last);
     await tester.pumpAndSettle();
 
-    expect(provider.settingsSaves, 0);
-    expect(provider.tasksSaves, 0);
+    expect(store.replaceAllDataCalls, 0);
     expect(find.textContaining('Invalid JSON'), findsOneWidget);
+  });
+
+  testWidgets('valid Import and Clear use atomic replaceAllDataAtomic',
+      (tester) async {
+    final store = InMemoryAutomergeStore();
+    final provider = StorageProvider(
+      okrStorage: OkrStorage(store: store),
+      pomodoroStorage: PomodoroStorage(store: store),
+    )..isLoading = false;
+    addTearDown(provider.dispose);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: AnalyticsView(provider: provider)),
+    ));
+
+    await tester.tap(find.text('Import'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextField).last,
+      '{"settings": {"focusDuration": 40}, "habits": [{"id": "h1", "name": "Walk", "status": "in_progress", "ticks": []}], "walkthroughState": "seen"}',
+    );
+    await tester.tap(find.text('Import').last);
+    await tester.pumpAndSettle();
+
+    expect(store.replaceAllDataCalls, 1);
+    expect(provider.settings['focusDuration'], 40);
+    expect(provider.habits.single['id'], 'h1');
+    expect(provider.walkthroughState, 'seen');
+
+    await tester.tap(find.text('Clear'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete Everything'));
+    await tester.pumpAndSettle();
+
+    expect(store.replaceAllDataCalls, 2);
+    expect(provider.habits, isEmpty);
+    expect(provider.walkthroughState, 'not_seen');
   });
 }

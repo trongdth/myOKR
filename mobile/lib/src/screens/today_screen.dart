@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:myokr_mobile/src/providers/storage_provider.dart';
+import 'package:myokr_mobile/src/task_id.dart';
 import 'package:myokr_mobile/src/theme.dart';
 import 'package:myokr_mobile/src/today_focus.dart';
 import 'package:myokr_mobile/src/widgets/myokr_card.dart';
@@ -172,6 +173,7 @@ class _TodayScreenState extends State<TodayScreen> {
             // Top picks list
             ...Iterable<int>.generate(pickedTasks.length).map((index) {
               final task = pickedTasks[index];
+              final id = nonBlankId(task['id']);
               final krId = task['keyResultId'];
               final kr = krId != null
                   ? widget.provider.keyResults.firstWhere(
@@ -281,10 +283,7 @@ class _TodayScreenState extends State<TodayScreen> {
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: [
                           OutlinedButton.icon(
-                            onPressed: () {
-                              final id = task['id'];
-                              if (id is String) _skipTask(id);
-                            },
+                            onPressed: id == null ? null : () => _skipTask(id),
                             icon: const Icon(Icons.skip_next, size: 16),
                             label: const Text('Skip'),
                             style: OutlinedButton.styleFrom(
@@ -295,10 +294,7 @@ class _TodayScreenState extends State<TodayScreen> {
                           ),
                           const SizedBox(width: 8),
                           ElevatedButton.icon(
-                            onPressed: () {
-                              final id = task['id'];
-                              if (id is String) _startTask(id);
-                            },
+                            onPressed: id == null ? null : () => _startTask(id),
                             icon: const Icon(Icons.play_arrow, size: 16),
                             label: const Text('Start Focus'),
                             style: ElevatedButton.styleFrom(

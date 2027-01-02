@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:myokr_mobile/src/providers/storage_provider.dart';
 import 'package:myokr_mobile/src/theme.dart';
@@ -44,7 +46,11 @@ class _SettingsSheetState extends State<SettingsSheet> {
       ..['autoStartBreaks'] = _autoStartBreaks
       ..['autoStartFocus'] = _autoStartFocus
       ..['focusMusicEnabled'] = _focusMusic;
-    widget.provider.saveSettings(newSettings);
+    unawaited(
+      widget.provider.saveSettings(newSettings).catchError((Object e) {
+        debugPrint('settings save failed: $e');
+      }),
+    );
   }
 
   Widget _buildSliderRow({

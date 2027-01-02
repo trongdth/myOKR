@@ -534,7 +534,7 @@ export function getAutomergeQueueStatus(): { isUpdating: boolean; queueLength: n
 
 export function updateAutomergeDoc(
   message: string,
-  callback: (state: AppState) => void
+  callback: (state: AppState, before: Readonly<AppState>) => void
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     updateQueue.push(async () => {
@@ -545,7 +545,7 @@ export function updateAutomergeDoc(
         }
         const Automerge = await getAutomerge();
         const doc = await getAutomergeDoc();
-        const next = Automerge.change(doc, message, callback);
+        const next = Automerge.change(doc, message, (d) => callback(d, doc));
         currentDoc = next;
         await appendIncremental(Automerge, next);
         resolve();
@@ -564,7 +564,7 @@ export function updateAutomergeDoc(
  */
 export function updateAutomergeDocWithDeadline(
   message: string,
-  callback: (state: AppState) => void,
+  callback: (state: AppState, before: Readonly<AppState>) => void,
   deadlineEpochMs?: number,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -582,7 +582,7 @@ export function updateAutomergeDocWithDeadline(
         if (deadlineEpochMs !== undefined && Date.now() > deadlineEpochMs) {
           throw new BridgeDeadlineError();
         }
-        const next = Automerge.change(doc, message, callback);
+        const next = Automerge.change(doc, message, (d) => callback(d, doc));
         currentDoc = next;
         try {
           await appendIncremental(Automerge, next);

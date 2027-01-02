@@ -216,7 +216,8 @@ test('loadMyOkrState & normalizeAppState neutralize prototype pollution, filter 
   });
   assert.equal(({} as Record<string, unknown>).polluted, undefined);
   assert.equal(Object.prototype.hasOwnProperty.call(normalized, '__proto__'), false);
-  assert.equal(normalized.tasks[0]?.id, 'missing-task-0');
+  // A task is read under the id the app writes it by, not a position placeholder.
+  assert.match(normalized.tasks[0]?.id ?? '', /^legacy-[0-9a-f]{16}$/);
   assert.deepEqual(normalized.habits[0]?.ticks, ['2026-02-28']);
   // Missing habit createdAt defaults deterministically to '' rather than current wall clock
   assert.equal(normalized.habits[0]?.createdAt, '');

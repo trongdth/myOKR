@@ -104,6 +104,17 @@ test.describe('Done view list parity', () => {
     await expect(page.locator('.done-table .done-task-title', { hasText: 'Write release notes' })).toBeVisible();
   });
 
+  test('a reopen that could not be saved is taken back on screen', async ({ page }) => {
+    await page.evaluate(() => window.__getQueueInfoForTesting!().refuseNextUpdates(1));
+    const refused = page.waitForEvent('console', (m) => m.text().includes('Update refused'));
+
+    await page.locator('.done-table .td-select .done-check').first().click();
+    await page.locator('.confirm-modal .btn:not(.confirm-cancel-btn)').click();
+    await refused;
+
+    await expect(page.locator('.done-table .done-table-row')).toHaveCount(2);
+  });
+
   test('ticking is a no-op while done; row click still opens detail', async ({ page }) => {
     // The tick cell must not trigger the row's open-detail click.
     await page.locator('.done-table .td-select .done-check').first().click();

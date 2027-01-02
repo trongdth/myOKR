@@ -447,3 +447,313 @@ test.describe('normalizeSettings — session posture default', () => {
     expect(r.autoStartBreaks).toBe(true);
   });
 });
+
+// Older versions stored some tasks, subtasks and comments with no id. The app
+// shows them under a placeholder (`missing-task-1`), which must stay on screen:
+// written to the doc it duplicated the task or became an id of its own.
+test.describe('tasks their ids cannot tell apart (none stored, or one stored twice)', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.clock.setFixedTime(new Date(FIXED));
+    await page.addInitScript(() => {
+      window.localStorage.setItem('myokr_walkthrough_state', '"seen"');
+    });
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+  });
+
+  /**
+   * Stores `tasks` as they are, runs `act` with what the app loads (`shown`),
+   * and returns what was shown before and after, and what the doc then holds.
+   */
+  async function afterWriting(
+    page: import('@playwright/test').Page,
+    tasks: Array<Record<string, unknown>>,
+    act: string,
+  ): Promise<{ shown: any[]; after: any[]; stored: any[]; error: string | null }> {
+    return page.evaluate(async ({ tasks, act }) => {
+      const pomo = await import('/src/lib/pomodoro-storage.ts');
+      const store = await import('/src/lib/automerge-storage.ts');
+      await store.updateAutomergeDoc('Seed', (d: any) => { d.tasks = tasks; });
+      const raw = async (change: (tasks: any[]) => void) =>
+        store.updateAutomergeDoc('Change elsewhere', (d: any) => change(d.tasks));
+      const run = new Function('pomo', 'shown', 'raw', `return (async () => { ${act} })();`);
+      const shown = await pomo.loadTasks();
+      let error: string | null = null;
+      try {
+        await run(pomo, shown, raw);
+      } catch (e) {
+        error = String(e);
+      }
+      const doc = await store.getAutomergeDoc();
+      return { shown, after: await pomo.loadTasks(), stored: JSON.parse(JSON.stringify(doc.tasks)), error };
+    }, { tasks, act });
+  }
+
+  const OLD = [
+    { title: 'Old A', completedPomodoros: 0 },
+    { title: 'Old B', completedPomodoros: 0 },
+    { id: 'k', title: 'Keyed', completedPomodoros: 0 },
+  ];
+  // A reorder on the phone, merged with an edit made here, can leave two copies
+  // of a task under one id.
+  const TWICE = [
+    { id: 'x', title: 'Copy one' },
+    { id: 'y', title: 'Unrelated' },
+    { id: 'x', title: 'Copy two' },
+  ];
+  // What an older desktop build left behind after renaming a task with no id.
+  const DAMAGED = [
+    { title: 'Old A' },
+    { id: 'missing-task-0', title: 'The copy an old build added' },
+  ];
+
+  const summary = (stored: any[]) => stored.map((t) => [t.id ?? null, t.title]);
+  const idOf = (tasks: any[], title: string): string => tasks.find((t) => t.title === title).id;
+  const rename = (from: string, to: string) =>
+    `const next = shown.map(t => t.title === '${from}' ? { ...t, title: '${to}' } : t);
+     await pomo.applyTasksDiffInPlace(shown, next);`;
+
+  for (const [name, tasks] of Object.entries({ 'none stored': OLD, 'one stored twice': TWICE, 'an old build made a copy': DAMAGED })) {
+    test(`each task is shown under an id of its own (${name})`, async ({ page }) => {
+      const { shown } = await afterWriting(page, tasks, '');
+      const ids = shown.map((t) => t.id);
+      expect(new Set(ids).size).toBe(tasks.length);
+      expect(ids.filter((id) => id.startsWith('missing-'))).toEqual([]);
+    });
+  }
+
+  test('an edit changes that record only, and it keeps the id it was shown under', async ({ page }) => {
+    const { shown, after, stored } = await afterWriting(page, OLD, `
+      ${rename('Old B', 'New B')}
+      const again = next.map(t => t.title === 'New B' ? { ...t, title: 'Newer B' } : t);
+      await pomo.applyTasksDiffInPlace(next, again);
+    `);
+    expect(summary(stored)).toEqual([[idOf(shown, 'Old A'), 'Old A'], [idOf(shown, 'Old B'), 'Newer B'], ['k', 'Keyed']]);
+    expect(after.map((t) => t.id)).toEqual(shown.map((t) => t.id));
+  });
+
+  test('deleting one removes that record', async ({ page }) => {
+    const { shown, stored } = await afterWriting(page, OLD, `
+      await pomo.applyTasksDiffInPlace(shown, shown.filter(t => t.title !== 'Old A'));
+    `);
+    expect(summary(stored)).toEqual([[idOf(shown, 'Old B'), 'Old B'], ['k', 'Keyed']]);
+  });
+
+  test('a screen opened before the list moved still writes to its own record', async ({ page }) => {
+    const { shown, after, stored } = await afterWriting(page, OLD, `
+      await raw(tasks => tasks.splice(0, 1, { title: 'From another device' }, { title: 'And another' }));
+      ${rename('Old B', 'New B')}
+    `);
+    const derived = expect.stringMatching(/^legacy-/);
+    expect(summary(stored)).toEqual([
+      [derived, 'From another device'], [derived, 'And another'], [idOf(shown, 'Old B'), 'New B'], ['k', 'Keyed'],
+    ]);
+    expect(idOf(after, 'New B')).toBe(idOf(shown, 'Old B'));
+  });
+
+  for (const [change, act] of Object.entries({
+    'an edit': rename('Old A', 'New A'),
+    'a delete': `await pomo.applyTasksDiffInPlace(shown, shown.filter(t => t.title !== 'Old A'));`,
+  })) {
+    test(`${change} of a record another device changed is refused`, async ({ page }) => {
+      const { stored, error } = await afterWriting(page, OLD, `
+        await raw(tasks => { tasks[0].title = 'Renamed elsewhere'; });
+        ${act}
+      `);
+      expect(error).toContain('changed elsewhere');
+      expect(summary(stored)).toEqual([[null, 'Renamed elsewhere'], [null, 'Old B'], ['k', 'Keyed']]);
+    });
+  }
+
+  test('editing the second copy of a task stored twice leaves the first', async ({ page }) => {
+    const { shown, stored } = await afterWriting(page, TWICE, `
+      const target = shown[2];
+      await pomo.applyTasksDiffInPlace(shown, shown.map(t => t.id === target.id ? { ...t, title: 'Renamed' } : t));
+    `);
+    expect(summary(stored)).toEqual([['x', 'Copy one'], ['y', 'Unrelated'], [shown[2].id, 'Renamed']]);
+  });
+
+  test('deleting one copy of a task stored twice removes that copy alone', async ({ page }) => {
+    const { stored } = await afterWriting(page, TWICE, `
+      const target = shown[2];
+      await pomo.applyTasksDiffInPlace(shown, shown.filter(t => t.id !== target.id));
+    `);
+    expect(summary(stored)).toEqual([['x', 'Copy one'], ['y', 'Unrelated']]);
+  });
+
+  test('a change that touches every task is saved after an old build made a copy', async ({ page }) => {
+    const { stored, error } = await afterWriting(page, DAMAGED, `
+      const next = shown.map((t, i) => ({ ...t, title: i === 1 ? 'Renamed' : t.title }));
+      await pomo.applyTasksDiffInPlace(shown, next);
+    `);
+    expect(error).toBeNull();
+    expect(stored.map((t) => t.title)).toEqual(['Old A', 'Renamed']);
+    expect(stored.map((t) => t.id).filter((id) => String(id).startsWith('missing-'))).toEqual([]);
+  });
+
+  test('subtasks and comments keep the ids they were shown under', async ({ page }) => {
+    const { shown, stored } = await afterWriting(
+      page,
+      [{ id: 'k', title: 'Keyed', todos: [{ text: 'one' }, { id: 't2', text: 'two' }], comments: [{ text: 'note' }] }],
+      `const next = shown.map(t => ({ ...t, todos: t.todos.map(td => td.text === 'one' ? { ...td, completed: true } : td) }));
+       await pomo.applyTasksDiffInPlace(shown, next);`,
+    );
+    expect(stored[0].todos.map((t: any) => [t.id, t.completed])).toEqual([[shown[0].todos[0].id, true], ['t2', false]]);
+    expect(shown[0].todos[0].id).toMatch(/^legacy-/);
+    expect(stored[0].comments.map((c: any) => c.id)).toEqual([shown[0].comments[0].id]);
+  });
+
+  test('a pomodoro counts on a task with no id, which keeps the id its session names', async ({ page }) => {
+    const { shown, after, stored } = await afterWriting(page, OLD, `
+      await pomo.completePomodoroForTask(shown[0].id, '${FIXED}');
+    `);
+    expect(stored[0].completedPomodoros).toBe(1);
+    expect(stored[0].id).toBe(shown[0].id);
+    expect(after[0].id).toBe(shown[0].id);
+  });
+
+  test('deleting by id works on a task with no id', async ({ page }) => {
+    const { shown, stored, error } = await afterWriting(page, OLD, `
+      await pomo.deleteTaskInPlace(shown[1].id, { refuseWithHistory: false });
+    `);
+    expect(error).toBeNull();
+    expect(summary(stored)).toEqual([[shown[0].id, 'Old A'], ['k', 'Keyed']]);
+  });
+
+  test('completing by id works on a task with no id', async ({ page }) => {
+    const { shown, stored } = await afterWriting(page, OLD, `
+      await pomo.toggleTasksCompletionInPlace([shown[1].id], true, '${FIXED}');
+    `);
+    expect(stored.map((t) => [t.id, t.isCompleted ?? false])).toEqual([
+      [shown[0].id, false], [shown[1].id, true], ['k', false],
+    ]);
+  });
+
+  test('an update and a key result assignment reach a task with no id', async ({ page }) => {
+    const { shown, stored, error } = await afterWriting(page, OLD, `
+      await pomo.updateTaskInPlace(shown[0].id, { title: 'Updated' });
+      await pomo.assignTaskKeyResults({ [shown[1].id]: 'kr-1' });
+    `);
+    expect(error).toBeNull();
+    expect([stored[0].id, stored[0].title]).toEqual([shown[0].id, 'Updated']);
+    expect([stored[1].id, stored[1].keyResultId]).toEqual([shown[1].id, 'kr-1']);
+  });
+
+  test('saving a whole list (import) stores the ids shown', async ({ page }) => {
+    const { shown, stored } = await afterWriting(page, OLD, `await pomo.saveTasks(shown);`);
+    expect(stored.map((t) => t.id)).toEqual(shown.map((t) => t.id));
+  });
+
+  test('a weekly review counts the sessions of a task with no id', async ({ page }) => {
+    const counted = await page.evaluate(async () => {
+      const pomo = await import('/src/lib/pomodoro-storage.ts');
+      const okr = await import('/src/lib/okr-storage.ts');
+      const store = await import('/src/lib/automerge-storage.ts');
+      await store.updateAutomergeDoc('Seed', (d: any) => {
+        d.cycles = [{ id: 'c', month: 4, year: 2026 }];
+        d.objectives = [{ id: 'o', cycleId: 'c', title: 'O' }];
+        d.keyResults = [{ id: 'kr', objectiveId: 'o', title: 'KR', completionMode: 'focus_pomodoros', targetValue: 5, currentValue: 0 }];
+        d.tasks = [{ title: 'No id', keyResultId: 'kr' }];
+      });
+      const [task] = await pomo.loadTasks();
+      await store.updateAutomergeDoc('A session of last week', (d: any) => {
+        d.history = [{
+          date: '2026-05-12', completedPomodoros: 1, totalFocusMinutes: 25, tasksCompleted: 0,
+          sessions: [{ startedAt: '2026-05-12T09:00:00.000Z', endedAt: '2026-05-12T09:25:00.000Z', type: 'focus', completed: true, taskId: task.id }],
+        }];
+      });
+      const review = await okr.upsertReviewDraftInPlace({ weekStart: '2026-05-11' });
+      return review.entries.find((e) => e.keyResultId === 'kr')?.currentValue;
+    });
+    expect(counted).toBe(1);
+  });
+
+  test('an imported list stores no placeholder', async ({ page }) => {
+    const { stored } = await afterWriting(page, [], `
+      await pomo.saveTasks([{ id: 'missing-task-0', title: 'From an old export', todos: [{ id: 'missing-todo-0', text: 'one' }] }]);
+    `);
+    expect(stored[0].id).toMatch(/^legacy-/);
+    expect(stored[0].todos[0].id).toMatch(/^legacy-/);
+  });
+
+  test('any write to tasks stores the ids they are shown under', async ({ page }) => {
+    const { shown, stored } = await afterWriting(page, OLD, `
+      await pomo.toggleTasksCompletionInPlace(['k'], true, '${FIXED}');
+    `);
+    expect(stored.map((t) => t.id)).toEqual(shown.map((t) => t.id));
+  });
+
+  test('deleting one of two tasks under one id leaves the other under the id shown', async ({ page }) => {
+    const { shown, after, stored, error } = await afterWriting(page, TWICE, `
+      const without = shown.filter(t => t.title !== 'Copy one');
+      await pomo.applyTasksDiffInPlace(shown, without);
+      await pomo.applyTasksDiffInPlace(without, without.map(t => t.title === 'Copy two' ? { ...t, title: 'Edited' } : t));
+    `);
+    expect(error).toBeNull();
+    expect(summary(stored)).toEqual([['y', 'Unrelated'], [shown[2].id, 'Edited']]);
+    expect(idOf(after, 'Edited')).toBe(shown[2].id);
+  });
+
+  for (const [what, remove] of Object.entries({
+    'key result': `await okr.deleteKeyResultInPlace('kr');`,
+    'objective': `await okr.deleteObjectiveInPlace('o', { cascadeKeyResults: true });`,
+  })) {
+    test(`a task unlinked by deleting its ${what} keeps the id it was shown under`, async ({ page }) => {
+      const result = await page.evaluate(async (remove) => {
+        const pomo = await import('/src/lib/pomodoro-storage.ts');
+        const okr = await import('/src/lib/okr-storage.ts');
+        const store = await import('/src/lib/automerge-storage.ts');
+        await store.updateAutomergeDoc('Seed', (d: any) => {
+          d.cycles = [{ id: 'c', month: 4, year: 2026 }];
+          d.objectives = [{ id: 'o', cycleId: 'c', title: 'O' }];
+          d.keyResults = [{ id: 'kr', objectiveId: 'o', title: 'KR', completionMode: 'focus_pomodoros', targetValue: 5, currentValue: 0 }];
+          d.tasks = [{ title: 'No id', keyResultId: 'kr', completedPomodoros: 0 }];
+        });
+        const [shown] = await pomo.loadTasks();
+        await (new Function('okr', `return (async () => { ${remove} })();`))(okr);
+        const after = await pomo.completePomodoroForTask(shown.id, '2026-05-20T09:00:00.000Z');
+        return { shown: shown.id, after: after.map((t) => [t.id, t.completedPomodoros, t.keyResultId ?? null]) };
+      }, remove);
+      expect(result.after).toEqual([[result.shown, 1, null]]);
+    });
+  }
+
+  test('a task cannot be created under the id another is shown with', async ({ page }) => {
+    const { stored, error } = await afterWriting(page, OLD, `
+      await pomo.createTaskInPlace({ id: shown[0].id, title: 'A second one' });
+    `);
+    expect(error).toContain('already');
+    expect(stored.map((t) => t.title)).toEqual(['Old A', 'Old B', 'Keyed']);
+  });
+
+  // The phone writes scalar strings, which JS reads back as objects.
+  test('a write keeps the ids the phone wrote', async ({ page }) => {
+    const s = (v: string) => new Automerge.ImmutableString(v);
+    const phone = Automerge.save(Automerge.from<Record<string, unknown>>({
+      tasks: [
+        { id: s('from-phone'), title: s('Written there'), todos: [{ id: s('todo-phone'), text: s('one') }] },
+        { id: s('other'), title: s('Other') },
+      ],
+    }));
+    const ids = await page.evaluate(async (bytes) => {
+      const pomo = await import('/src/lib/pomodoro-storage.ts');
+      const store = await import('/src/lib/automerge-storage.ts');
+      await window.__mergeExternalBinary!(new Uint8Array(bytes));
+      await pomo.toggleTasksCompletionInPlace(['other'], true);
+      const doc = await store.getAutomergeDoc();
+      return doc.tasks.map((t: any) => [String(t.id), ...(t.todos ?? []).map((td: any) => String(td.id))]);
+    }, Array.from(phone));
+    // The phone's two come first; this device's own were folded in after them.
+    expect(ids.slice(0, 2)).toEqual([['from-phone', 'todo-phone'], ['other']]);
+  });
+
+  test('a placeholder stored by an older build is replaced when the task is written', async ({ page }) => {
+    const { shown, stored } = await afterWriting(
+      page,
+      [{ id: 'missing-task-7', title: 'Stored by an older build' }],
+      rename('Stored by an older build', 'Renamed'),
+    );
+    expect(summary(stored)).toEqual([[shown[0].id, 'Renamed']]);
+    expect(shown[0].id).toMatch(/^legacy-/);
+  });
+});

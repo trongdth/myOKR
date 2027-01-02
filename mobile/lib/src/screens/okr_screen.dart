@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:myokr_mobile/src/providers/storage_provider.dart';
@@ -25,6 +26,7 @@ class _ObjectiveFormSheetState extends State<ObjectiveFormSheet> {
   late TextEditingController _titleController;
   late TextEditingController _descController;
   late TextEditingController _rewardController;
+  bool _isSaving = false;
 
   @override
   void initState() {
@@ -46,9 +48,11 @@ class _ObjectiveFormSheetState extends State<ObjectiveFormSheet> {
   }
 
   void _submit() async {
+    if (_isSaving) return;
     final title = _titleController.text.trim();
     if (title.isEmpty) return;
 
+    _isSaving = true;
     final obj = Map<String, dynamic>.from(widget.initialObjective ?? {});
     obj['title'] = title;
     obj['cycleId'] = widget.cycleId;
@@ -71,6 +75,7 @@ class _ObjectiveFormSheetState extends State<ObjectiveFormSheet> {
       await widget.provider.saveObjective(obj);
       if (mounted) Navigator.pop(context);
     } catch (e) {
+      _isSaving = false;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Failed to save objective: $e')),
@@ -253,7 +258,16 @@ class _ObjectiveCardWidgetState extends State<ObjectiveCardWidget> {
             style: ElevatedButton.styleFrom(backgroundColor: AppTheme.okrOffTrack),
             onPressed: () async {
               Navigator.pop(ctx);
-              await widget.provider.deleteObjective(widget.objective['id'] as String);
+              final messenger = ScaffoldMessenger.of(context);
+              try {
+                await widget.provider.deleteObjective(widget.objective['id'] as String);
+              } catch (e) {
+                if (messenger.mounted) {
+                  messenger.showSnackBar(
+                    SnackBar(content: Text('Failed to delete objective: $e')),
+                  );
+                }
+              }
             },
             child: const Text('Delete'),
           ),
@@ -590,7 +604,11 @@ class KeyResultRowWidget extends StatelessWidget {
     final newCurr = max(0.0, curr + delta);
     final updated = Map<String, dynamic>.from(latest);
     updated['currentValue'] = newCurr;
-    provider.saveKeyResult(updated);
+    unawaited(
+      provider.saveKeyResult(updated).catchError((Object e) {
+        debugPrint('adjustKRValue failed: $e');
+      }),
+    );
   }
 
   const KeyResultRowWidget({
@@ -662,7 +680,13 @@ class KeyResultRowWidget extends StatelessWidget {
                   ),
                   ConfidencePillWidget(
                     confidence: confidence,
-                    onSelected: (newConf) => provider.updateKRConfidence(krId, newConf),
+                    onSelected: (newConf) {
+                      unawaited(
+                        provider.updateKRConfidence(krId, newConf).catchError((Object e) {
+                          debugPrint('updateKRConfidence failed: $e');
+                        }),
+                      );
+                    },
                   ),
                   IconButton(
                     icon: const Icon(Icons.edit_outlined, size: 16, color: AppTheme.textMuted),
@@ -755,6 +779,7 @@ class _KeyResultFormSheetState extends State<KeyResultFormSheet> {
   late TextEditingController _unitController;
   late String _completionMode;
   String? _selectedHabitId;
+  bool _isSaving = false;
 
   @override
   void initState() {
@@ -778,9 +803,11 @@ class _KeyResultFormSheetState extends State<KeyResultFormSheet> {
   }
 
   void _submit() async {
+    if (_isSaving) return;
     final title = _titleController.text.trim();
     if (title.isEmpty) return;
 
+    _isSaving = true;
     final targetVal = double.tryParse(_targetController.text.trim()) ?? 0.0;
 
     final kr = Map<String, dynamic>.from(widget.initialKeyResult ?? {});
@@ -801,8 +828,17 @@ class _KeyResultFormSheetState extends State<KeyResultFormSheet> {
       kr['confidence'] = 'not_set';
     }
 
-    await widget.provider.saveKeyResult(kr);
-    if (mounted) Navigator.pop(context);
+    try {
+      await widget.provider.saveKeyResult(kr);
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      _isSaving = false;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to save key result: $e')),
+        );
+      }
+    }
   }
 
   void _delete() async {
@@ -828,8 +864,17 @@ class _KeyResultFormSheetState extends State<KeyResultFormSheet> {
             style: ElevatedButton.styleFrom(backgroundColor: AppTheme.okrOffTrack),
             onPressed: () async {
               Navigator.pop(ctx);
-              await widget.provider.deleteKeyResult(krId);
-              if (mounted) Navigator.pop(context);
+              final messenger = ScaffoldMessenger.of(context);
+              try {
+                await widget.provider.deleteKeyResult(krId);
+                if (mounted) Navigator.pop(context);
+              } catch (e) {
+                if (messenger.mounted) {
+                  messenger.showSnackBar(
+                    SnackBar(content: Text('Failed to delete key result: $e')),
+                  );
+                }
+              }
             },
             child: const Text('Delete'),
           ),
@@ -1144,7 +1189,16 @@ class OkrScreen extends StatelessWidget {
                                     icon: const Icon(Icons.delete_outline,
                                         color: AppTheme.okrOffTrack),
                                     onPressed: () async {
-                                      await provider.deleteCycle(cId);
+                                      final messenger = ScaffoldMessenger.of(context);
+                                      try {
+                                        await provider.deleteCycle(cId);
+                                      } catch (e) {
+                                        if (messenger.mounted) {
+                                          messenger.showSnackBar(
+                                            SnackBar(content: Text('Cannot delete cycle: $e')),
+                                          );
+                                        }
+                                      }
                                     },
                                   )
                                 : null,
@@ -1169,8 +1223,17 @@ class OkrScreen extends StatelessWidget {
                             icon: const Icon(Icons.add_circle_outline, size: 18),
                             label: const Text('+ Add Next Month'),
                             onPressed: () async {
-                              await provider.createNextCycle();
-                              if (ctx.mounted) Navigator.pop(ctx);
+                              final messenger = ScaffoldMessenger.of(context);
+                              try {
+                                await provider.createNextCycle();
+                                if (ctx.mounted) Navigator.pop(ctx);
+                              } catch (e) {
+                                if (messenger.mounted) {
+                                  messenger.showSnackBar(
+                                    SnackBar(content: Text('Failed to create cycle: $e')),
+                                  );
+                                }
+                              }
                             },
                           ),
                         ),
@@ -1185,8 +1248,17 @@ class OkrScreen extends StatelessWidget {
                             label: const Text('📋 Clone Current Cycle'),
                             onPressed: canClone
                                 ? () async {
-                                    await provider.cloneActiveCycle();
-                                    if (ctx.mounted) Navigator.pop(ctx);
+                                    final messenger = ScaffoldMessenger.of(context);
+                                    try {
+                                      await provider.cloneActiveCycle();
+                                      if (ctx.mounted) Navigator.pop(ctx);
+                                    } catch (e) {
+                                      if (messenger.mounted) {
+                                        messenger.showSnackBar(
+                                          SnackBar(content: Text('Failed to clone cycle: $e')),
+                                        );
+                                      }
+                                    }
                                   }
                                 : null,
                           ),
@@ -1221,7 +1293,18 @@ class OkrScreen extends StatelessWidget {
                 const Text('No cycles created yet.'),
                 const SizedBox(height: 12),
                 ElevatedButton(
-                  onPressed: () => provider.createNextCycle(),
+                  onPressed: () {
+                    final messenger = ScaffoldMessenger.of(context);
+                    unawaited(
+                      provider.createNextCycle().catchError((Object e) {
+                        if (messenger.mounted) {
+                          messenger.showSnackBar(
+                            SnackBar(content: Text('Failed to create cycle: $e')),
+                          );
+                        }
+                      }),
+                    );
+                  },
                   child: const Text('Create First Cycle'),
                 ),
               ],

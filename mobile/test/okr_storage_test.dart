@@ -1,9 +1,10 @@
 import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
-import 'package:myokr_mobile/src/rust/frb_generated.dart';
 import 'package:myokr_mobile/src/okr_storage.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+
+import 'helpers/ffi_test_helper.dart';
 
 class _CountingPathProvider extends PathProviderPlatform {
   _CountingPathProvider(this.documentsPath);
@@ -20,17 +21,14 @@ class _CountingPathProvider extends PathProviderPlatform {
 
 void main() {
   setUpAll(() async {
-    await RustLib.init(
-      externalLibrary: Platform.isMacOS 
-        ? ExternalLibrary.open('rust/target/debug/librust_lib_myokr_mobile.dylib')
-        : null,
-    );
+    await initRustLibForTest();
   });
 
   test('OkrStorage CRUD and defensive normalization tests', () async {
     final tempDir = await Directory.systemTemp.createTemp('okr_test');
     addTearDown(() => tempDir.delete(recursive: true));
     final storage = OkrStorage(testDirectory: tempDir);
+    addTearDown(storage.store.dispose);
 
     // 1. Initial state should be empty
     final initialCycles = await storage.loadCycles();
@@ -43,7 +41,7 @@ void main() {
       'month': 5,
       'year': 2026,
       'isActive': true,
-      'createdAt': '2026-06-23T00:00:00.000Z'
+      'createdAt': '2026-06-23T00:00:00.000Z',
     };
     await storage.saveCycles([newCycle]);
 
@@ -80,12 +78,12 @@ void main() {
         'weekStartDate': '2026-05-04',
         'weekEndDate': '2026-05-10',
         'cycleId': 'cycle-1',
-        'entries': [],
+        'entries': <dynamic>[],
         'pomodoroStats': {
           'totalPomodoros': 10,
           'totalFocusMinutes': 250,
           'tasksCompleted': 3,
-          'pomodorosByKeyResult': {},
+          'pomodorosByKeyResult': <String, dynamic>{},
         },
       }
     ];
@@ -107,10 +105,12 @@ void main() {
     addTearDown(() => PathProviderPlatform.instance = original);
     _CountingPathProvider.resolveCount = 0;
 
-    // No testDirectory — exercises the real resolution path.
+    // No testDirectory — exercises the real resolution path with valid CRDT ops.
     final storage = OkrStorage();
-    await storage.saveAutomergeBinary(Uint8List.fromList([1, 2, 3]));
-    await storage.getAutomergeBinary();
+    addTearDown(storage.store.dispose);
+    await storage.ensureCycleForMonth(5, 2026, requestedId: 'c-cache-1');
+    final bin = await storage.getAutomergeBinary();
+    expect(bin, isNotEmpty);
 
     expect(_CountingPathProvider.resolveCount, 1);
   });
@@ -125,9 +125,9 @@ void main() {
     _CountingPathProvider.resolveCount = 0;
 
     final storage = OkrStorage();
-    // Both start before either await completes.
+    addTearDown(storage.store.dispose);
     await Future.wait([
-      storage.saveAutomergeBinary(Uint8List.fromList([1, 2, 3])),
+      storage.ensureCycleForMonth(5, 2026, requestedId: 'c-cache-2'),
       storage.getAutomergeBinary(),
     ]);
 

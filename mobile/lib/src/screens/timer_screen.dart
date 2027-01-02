@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:myokr_mobile/src/providers/storage_provider.dart';
+import 'package:myokr_mobile/src/task_id.dart';
 import 'package:myokr_mobile/src/widgets/timer_ring.dart';
 import 'package:myokr_mobile/src/theme.dart';
 import 'package:myokr_mobile/src/widgets/task_details_sheet.dart';
@@ -76,10 +77,10 @@ class _TimerScreenState extends State<TimerScreen> with SingleTickerProviderStat
   }
 
   void _toggleTimer() {
-    final activeTaskId = widget.provider.activeTaskId;
+    final activeTaskId = nonBlankId(widget.provider.activeTaskId);
     final activeTask = activeTaskId != null
         ? widget.provider.tasks.firstWhere(
-            (t) => t['id'] == activeTaskId,
+            (t) => nonBlankId(t['id']) == activeTaskId,
             orElse: () => <String, dynamic>{},
           )
         : null;
@@ -132,10 +133,10 @@ class _TimerScreenState extends State<TimerScreen> with SingleTickerProviderStat
       final isLongBreak = _completedPomos % pomosBeforeLong == 0;
       
       // Update active task focus counts
-      final activeId = widget.provider.activeTaskId;
+      final activeId = nonBlankId(widget.provider.activeTaskId);
       if (activeId != null) {
         final updatedTasks = widget.provider.tasks.map((t) {
-          if (t['id'] == activeId) {
+          if (nonBlankId(t['id']) == activeId) {
             final updated = Map<String, dynamic>.from(t);
             updated['completedPomodoros'] = ((updated['completedPomodoros'] as num?)?.toInt() ?? 0) + 1;
             return updated;
@@ -256,10 +257,10 @@ class _TimerScreenState extends State<TimerScreen> with SingleTickerProviderStat
                 : _sessionType == 'shortBreak' ? 'Short Break' 
                 : 'Long Break';
 
-    final activeTaskId = widget.provider.activeTaskId;
+    final activeTaskId = nonBlankId(widget.provider.activeTaskId);
     final activeTask = activeTaskId != null
         ? widget.provider.tasks.firstWhere(
-            (t) => t['id'] == activeTaskId,
+            (t) => nonBlankId(t['id']) == activeTaskId,
             orElse: () => <String, dynamic>{},
           )
         : null;
@@ -474,14 +475,24 @@ class _TimerScreenState extends State<TimerScreen> with SingleTickerProviderStat
                     children: [
                       IconButton(
                         icon: Icon(
-                          activeTaskId == task['id'] ? Icons.play_circle_filled : Icons.play_circle_outline,
-                          color: activeTaskId == task['id'] ? AppTheme.accentCyan : AppTheme.textSecondary,
+                          (activeTaskId != null &&
+                                  activeTaskId.trim().isNotEmpty &&
+                                  activeTaskId == task['id'])
+                              ? Icons.play_circle_filled
+                              : Icons.play_circle_outline,
+                          color: (activeTaskId != null &&
+                                  activeTaskId.trim().isNotEmpty &&
+                                  activeTaskId == task['id'])
+                              ? AppTheme.accentCyan
+                              : AppTheme.textSecondary,
                         ),
                         onPressed: () {
                           // Fire-and-forget: navigation is the UX intent, a
                           // persistence failure must not block it (ticket 23).
                           unawaited(
-                            widget.provider.setActiveTaskId(task['id']).catchError((Object e) {
+                            widget.provider
+                                .setActiveTaskId(nonBlankId(task['id']))
+                                .catchError((Object e) {
                               debugPrint('setActiveTaskId failed: $e');
                             }),
                           );
@@ -537,11 +548,14 @@ class _TimerScreenState extends State<TimerScreen> with SingleTickerProviderStat
   }
 
   Future<void> _toggleTaskCompletion(int index, bool isCompleted) async {
-    final updatedTasks = List<Map<String, dynamic>>.from(widget.provider.tasks);
+    final updatedTasks =
+        widget.provider.tasks.map((t) => Map<String, dynamic>.from(t)).toList();
     updatedTasks[index]['completed'] = isCompleted;
 
-    final taskId = updatedTasks[index]['id'];
-    if (isCompleted && widget.provider.activeTaskId == taskId) {
+    final taskId = nonBlankId(updatedTasks[index]['id']);
+    if (isCompleted &&
+        taskId != null &&
+        nonBlankId(widget.provider.activeTaskId) == taskId) {
       unawaited(
         widget.provider.setActiveTaskId(null).catchError((Object e) {
           debugPrint('setActiveTaskId failed: $e');
@@ -562,7 +576,9 @@ class _TimerScreenState extends State<TimerScreen> with SingleTickerProviderStat
 
   Future<void> _deleteTask(int index) async {
     final task = widget.provider.tasks[index];
-    if (widget.provider.activeTaskId == task['id']) {
+    final taskId = nonBlankId(task['id']);
+    if (taskId != null &&
+        nonBlankId(widget.provider.activeTaskId) == taskId) {
       unawaited(
         widget.provider.setActiveTaskId(null).catchError((Object e) {
           debugPrint('setActiveTaskId failed: $e');

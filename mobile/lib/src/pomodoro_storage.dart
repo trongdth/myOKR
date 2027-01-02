@@ -11,7 +11,7 @@ const String _kTimerStatePrefKey = 'myokr_timer_state';
 const String _kTimerStateMigratedKey = 'myokr_timer_state_migrated';
 
 class PomodoroStorage extends OkrStorage {
-  PomodoroStorage({super.testDirectory});
+  PomodoroStorage({super.testDirectory, super.store});
 
   static const defaultSettings = {
     'focusDuration': 25,
@@ -23,8 +23,6 @@ class PomodoroStorage extends OkrStorage {
   };
 
   // --- Settings ---
-  // Normalized on load (bounds clamped, booleans defaulted, focusMusicEnabled
-  // preserved/injected). Mirrors desktop loadSettings: try/catch → defaults.
   Future<Map<String, dynamic>> loadSettings() async {
     try {
       return normalizeSettings(await getProperty('settings'));
@@ -33,46 +31,15 @@ class PomodoroStorage extends OkrStorage {
     }
   }
 
-  // Read-modify-write (ADR-0004): merge the changed settings onto the RAW doc
-  // object, never a wholesale replace. normalizeSettings builds a fixed-shape map,
-  // so loading through it would drop unknown sibling keys the other app wrote;
-  // reading the raw value here is what lets a future field (desktop's
-  // focusMusicEnabled today, anything either app adds tomorrow) survive a mobile
-  // save and reach the other device on the next sync.
+  /// Field-level in-place settings patch (ADR-0004 & Rule 11), preserving any
+  /// unknown sibling keys written by Desktop.
   Future<void> saveSettings(Map<String, dynamic> settings) async {
-    final merged = Map<String, dynamic>.from(await _loadRawSettings())
-      ..addAll(settings);
-    await saveProperty('settings', merged);
+    await store.patchSettingsFields(settings);
   }
 
-  // Wholesale wipe used by "Clear All Data". Distinct from saveSettings({}),
-  // which under read-modify-write semantics means "change nothing". Mirrors
-  // clearTimerState.
+  /// Wholesale wipe used by "Clear All Data" (distinct from `saveSettings({})`).
   Future<void> clearSettings() async {
     await saveProperty('settings', null);
-  }
-
-  // The raw (un-normalized) doc settings, or an empty map when absent/hostile.
-  // Only String keys are carried (JSON object keys are always strings); a
-  // defensive copy that mirrors normalizeTask, so a malformed merge can't crash
-  // the write path.
-  Future<Map<String, dynamic>> _loadRawSettings() async {
-    try {
-      final raw = await getProperty('settings');
-      if (raw is Map) {
-        final result = <String, dynamic>{};
-        for (final entry in raw.entries) {
-          if (entry.key is String) {
-            result[entry.key as String] = entry.value;
-          }
-        }
-        return result;
-      }
-    } catch (_) {
-      // Absent or unreadable → treat as empty; the merge then writes only the
-      // caller's settings.
-    }
-    return <String, dynamic>{};
   }
 
   // --- Tasks ---
@@ -93,6 +60,59 @@ class PomodoroStorage extends OkrStorage {
     await saveProperty('tasks', tasks);
   }
 
+  Future<bool> appendTask(Map<String, dynamic> task) => store.appendTask(task);
+
+  Future<Map<String, dynamic>> createTaskInPlace(
+    Map<String, dynamic> input, {
+    String? nowIso,
+  }) =>
+      store.createTaskInPlace(input, nowIso: nowIso);
+
+  Future<Map<String, dynamic>> updateTaskInPlace(
+    String taskId,
+    Map<String, dynamic> patch, {
+    String? expectedUpdatedAt,
+    String? nowIso,
+  }) =>
+      store.updateTaskInPlace(
+        taskId,
+        patch,
+        expectedUpdatedAt: expectedUpdatedAt,
+        nowIso: nowIso,
+      );
+
+  Future<bool> applyTasksDiffInPlace(
+    String prevTasksJson,
+    List<Map<String, dynamic>> nextTasks,
+  ) =>
+      store.applyTasksDiffInPlace(prevTasksJson, nextTasks);
+
+  Future<bool> toggleTasksCompletionInPlace(
+    List<String> taskIds,
+    bool completed, {
+    String? nowIso,
+  }) =>
+      store.toggleTasksCompletionInPlace(taskIds, completed, nowIso: nowIso);
+
+  Future<Map<String, dynamic>> deleteTaskInPlace(
+    String taskId, {
+    bool refuseWithHistory = true,
+  }) =>
+      store.deleteTaskInPlace(taskId, refuseWithHistory: refuseWithHistory);
+
+  Future<Map<String, dynamic>> assignTaskKeyResultsInPlace(
+    Map<String, String> assignments, {
+    String? onlyUnlinkedForCycleId,
+    bool strict = false,
+    String? nowIso,
+  }) =>
+      store.assignTaskKeyResultsInPlace(
+        assignments,
+        onlyUnlinkedForCycleId: onlyUnlinkedForCycleId,
+        strict: strict,
+        nowIso: nowIso,
+      );
+
   // --- History ---
   Future<List<Map<String, dynamic>>> loadHistory() async {
     try {
@@ -111,42 +131,66 @@ class PomodoroStorage extends OkrStorage {
     await saveProperty('history', history);
   }
 
+  Future<Map<String, dynamic>> completePomodoroAtomic({
+    String? taskId,
+    required Map<String, dynamic> session,
+    required String dateKey,
+    required int focusMinutes,
+    String? nowIso,
+  }) =>
+      store.completePomodoroAtomic(
+        taskId: taskId,
+        session: session,
+        dateKey: dateKey,
+        focusMinutes: focusMinutes,
+        nowIso: nowIso,
+      );
+
+  Future<bool> recordSessionInHistory({
+    required Map<String, dynamic> session,
+    required String dateKey,
+    required int focusMinutes,
+  }) =>
+      store.recordSessionInHistory(
+        session: session,
+        dateKey: dateKey,
+        focusMinutes: focusMinutes,
+      );
+
   // --- Timer State (device-local, ADR-0002) ---
-  // The running timer's ephemeral state lives in shared_preferences (mobile's
-  // localStorage analog), NOT the synced Automerge doc, so a focus session
-  // started on one device never appears as a running timer on the other. A
-  // one-time migration adopts any timerState the doc still carries from the old
-  // app version; the doc key is deliberately left in place (not deleted) because
-  // deleting it would itself be a doc mutation that syncs, for no functional
-  // gain. Both apps ignore doc.timerState; completed sessions still record to
-  // shared history exactly as before.
-  Future<Map<String, dynamic>?> loadTimerState() async {
+  Future<Map<String, dynamic>?> loadTimerState({
+    Object? docTimerState,
+    bool hasDocTimerState = false,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_kTimerStatePrefKey);
     if (raw != null) {
       try {
         return normalizeTimerState(jsonDecode(raw));
       } catch (_) {
-        // Corrupt device-local state — discard rather than crash; the timer reads
-        // as "not running". Mirrors the try/catch every other load path in this
-        // file applies to untrusted bytes. The doc is never touched (ADR-0002).
         await prefs.remove(_kTimerStatePrefKey);
         return null;
       }
     }
-    // Device storage empty — one-time migration from the doc (read-once).
+    // Device storage empty — one-time read-only migration from the doc.
+    // Never writes to Automerge or flips hasPersistedDoc.
     if (!(prefs.getBool(_kTimerStateMigratedKey) ?? false)) {
       Map<String, dynamic>? fromDoc;
       try {
-        fromDoc = normalizeTimerState(await getProperty('timerState'));
+        final source =
+            hasDocTimerState ? docTimerState : await getProperty('timerState');
+        fromDoc = normalizeTimerState(source);
       } catch (_) {
         fromDoc = null;
       }
-      if (fromDoc != null) {
-        await prefs.setString(_kTimerStatePrefKey, jsonEncode(fromDoc));
+      try {
+        if (fromDoc != null) {
+          await prefs.setString(_kTimerStatePrefKey, jsonEncode(fromDoc));
+        }
+        await prefs.setBool(_kTimerStateMigratedKey, true);
+      } catch (_) {
+        // Rule 8: a failed preference write must not crash the load flow.
       }
-      // Set the flag AFTER the value write so a failed write retries next load.
-      await prefs.setBool(_kTimerStateMigratedKey, true);
       return fromDoc;
     }
     return null;
@@ -155,7 +199,6 @@ class PomodoroStorage extends OkrStorage {
   Future<void> saveTimerState(Map<String, dynamic> state) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kTimerStatePrefKey, jsonEncode(state));
-    // Any write marks us past migration, so the doc is never re-read afterwards.
     await prefs.setBool(_kTimerStateMigratedKey, true);
   }
 

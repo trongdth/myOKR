@@ -1,5 +1,6 @@
 // OKR storage helpers — Automerge persistence + UI wrappers
 
+import { storeShownIds, withShownIds } from './legacy-ids';
 import {
   getAutomergeDoc,
   plainId,
@@ -569,7 +570,7 @@ export async function deleteObjectiveInPlace(
   const clearTaskLinks = opts.clearTaskLinks !== false;
   let result = { deleted: false, objectiveId: '', deletedKrIds: [] as string[], clearedTaskIds: [] as string[] };
 
-  await updateAutomergeDocWithDeadline('Delete objective', (d) => {
+  await updateAutomergeDocWithDeadline('Delete objective', (d, before) => {
     if (!Array.isArray(d.objectives)) {
       throw new WriteValidationError(`Objective not found: ${objectiveId}`, 'NOT_FOUND');
     }
@@ -605,6 +606,7 @@ export async function deleteObjectiveInPlace(
 
     const clearedTaskIds: string[] = [];
     if (clearTaskLinks && krIdSet.size > 0 && Array.isArray(d.tasks)) {
+      storeShownIds(d.tasks, before.tasks);
       for (const rawTask of d.tasks) {
         const t = rawTask as unknown as Record<string, unknown> | null;
         if (!t) continue;
@@ -785,7 +787,7 @@ export async function deleteKeyResultInPlace(
   const clearTaskLinks = opts.clearTaskLinks !== false;
   let result = { deleted: false, keyResultId: '', clearedTaskIds: [] as string[] };
 
-  await updateAutomergeDocWithDeadline('Delete key result', (d) => {
+  await updateAutomergeDocWithDeadline('Delete key result', (d, before) => {
     if (!Array.isArray(d.keyResults)) {
       throw new WriteValidationError(`Key result not found: ${krId}`, 'NOT_FOUND');
     }
@@ -798,6 +800,7 @@ export async function deleteKeyResultInPlace(
 
     const clearedTaskIds: string[] = [];
     if (clearTaskLinks && Array.isArray(d.tasks)) {
+      storeShownIds(d.tasks, before.tasks);
       for (const rawTask of d.tasks) {
         const t = rawTask as unknown as Record<string, unknown> | null;
         if (!t) continue;
@@ -1137,13 +1140,13 @@ export async function upsertReviewDraftInPlace(
   const previousSunday = addDaysStr(input.weekStart, -1);
   let savedOut: WeeklyReview | null = null;
 
-  await updateAutomergeDocWithDeadline('Save weekly review draft', (d) => {
+  await updateAutomergeDocWithDeadline('Save weekly review draft', (d, before) => {
     if (!Array.isArray(d.reviews)) d.reviews = [];
     const cycles = storedCycles(d);
     const objectives = storedObjectives(d);
     const keyResults = storedKeyResults(d);
-    const tasks: PomodoroTask[] = Array.isArray(d.tasks)
-      ? d.tasks.map((t, i) => normalizeTaskCore(t, { index: i })).filter((t): t is PomodoroTask => t !== null)
+    const tasks: PomodoroTask[] = Array.isArray(before.tasks)
+      ? withShownIds(before.tasks).map((t, i) => normalizeTaskCore(t, { index: i })).filter((t): t is PomodoroTask => t !== null)
       : [];
     const rawHistory = Array.isArray(d.history)
       ? d.history.map((h) => normalizeDailyRecordCore(h)).filter((h): h is DailyRecord => h !== null)

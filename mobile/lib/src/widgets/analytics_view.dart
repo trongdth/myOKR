@@ -6,22 +6,44 @@ import 'package:myokr_mobile/src/providers/storage_provider.dart';
 import 'package:myokr_mobile/src/theme.dart';
 import 'package:myokr_mobile/src/widgets/myokr_card.dart';
 
-/// Parses and validates an import payload, converting every section to its
-/// typed form BEFORE any write — a bad entry in one list must not leave
-/// earlier sections already persisted (ticket 19). Throws on the first
-/// invalid section (TypeError from the casts, or FormatException from
-/// jsonDecode).
+const Set<String> _kValidWalkthroughStates = {
+  'not_seen',
+  'seen',
+  'dismissed',
+};
+
+/// Parses and validates an import payload across all 9 synced root keys,
+/// converting every section to its typed form BEFORE any write — a bad entry
+/// in one list must not leave earlier sections already persisted (ticket 19).
+/// Throws on the first invalid section (TypeError from casts, or
+/// FormatException from jsonDecode / invalid enum).
 Map<String, dynamic> parseImportPayload(String text) {
   final data = jsonDecode(text) as Map<String, dynamic>;
   final parsed = <String, dynamic>{};
   if (data['settings'] != null) {
     parsed['settings'] = Map<String, dynamic>.from(data['settings'] as Map);
   }
-  for (final key in ['tasks', 'history', 'cycles', 'objectives', 'keyResults']) {
+  for (final key in [
+    'tasks',
+    'history',
+    'cycles',
+    'objectives',
+    'keyResults',
+    'reviews',
+    'habits',
+  ]) {
     if (data[key] != null) {
       parsed[key] = List<Map<String, dynamic>>.from(
-          (data[key] as List).map((e) => Map<String, dynamic>.from(e as Map)));
+        (data[key] as List).map((e) => Map<String, dynamic>.from(e as Map)),
+      );
     }
+  }
+  if (data['walkthroughState'] != null) {
+    final ws = data['walkthroughState'] as String;
+    if (!_kValidWalkthroughStates.contains(ws)) {
+      throw FormatException('Invalid walkthroughState: $ws');
+    }
+    parsed['walkthroughState'] = ws;
   }
   return parsed;
 }
@@ -40,7 +62,7 @@ class AnalyticsView extends StatelessWidget {
 
   void _exportData(BuildContext context) {
     try {
-      final data = {
+      final data = <String, dynamic>{
         'settings': provider.settings,
         'tasks': provider.tasks,
         'history': provider.history,
@@ -48,6 +70,9 @@ class AnalyticsView extends StatelessWidget {
         'objectives': provider.objectives,
         'keyResults': provider.keyResults,
         'reviews': provider.reviews,
+        'habits': provider.habits,
+        if (provider.walkthroughState != null)
+          'walkthroughState': provider.walkthroughState,
         'exportedAt': DateTime.now().toIso8601String(),
       };
       final jsonStr = const JsonEncoder.withIndent('  ').convert(data);
@@ -70,149 +95,74 @@ class AnalyticsView extends StatelessWidget {
   }
 
   void _importData(BuildContext context) {
-    final controller = TextEditingController();
-    showDialog(
+    final messenger = ScaffoldMessenger.of(context);
+    showDialog<void>(
       context: context,
-      builder: (ctx) {
-        return AlertDialog(
-          backgroundColor: AppTheme.bgSecondary,
-          title: const Text('Import JSON Data', style: TextStyle(color: AppTheme.textPrimary)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'Paste the JSON data that you exported previously below:',
-                style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: controller,
-                maxLines: 8,
-                style: const TextStyle(color: AppTheme.textPrimary, fontSize: 12),
-                decoration: const InputDecoration(
-                  hintText: 'Paste JSON here...',
-                  hintStyle: TextStyle(color: AppTheme.textMuted),
-                  border: OutlineInputBorder(
-                    borderSide: BorderSide(color: AppTheme.borderColor),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel', style: TextStyle(color: AppTheme.textSecondary)),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                final text = controller.text.trim();
-                if (text.isEmpty) return;
-                final messenger = ScaffoldMessenger.of(context);
-
-                try {
-                  // Validate EVERY section before writing any of them — a
-                  // bad entry must not leave earlier sections persisted.
-                  final parsed = parseImportPayload(text);
-
-                  if (parsed['settings'] != null) {
-                    await provider.saveSettings(parsed['settings'] as Map<String, dynamic>);
-                  }
-                  if (parsed['tasks'] != null) {
-                    await provider.saveTasks(parsed['tasks'] as List<Map<String, dynamic>>);
-                  }
-                  if (parsed['history'] != null) {
-                    provider.history = parsed['history'] as List<Map<String, dynamic>>;
-                    await provider.pomodoroStorage.saveHistory(provider.history);
-                  }
-                  if (parsed['cycles'] != null) {
-                    provider.cycles = parsed['cycles'] as List<Map<String, dynamic>>;
-                    await provider.okrStorage.saveCycles(provider.cycles);
-                  }
-                  if (parsed['objectives'] != null) {
-                    await provider.saveObjectives(parsed['objectives'] as List<Map<String, dynamic>>);
-                  }
-                  if (parsed['keyResults'] != null) {
-                    await provider.saveKeyResults(parsed['keyResults'] as List<Map<String, dynamic>>);
-                  }
-
-                  // Force a reload
-                  await provider.loadAllData();
-
-                  if (ctx.mounted) {
-                    Navigator.pop(ctx);
-                    messenger.showSnackBar(
-                      const SnackBar(
-                        content: Text('Data imported successfully!'),
-                        backgroundColor: AppTheme.accentEmerald,
-                      ),
-                    );
-                  }
-                } catch (e) {
-                  messenger.showSnackBar(
-                    SnackBar(
-                      content: Text('Invalid JSON structure: $e'),
-                      backgroundColor: AppTheme.okrOffTrack,
-                    ),
-                  );
-                }
-              },
-              style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accentCyan),
-              child: const Text('Import'),
-            ),
-          ],
-        );
-      },
+      builder: (ctx) => _ImportJsonDialog(
+        provider: provider,
+        messenger: messenger,
+      ),
     );
   }
 
   void _clearData(BuildContext context) {
     final messenger = ScaffoldMessenger.of(context);
-    showDialog(
+    var isClearing = false;
+    showDialog<void>(
       context: context,
       builder: (ctx) {
-        return AlertDialog(
-          backgroundColor: AppTheme.bgSecondary,
-          title: const Text('Clear All Data?', style: TextStyle(color: AppTheme.okrOffTrack)),
-          content: const Text(
-            'This will permanently delete all tasks, history, settings, and OKRs. This action cannot be undone.',
-            style: TextStyle(color: AppTheme.textSecondary),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel', style: TextStyle(color: AppTheme.textSecondary)),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                // Clear state. clearSettings wholesale-wipes (saveSettings({}) now
-                // means "change nothing" under read-modify-write). ADR-0004.
-                await provider.pomodoroStorage.clearSettings();
-                await provider.saveTasks([]);
-                provider.history = [];
-                await provider.pomodoroStorage.saveHistory([]);
-                provider.cycles = [];
-                await provider.okrStorage.saveCycles([]);
-                await provider.saveObjectives([]);
-                await provider.saveKeyResults([]);
-                await provider.pomodoroStorage.clearTimerState();
-
-                await provider.loadAllData();
-
-                if (ctx.mounted) {
-                  Navigator.pop(ctx);
-                  messenger.showSnackBar(
-                    const SnackBar(
-                      content: Text('All data cleared successfully.'),
-                      backgroundColor: AppTheme.textSecondary,
-                    ),
-                  );
-                }
-              },
-              style: ElevatedButton.styleFrom(backgroundColor: AppTheme.okrOffTrack),
-              child: const Text('Delete Everything'),
-            ),
-          ],
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              backgroundColor: AppTheme.bgSecondary,
+              title: const Text('Clear All Data?', style: TextStyle(color: AppTheme.okrOffTrack)),
+              content: const Text(
+                'This will permanently delete all tasks, history, settings, habits, reviews, and OKRs. This action cannot be undone.',
+                style: TextStyle(color: AppTheme.textSecondary),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Cancel', style: TextStyle(color: AppTheme.textSecondary)),
+                ),
+                ElevatedButton(
+                  onPressed: isClearing
+                      ? null
+                      : () async {
+                          setDialogState(() => isClearing = true);
+                          try {
+                            await provider.clearAllData();
+                            if (ctx.mounted) {
+                              Navigator.pop(ctx);
+                            }
+                            if (messenger.mounted) {
+                              messenger.showSnackBar(
+                                const SnackBar(
+                                  content: Text('All data cleared successfully.'),
+                                  backgroundColor: AppTheme.textSecondary,
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            if (ctx.mounted) {
+                              setDialogState(() => isClearing = false);
+                            }
+                            if (messenger.mounted) {
+                              messenger.showSnackBar(
+                                SnackBar(
+                                  content: Text('Failed to clear data: $e'),
+                                  backgroundColor: AppTheme.okrOffTrack,
+                                ),
+                              );
+                            }
+                          }
+                        },
+                  style: ElevatedButton.styleFrom(backgroundColor: AppTheme.okrOffTrack),
+                  child: const Text('Delete Everything'),
+                ),
+              ],
+            );
+          },
         );
       },
     );
@@ -548,6 +498,114 @@ class AnalyticsView extends StatelessWidget {
         color: color,
         borderRadius: BorderRadius.circular(2),
       ),
+    );
+  }
+}
+
+class _ImportJsonDialog extends StatefulWidget {
+  final StorageProvider provider;
+  final ScaffoldMessengerState messenger;
+
+  const _ImportJsonDialog({
+    required this.provider,
+    required this.messenger,
+  });
+
+  @override
+  State<_ImportJsonDialog> createState() => _ImportJsonDialogState();
+}
+
+class _ImportJsonDialogState extends State<_ImportJsonDialog> {
+  final TextEditingController _controller = TextEditingController();
+  bool _isImporting = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleImport() async {
+    final text = _controller.text.trim();
+    if (text.isEmpty || _isImporting) return;
+
+    setState(() => _isImporting = true);
+    try {
+      // Validate EVERY section before writing any of them — a bad entry
+      // must not leave earlier sections persisted (ticket 19).
+      final parsed = parseImportPayload(text);
+      await widget.provider.replaceAllData(parsed, clearMissing: false);
+
+      if (mounted) {
+        Navigator.pop(context);
+      }
+      if (widget.messenger.mounted) {
+        widget.messenger.showSnackBar(
+          const SnackBar(
+            content: Text('Data imported successfully!'),
+            backgroundColor: AppTheme.accentEmerald,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isImporting = false);
+      }
+      if (widget.messenger.mounted) {
+        widget.messenger.showSnackBar(
+          SnackBar(
+            content: Text('Invalid JSON structure: $e'),
+            backgroundColor: AppTheme.okrOffTrack,
+          ),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppTheme.bgSecondary,
+      title: const Text(
+        'Import JSON Data',
+        style: TextStyle(color: AppTheme.textPrimary),
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text(
+            'Paste the JSON data that you exported previously below:',
+            style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _controller,
+            maxLines: 8,
+            style: const TextStyle(color: AppTheme.textPrimary, fontSize: 12),
+            decoration: const InputDecoration(
+              hintText: 'Paste JSON here...',
+              hintStyle: TextStyle(color: AppTheme.textMuted),
+              border: OutlineInputBorder(
+                borderSide: BorderSide(color: AppTheme.borderColor),
+              ),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text(
+            'Cancel',
+            style: TextStyle(color: AppTheme.textSecondary),
+          ),
+        ),
+        ElevatedButton(
+          onPressed: _isImporting ? null : _handleImport,
+          style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accentCyan),
+          child: const Text('Import'),
+        ),
+      ],
     );
   }
 }

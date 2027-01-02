@@ -2,8 +2,23 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:myokr_mobile/src/providers/storage_provider.dart';
+import 'package:myokr_mobile/src/task_id.dart';
+import 'package:myokr_mobile/src/task_patch.dart';
 import 'package:myokr_mobile/src/theme.dart';
 
+String _textOf(Map<String, dynamic> task, String key) =>
+    task[key] is String ? task[key] as String : '';
+
+int? _intOf(Object? value) => value is num ? value.toInt() : null;
+
+/// When a comment was written; the epoch for one that does not say.
+DateTime _writtenAt(Map<String, dynamic> comment) =>
+    DateTime.tryParse(_textOf(comment, 'createdAt')) ??
+    DateTime.fromMillisecondsSinceEpoch(0);
+
+/// Shows one task and edits it. It reads the task the provider holds, so what
+/// sync or another screen changes appears here, and every control writes only
+/// what the user changed with it.
 class TaskDetailsSheet extends StatefulWidget {
   final Map<String, dynamic> task;
   final StorageProvider provider;
@@ -19,62 +34,50 @@ class TaskDetailsSheet extends StatefulWidget {
 }
 
 class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
-  late TextEditingController _titleController;
-  late TextEditingController _descController;
-  late TextEditingController _todoController;
-  late TextEditingController _commentController;
+  late final TextEditingController _titleController;
+  late final TextEditingController _descController;
+  final _todoController = TextEditingController();
+  final _commentController = TextEditingController();
+  late final String? _taskId = nonBlankId(widget.task['id']);
 
   bool _isEditingDesc = false;
-  late String _category;
-  String? _keyResultId;
-
-  // Title keystrokes are debounced — saving the whole task list per keypress
-  // was a full persistence per character (ticket 15).
-  Timer? _titleSaveDebounce;
-  bool _titleDirty = false;
-
-  late List<Map<String, dynamic>> _todos;
-  late List<Map<String, dynamic>> _comments;
-
-  late int _estimatedPomodoros;
-  late int _completedPomodoros;
-  late int _weeklyPomodoroPlan;
   bool _editingWeeklyPlan = false;
-  bool _weeklyPlanEdited = false;
+
+  // Title keystrokes are debounced — saving per keypress was a full
+  // persistence per character (ticket 15).
+  Timer? _titleSaveDebounce;
+
+  // A text field the user has typed in keeps what they typed until it is
+  // saved; until then it follows the stored task.
+  bool _titleDirty = false;
+  bool _descDirty = false;
+
+  // The stored value each field showed when typing in it began: a draft that
+  // reads the same is no change of the user's, whatever is stored by now.
+  late String _titleBase;
+  late String _descBase;
+
+  /// The task as the provider holds it now, or `null` once it is gone.
+  Map<String, dynamic>? get _task => _taskId == null
+      ? null
+      : widget.provider.tasks.where((t) => t['id'] == _taskId).firstOrNull;
 
   @override
   void initState() {
     super.initState();
-    _titleController = TextEditingController(text: widget.task['title'] ?? '');
-    _descController = TextEditingController(text: widget.task['description'] ?? '');
-    _todoController = TextEditingController();
-    _commentController = TextEditingController();
-
-    _category = widget.task['category'] ?? 'do';
-    _keyResultId = widget.task['keyResultId'];
-    _estimatedPomodoros = (widget.task['estimatedPomodoros'] as num?)?.toInt() ?? 1;
-    _completedPomodoros = (widget.task['completedPomodoros'] as num?)?.toInt() ?? 0;
-    // as num → toInt: the normalizer preserves non-integer finite values, and
-    // a direct `as int?` would throw on a fractional plan from foreign data.
-    _weeklyPomodoroPlan =
-        (widget.task['weeklyPomodoroPlan'] as num?)?.toInt() ?? _estimatedPomodoros;
-
-    _todos = List<Map<String, dynamic>>.from(
-      (widget.task['todos'] as List?)?.map((item) => Map<String, dynamic>.from(item)) ?? [],
-    );
-    _comments = List<Map<String, dynamic>>.from(
-      (widget.task['comments'] as List?)?.map((item) => Map<String, dynamic>.from(item)) ?? [],
-    );
+    final task = _task ?? widget.task;
+    _titleBase = _textOf(task, 'title');
+    _descBase = _textOf(task, 'description');
+    _titleController = TextEditingController(text: _titleBase);
+    _descController = TextEditingController(text: _descBase);
+    widget.provider.addListener(_onProviderChanged);
   }
 
   @override
   void dispose() {
+    widget.provider.removeListener(_onProviderChanged);
     _titleSaveDebounce?.cancel();
-    // Flush a pending title edit: closing within the debounce window must
-    // not lose the last keystrokes.
-    if (_titleDirty) {
-      _saveTask();
-    }
+    _saveDraftsOnClose();
     _titleController.dispose();
     _descController.dispose();
     _todoController.dispose();
@@ -82,24 +85,113 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
     super.dispose();
   }
 
+  void _onProviderChanged() {
+    if (!mounted) return;
+    final task = _task;
+    if (task != null) {
+      if (!_titleDirty) {
+        _show(_titleController, _titleBase = _textOf(task, 'title'));
+      }
+      if (!_descDirty) {
+        _show(_descController, _descBase = _textOf(task, 'description'));
+      }
+    }
+    setState(() {});
+  }
+
+  /// Puts [value] in a field, unless the field already reads as it: a space
+  /// typed last is not stored, and must not vanish from under the cursor.
+  void _show(TextEditingController field, String value) {
+    if (field.text != value && field.text.trim() != value) field.text = value;
+  }
+
+  static void _logFailure(Object error) =>
+      debugPrint('task save failed: $error');
+
+  void _write(Map<String, dynamic> patch) {
+    final id = _taskId;
+    if (id == null || _task == null) return;
+    unawaited(
+      widget.provider.updateTask(id, patch).catchError(_logFailure),
+    );
+  }
+
+  static String _newId() => DateTime.now().millisecondsSinceEpoch.toString();
+
   void _onTitleChanged(String _) {
     _titleDirty = true;
     _titleSaveDebounce?.cancel();
-    _titleSaveDebounce = Timer(const Duration(milliseconds: 500), () {
-      if (!mounted) return;
-      _titleDirty = false;
-      _saveTask();
-    });
+    _titleSaveDebounce =
+        Timer(const Duration(milliseconds: 500), _saveTitle);
   }
 
-  /// Readout denominator: the edited plan once the user touched it, otherwise
-  /// the stored plan (never the stale pre-edit map), else the estimate.
-  int get _displayWeeklyPlan =>
-      _weeklyPlanEdited ? _weeklyPomodoroPlan : (widget.task['weeklyPomodoroPlan'] as num?)?.toInt() ?? _estimatedPomodoros;
+  /// The title to write for what was typed, or `null` if there is none.
+  String? _titleDraft() {
+    if (!_titleDirty) return null;
+    final text = _titleController.text.trim();
+    return text == _titleBase.trim() ? null : text;
+  }
+
+  void _saveTitle() {
+    if (!mounted || !_titleDirty) return;
+    final title = _titleDraft();
+    _titleDirty = false;
+    if (title == null) {
+      // Typed back as it was: show what is stored now.
+      _onProviderChanged();
+      return;
+    }
+    _titleBase = title;
+    _write({'title': title});
+  }
+
+  /// The write for the description being typed, or `null` if there is none.
+  Map<String, dynamic>? _descriptionPatch() {
+    if (!_descDirty) return null;
+    final text = _descController.text.trim();
+    if (text == _descBase.trim()) return null;
+    return {
+      'description': text.isEmpty ? null : text,
+      if (text.isEmpty) 'allowClearNotes': true,
+    };
+  }
+
+  void _saveDescription() {
+    final patch = _descriptionPatch();
+    _descDirty = false;
+    if (patch == null) {
+      _onProviderChanged();
+      return;
+    }
+    _descBase = _descController.text.trim();
+    _write(patch);
+  }
+
+  /// Closing must not lose what was typed. The writes notify the provider's
+  /// listeners, which cannot happen while the tree is being torn down, so they
+  /// run right after.
+  void _saveDraftsOnClose() {
+    final id = _taskId;
+    final title = _titleDraft();
+    final description = _descriptionPatch();
+    final drafts = [
+      if (title != null) {'title': title},
+      ?description,
+    ];
+    if (id == null || _task == null || drafts.isEmpty) return;
+    final provider = widget.provider;
+    scheduleMicrotask(() {
+      for (final draft in drafts) {
+        unawaited(provider.updateTask(id, draft).catchError(_logFailure));
+      }
+    });
+  }
 
   /// Completed focus sessions for this task within the current week
   /// (Monday start), read from the provider's daily history records.
   int get _completedThisWeek {
+    final taskId = _taskId;
+    if (taskId == null) return 0;
     final now = DateTime.now();
     final monday = DateTime(now.year, now.month, now.day).subtract(Duration(days: now.weekday - 1));
     final sunday = monday.add(const Duration(days: 6));
@@ -113,7 +205,10 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
       final date = day['date'] as String? ?? '';
       if (date.compareTo(start) < 0 || date.compareTo(end) > 0) continue;
       for (final s in (day['sessions'] as List?) ?? const []) {
-        if (s is Map && s['type'] == 'focus' && s['completed'] == true && s['taskId'] == widget.task['id']) {
+        if (s is Map &&
+            s['type'] == 'focus' &&
+            s['completed'] == true &&
+            s['taskId'] == taskId) {
           count++;
         }
       }
@@ -121,102 +216,69 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
     return count;
   }
 
-  void _saveTask() {
-    final updatedTask = Map<String, dynamic>.from(widget.task);
-    updatedTask['title'] = _titleController.text.trim();
-    updatedTask['description'] = _descController.text.trim().isEmpty ? null : _descController.text.trim();
-    updatedTask['category'] = _category;
-    updatedTask['keyResultId'] = _keyResultId;
-    updatedTask['estimatedPomodoros'] = _estimatedPomodoros;
-    updatedTask['completedPomodoros'] = _completedPomodoros;
-    // Only write the weekly plan when the user actually edited it — absent
-    // stays absent (normalizer semantics; never inject the estimate).
-    if (_weeklyPlanEdited) {
-      updatedTask['weeklyPomodoroPlan'] = _weeklyPomodoroPlan;
-    }
-    updatedTask['todos'] = _todos;
-    updatedTask['comments'] = _comments;
-    // Parity with desktop (PomodoroTask.updatedAt): stamp on save so the
-    // Task-detail footer's "updated X ago" stays correct across Dropbox sync.
-    // Mobile doesn't display the field, but the data must agree. The normalizer
-    // preserves unknown keys, so legacy tasks without it stay absent until edited.
-    updatedTask['updatedAt'] = DateTime.now().toIso8601String();
-
-    final updatedTasks = widget.provider.tasks.map((t) {
-      return t['id'] == widget.task['id'] ? updatedTask : t;
-    }).toList();
-
-    // Fire-and-forget (debounce + dispose callers can't await); a failing
-    // save must not escape as an unhandled async error (ticket 23).
-    unawaited(
-      widget.provider.saveTasks(updatedTasks).catchError((Object e) {
-        debugPrint('task save failed: $e');
-      }),
-    );
-  }
-
   void _addTodo() {
     final text = _todoController.text.trim();
     if (text.isEmpty) return;
+    _todoController.clear();
+    _write({
+      'todoOps': {
+        'add': [
+          {'id': _newId(), 'text': text},
+        ],
+      },
+    });
+  }
 
-    setState(() {
-      _todos.add({
-        'id': DateTime.now().millisecondsSinceEpoch.toString(),
-        'text': text,
-        'completed': false,
-        'createdAt': DateTime.now().toIso8601String(),
+  void _toggleTodo(Object? todoId, bool completed) => _write({
+        'todoOps': {
+          'update': [
+            {'id': todoId, 'completed': completed},
+          ],
+        },
       });
-      _todoController.clear();
-    });
-    _saveTask();
-  }
 
-  void _toggleTodo(int index, bool completed) {
-    setState(() {
-      _todos[index]['completed'] = completed;
-    });
-    _saveTask();
-  }
+  void _deleteTodo(Object? todoId) => _write({
+        'todoOps': {
+          'removeIds': [todoId],
+        },
+      });
 
-  void _deleteTodo(int index) {
-    setState(() {
-      _todos.removeAt(index);
+  void _reorderTodos(
+    List<Map<String, dynamic>> todos,
+    int oldIndex,
+    int newIndex,
+  ) {
+    // Flutter gives the index to insert before, counted with the moved item
+    // still in place.
+    if (newIndex == oldIndex || newIndex == oldIndex + 1) return;
+    _write({
+      'todoOps': {
+        'reorder': {
+          'movingId': todos[oldIndex]['id'],
+          'targetId': newIndex < todos.length ? todos[newIndex]['id'] : null,
+        },
+      },
     });
-    _saveTask();
-  }
-
-  void _reorderTodos(int oldIndex, int newIndex) {
-    setState(() {
-      if (oldIndex < newIndex) {
-        newIndex -= 1;
-      }
-      final item = _todos.removeAt(oldIndex);
-      _todos.insert(newIndex, item);
-    });
-    _saveTask();
   }
 
   void _addComment() {
     final text = _commentController.text.trim();
     if (text.isEmpty) return;
+    _commentController.clear();
+    _write({
+      'commentOps': {
+        'add': [
+          {'id': _newId(), 'text': text},
+        ],
+      },
+    });
+  }
 
-    setState(() {
-      _comments.insert(0, {
-        'id': DateTime.now().millisecondsSinceEpoch.toString(),
-        'text': text,
-        'createdAt': DateTime.now().toIso8601String(),
+  void _deleteComment(Object? commentId) => _write({
+        'commentOps': {
+          'removeIds': [commentId],
+        },
       });
-      _commentController.clear();
-    });
-    _saveTask();
-  }
-
-  void _deleteComment(int index) {
-    setState(() {
-      _comments.removeAt(index);
-    });
-    _saveTask();
-  }
 
   String _getCategoryLabel(String cat) {
     switch (cat) {
@@ -248,8 +310,50 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
     }
   }
 
+  /// What the sheet shows once the task has been deleted elsewhere.
+  Widget _buildRemoved(BuildContext context) => Container(
+        decoration: const BoxDecoration(
+          color: AppTheme.bgSecondary,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        ),
+        padding: const EdgeInsets.all(24),
+        child: SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'This task was removed.',
+                style: TextStyle(color: AppTheme.textSecondary),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Close', style: TextStyle(color: AppTheme.accentCyan)),
+              ),
+            ],
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
+    final task = _task;
+    if (task == null) return _buildRemoved(context);
+
+    final category = task['category'] as String? ?? 'do';
+    final keyResultId = task['keyResultId'] as String?;
+    final estimate = _intOf(task['estimatedPomodoros']) ?? 1;
+    final completed = _intOf(task['completedPomodoros']) ?? 0;
+    final weeklyPlan = _intOf(task['weeklyPomodoroPlan']) ?? estimate;
+    final todos = mapsOf(task['todos']);
+    final comments = mapsOf(task['comments']);
+    // Newest first; they are stored in the order they were added.
+    final shownComments = List<int>.generate(comments.length, (i) => i)
+      ..sort((a, b) {
+        final byTime =
+            _writtenAt(comments[b]).compareTo(_writtenAt(comments[a]));
+        return byTime != 0 ? byTime : b.compareTo(a);
+      });
+
     final activeCycle = widget.provider.activeCycle;
     final cycleKrs = activeCycle != null
         ? widget.provider.keyResults.where((kr) {
@@ -260,6 +364,15 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
             return obj['cycleId'] == activeCycle['id'];
           }).toList()
         : <Map<String, dynamic>>[];
+    // A key result of another cycle stays in the list, so the picker can show it.
+    final keyResultChoices = [
+      ...cycleKrs,
+      if (keyResultId != null && !cycleKrs.any((kr) => kr['id'] == keyResultId))
+        widget.provider.keyResults
+                .where((kr) => kr['id'] == keyResultId)
+                .firstOrNull ??
+            <String, dynamic>{'id': keyResultId, 'title': 'Linked key result'},
+    ];
 
     return Container(
       decoration: const BoxDecoration(
@@ -332,17 +445,12 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
                           // Category Selector Dropdown
                           DropdownButtonHideUnderline(
                             child: DropdownButton<String>(
-                              value: _category,
+                              value: category,
                               dropdownColor: AppTheme.bgTertiary,
                               icon: const Icon(Icons.arrow_drop_down, color: AppTheme.textSecondary),
-                              style: TextStyle(color: _getCategoryColor(_category), fontWeight: FontWeight.bold),
+                              style: TextStyle(color: _getCategoryColor(category), fontWeight: FontWeight.bold),
                               onChanged: (val) {
-                                if (val != null) {
-                                  setState(() {
-                                    _category = val;
-                                  });
-                                  _saveTask();
-                                }
+                                if (val != null) _write({'category': val});
                               },
                               items: ['do', 'decide', 'delegate', 'delete'].map((cat) {
                                 return DropdownMenuItem<String>(
@@ -371,26 +479,21 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
                           ),
 
                           // Key Result Dropdown
-                          if (cycleKrs.isNotEmpty)
+                          if (keyResultChoices.isNotEmpty)
                             DropdownButtonHideUnderline(
                               child: DropdownButton<String?>(
-                                value: _keyResultId,
+                                value: keyResultId,
                                 hint: const Text('🎯 Link to KR', style: TextStyle(color: AppTheme.textSecondary)),
                                 dropdownColor: AppTheme.bgTertiary,
                                 icon: const Icon(Icons.arrow_drop_down, color: AppTheme.textSecondary),
                                 style: const TextStyle(color: AppTheme.accentCyan),
-                                onChanged: (val) {
-                                  setState(() {
-                                    _keyResultId = val;
-                                  });
-                                  _saveTask();
-                                },
+                                onChanged: (val) => _write({'keyResultId': val}),
                                 items: [
                                   const DropdownMenuItem<String?>(
                                     value: null,
                                     child: Text('No Key Result', style: TextStyle(color: AppTheme.textSecondary)),
                                   ),
-                                  ...cycleKrs.map((kr) {
+                                  ...keyResultChoices.map((kr) {
                                     return DropdownMenuItem<String?>(
                                       value: kr['id'] as String,
                                       child: SizedBox(
@@ -414,24 +517,18 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
                               const Text('🍅 ', style: TextStyle(fontSize: 16)),
                               IconButton(
                                 icon: const Icon(Icons.remove_circle_outline, color: AppTheme.textSecondary),
-                                onPressed: _estimatedPomodoros > 1
-                                    ? () {
-                                        setState(() => _estimatedPomodoros--);
-                                        _saveTask();
-                                      }
+                                onPressed: estimate > 1
+                                    ? () => _write({'estimatedPomodoros': estimate - 1})
                                     : null,
                               ),
                               Text(
-                                '$_completedPomodoros/$_estimatedPomodoros',
+                                '$completed/$estimate',
                                 style: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
                               ),
                               IconButton(
                                 icon: const Icon(Icons.add_circle_outline, color: AppTheme.accentCyan),
-                                onPressed: _estimatedPomodoros < 20
-                                    ? () {
-                                        setState(() => _estimatedPomodoros++);
-                                        _saveTask();
-                                      }
+                                onPressed: estimate < 20
+                                    ? () => _write({'estimatedPomodoros': estimate + 1})
                                     : null,
                               ),
                             ],
@@ -467,27 +564,19 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
                                 IconButton(
                                   icon: const Icon(Icons.remove_circle_outline, color: AppTheme.textSecondary),
                                   visualDensity: VisualDensity.compact,
-                                  onPressed: _weeklyPomodoroPlan > 0
-                                      ? () => setState(() {
-                                            _weeklyPomodoroPlan--;
-                                            _weeklyPlanEdited = true;
-                                            _saveTask();
-                                          })
+                                  onPressed: weeklyPlan > 0
+                                      ? () => _write({'weeklyPomodoroPlan': weeklyPlan - 1})
                                       : null,
                                 ),
                                 Text(
-                                  '$_weeklyPomodoroPlan',
+                                  '$weeklyPlan',
                                   style: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
                                 ),
                                 IconButton(
                                   icon: const Icon(Icons.add_circle_outline, color: AppTheme.accentCyan),
                                   visualDensity: VisualDensity.compact,
-                                  onPressed: _weeklyPomodoroPlan < 99
-                                      ? () => setState(() {
-                                            _weeklyPomodoroPlan++;
-                                            _weeklyPlanEdited = true;
-                                            _saveTask();
-                                          })
+                                  onPressed: weeklyPlan < 99
+                                      ? () => _write({'weeklyPomodoroPlan': weeklyPlan + 1})
                                       : null,
                                 ),
                                 IconButton(
@@ -504,19 +593,13 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
                               child: Row(
                                 children: [
                                   Text(
-                                    '$_completedThisWeek / $_displayWeeklyPlan planned',
+                                    '$_completedThisWeek / $weeklyPlan planned',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.w600),
                                   ),
                                 TextButton(
-                                  onPressed: () {
-                                    setState(() {
-                                      _weeklyPomodoroPlan = (widget.task['weeklyPomodoroPlan'] as num?)?.toInt() ??
-                                          _estimatedPomodoros;
-                                      _editingWeeklyPlan = true;
-                                    });
-                                  },
+                                  onPressed: () => setState(() => _editingWeeklyPlan = true),
                                   child: const Text('Change weekly plan', style: TextStyle(color: AppTheme.accentCyan)),
                                 ),
                               ],
@@ -536,12 +619,8 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
                           ),
                           TextButton(
                             onPressed: () {
-                              setState(() {
-                                if (_isEditingDesc) {
-                                  _saveTask();
-                                }
-                                _isEditingDesc = !_isEditingDesc;
-                              });
+                              if (_isEditingDesc) _saveDescription();
+                              setState(() => _isEditingDesc = !_isEditingDesc);
                             },
                             child: Text(
                               _isEditingDesc ? 'Save' : 'Edit',
@@ -553,6 +632,7 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
                       if (_isEditingDesc)
                         TextField(
                           controller: _descController,
+                          onChanged: (_) => _descDirty = true,
                           maxLines: 4,
                           style: const TextStyle(color: AppTheme.textPrimary),
                           decoration: const InputDecoration(
@@ -607,24 +687,30 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
                       ),
                       const SizedBox(height: 8),
                       // Reorderable list of subtasks
-                      if (_todos.isNotEmpty)
+                      if (todos.isNotEmpty)
                         ReorderableListView.builder(
+                          // A drag counts positions in the list as it was picked
+                          // up, and Flutter drops it by itself only when the list
+                          // grows or shrinks. A new key drops it on a new order.
+                          key: ValueKey(
+                              todos.map((todo) => todo['id']).join('\u0000')),
                           shrinkWrap: true,
                           physics: const NeverScrollableScrollPhysics(),
-                          itemCount: _todos.length,
-                          onReorder: _reorderTodos,
+                          itemCount: todos.length,
+                          onReorder: (oldIndex, newIndex) =>
+                              _reorderTodos(todos, oldIndex, newIndex),
                           itemBuilder: (context, index) {
-                            final todo = _todos[index];
+                            final todo = todos[index];
                             final isCompleted = todo['completed'] == true;
                             return ListTile(
-                              key: ValueKey(todo['id']),
+                              key: ValueKey(todo['id'] ?? index),
                               contentPadding: EdgeInsets.zero,
                               leading: Checkbox(
                                 value: isCompleted,
                                 activeColor: AppTheme.accentCyan,
                                 onChanged: (val) {
                                   if (val != null) {
-                                    _toggleTodo(index, val);
+                                    _toggleTodo(todo['id'], val);
                                   }
                                 },
                               ),
@@ -640,7 +726,7 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
                                 children: [
                                   IconButton(
                                     icon: const Icon(Icons.delete, size: 20, color: AppTheme.textSecondary),
-                                    onPressed: () => _deleteTodo(index),
+                                    onPressed: () => _deleteTodo(todo['id']),
                                   ),
                                   const Icon(Icons.drag_handle, color: AppTheme.textMuted),
                                 ],
@@ -680,9 +766,9 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
                       ListView.builder(
                         shrinkWrap: true,
                         physics: const NeverScrollableScrollPhysics(),
-                        itemCount: _comments.length,
+                        itemCount: comments.length,
                         itemBuilder: (context, index) {
-                          final comment = _comments[index];
+                          final comment = comments[shownComments[index]];
                           final created = DateTime.tryParse(comment['createdAt'] ?? '')?.toLocal();
                           final timeStr = created != null
                               ? '${created.hour.toString().padLeft(2, '0')}:${created.minute.toString().padLeft(2, '0')}'
@@ -703,7 +789,7 @@ class _TaskDetailsSheetState extends State<TaskDetailsSheet> {
                                     ),
                                     IconButton(
                                       icon: const Icon(Icons.delete_outline, size: 18, color: AppTheme.textMuted),
-                                      onPressed: () => _deleteComment(index),
+                                      onPressed: () => _deleteComment(comment['id']),
                                     ),
                                   ],
                                 ),

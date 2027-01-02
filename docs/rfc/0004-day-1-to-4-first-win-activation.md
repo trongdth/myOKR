@@ -82,7 +82,7 @@ flowchart TD
 
   Each helper decides from the doc, not from the caller's state; aborts when something it was told about is gone; skips an id that is already stored, so a retry adds nothing; passes every pushed element through `sanitizeForAutomerge`; and returns the lists it stored. The `Objectives` screen's create paths (new objective, new blank cycle, add key result, clone) use them too.
 - **`localStorage`:** one new device-local key, wrapped in `try/catch` with an in-memory fallback (Rule 8): `myokr_first_win_state`, `{ v: 1, setupDone, handledOn, coldStart: { month, shownOn, dismissed }, zeroSeen: { month, date }, firstMove: { month, krId, value, date, hidden } }`. Months are `YYYY-MM` keys of the cycle month. Each field is read on its own, and anything unreadable reads as empty (which can never fire the first-progress line, since that needs a zero sighting first).
-- **Mobile (`mobile/`):** out of scope, and no schema changes. Known risk, tracked separately as follow-up 07 of RFC 0002: mobile saves replace whole lists, so a phone write made before it syncs can orphan an in-place desktop write. For this RFC the visible symptoms are a key result that vanishes while its objective survives, a copied month that disappears, or mobile's `createNextCycle` dropping a month the desktop just made (the card then offers Copy again). RFC 0006's write tools must go through the same in-place helpers and the one-cycle-per-month rule.
+- **Mobile (`mobile/`):** out of scope, and no schema changes. Historically tracked as a known risk (follow-up 07 of RFC 0002) because legacy mobile saves replaced whole lists, which could orphan an in-place desktop write. For this RFC the visible symptoms were a key result vanishing while its objective survived, a copied month disappearing, or mobile's `createNextCycle` dropping a month the desktop just made. *(Resolved by RFC 0009: mobile now writes in place via `mobile/rust/src/api/automerge_ops.rs` and folds foreign histories via `mobile/rust/src/foreign_merge.rs`.)* RFC 0006's write tools must go through the same in-place helpers and the one-cycle-per-month rule.
 
 ## 5. Safety
 
@@ -124,7 +124,7 @@ flowchart TD
 - Showing background sync failures in Settings.
 - Cloning into the first empty or missing month, and deleting an empty twin cycle.
 - Moving `OKRApp`'s edits and deletes onto in-place writes.
-- Mobile's first sync, which still plain-merges a doc that has its own history.
+- Mobile's first sync, which historically plain-merged a doc that had its own history. *(Resolved by RFC 0009: `mobile/rust/src/foreign_merge.rs` now folds foreign histories.)*
 - Counting habit ticks over the cycle's span, and what First-Win and Copy do on a closing Sunday (they make goals for the closing cycle).
 
 ## 7. Build steps

@@ -19,6 +19,7 @@
 import type * as AutomergeType from '@automerge/automerge';
 import type { AppState } from './domain-types';
 import { isDraftReview } from './review-weeks';
+import { idsInList } from './legacy-ids';
 
 type AutomergeLib = typeof import('@automerge/automerge');
 type Doc = AutomergeType.Doc<AppState>;
@@ -79,7 +80,8 @@ export function foldLocalIntoRemote(Automerge: AutomergeLib, local: Doc, remote:
     pushMissing(t, 'objectives', mine.objectives, (o) => remapCycleId(o, cycleIds));
     pushMissing(t, 'keyResults', mine.keyResults);
     foldReviews(t, mine.reviews, cycleIds);
-    pushMissing(t, 'tasks', mine.tasks);
+    // A task mobile opened has an id by now; its copy without one still matches it.
+    pushMissing(t, 'tasks', mine.tasks, undefined, idsInList);
     pushMissing(t, 'habits', mine.habits);
     foldHistory(t, mine.history);
     // The live timer is this device's (it lives in localStorage); the doc field is a leftover.
@@ -135,32 +137,45 @@ function ensureList(t: Target, key: string): { draft: Loose[]; view: Loose[] } {
   return { draft: t.draft[key], view: t.view[key] };
 }
 
+const ownIds = (list: readonly unknown[]): Array<string | undefined> => list.map((x) => (hasId(x) ? x.id : undefined));
+
 /**
  * Push the items the list lacks, by id or else by content. `adjust` fixes up
- * an item before it is compared and pushed.
+ * an item before it is compared and pushed; `idsOf` names the id each item of
+ * a list goes by.
  */
-function pushMissing(t: Target, key: string, items: unknown, adjust?: (item: Loose) => void): void {
+function pushMissing(
+  t: Target,
+  key: string,
+  items: unknown,
+  adjust?: (item: Loose) => void,
+  idsOf = ownIds,
+): void {
   if (!Array.isArray(items) || items.length === 0) return;
   const list = ensureList(t, key);
   const haveIds = new Set<string>();
   const haveContent = new Set<string>();
-  for (const existing of list.view) {
-    if (hasId(existing)) haveIds.add(existing.id);
-    else haveContent.add(contentKey(existing));
-  }
-  const fresh: Loose[] = [];
+  idsOf(list.view).forEach((id, i) => {
+    if (id !== undefined) haveIds.add(id);
+    else haveContent.add(contentKey(list.view[i]));
+  });
   for (const item of items) {
     if (item && typeof item === 'object') adjust?.(item);
-    if (hasId(item)) {
-      if (haveIds.has(item.id)) continue;
-      haveIds.add(item.id);
+  }
+  const ids = idsOf(items);
+  const fresh: Loose[] = [];
+  items.forEach((item, i) => {
+    const id = ids[i];
+    if (id !== undefined) {
+      if (haveIds.has(id)) return;
+      haveIds.add(id);
     } else {
       const content = contentKey(item);
-      if (haveContent.has(content)) continue;
+      if (haveContent.has(content)) return;
       haveContent.add(content);
     }
     fresh.push(item);
-  }
+  });
   pushAll(list.draft, fresh);
   pushAll(list.view, fresh);
 }

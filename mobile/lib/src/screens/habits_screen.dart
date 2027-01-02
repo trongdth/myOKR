@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:myokr_mobile/src/providers/storage_provider.dart';
 import 'package:myokr_mobile/src/theme.dart';
@@ -85,7 +87,16 @@ class _HabitsScreenState extends State<HabitsScreen> {
             ElevatedButton(
               onPressed: () {
                 Navigator.pop(ctx);
-                widget.provider.deleteHabit(habitId);
+                final messenger = ScaffoldMessenger.of(context);
+                unawaited(
+                  widget.provider.deleteHabit(habitId).catchError((Object e) {
+                    if (messenger.mounted) {
+                      messenger.showSnackBar(
+                        SnackBar(content: Text('Failed to delete habit: $e')),
+                      );
+                    }
+                  }),
+                );
               },
               style: ElevatedButton.styleFrom(backgroundColor: AppTheme.okrOffTrack),
               child: const Text('Delete'),
@@ -141,7 +152,13 @@ class _HabitsScreenState extends State<HabitsScreen> {
                   ],
                   onChanged: (val) {
                     if (val != null) {
-                      widget.provider.updateHabitStatus(habitId, val);
+                      unawaited(
+                        widget.provider
+                            .updateHabitStatus(habitId, val)
+                            .catchError((Object e) {
+                          debugPrint('updateHabitStatus failed: $e');
+                        }),
+                      );
                     }
                   },
                 ),
@@ -216,7 +233,15 @@ class _HabitsScreenState extends State<HabitsScreen> {
                   key: ValueKey('habit-day-${day.dateStr}'),
                   onTap: day.isFuture
                       ? null
-                      : () => widget.provider.toggleHabitTick(habitId, day.dateStr),
+                      : () {
+                          unawaited(
+                            widget.provider
+                                .toggleHabitTick(habitId, day.dateStr)
+                                .catchError((Object e) {
+                              debugPrint('toggleHabitTick failed: $e');
+                            }),
+                          );
+                        },
                   child: Container(
                     decoration: BoxDecoration(
                       color: bgColor,

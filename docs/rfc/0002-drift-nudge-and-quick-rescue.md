@@ -97,7 +97,7 @@ flowchart TD
 - **`localStorage`:** two device-local keys, each wrapped in `try/catch` with an in-memory fallback (Rule 8):
   - `myokr_drift_nudge_dismissed`: `{ v: 1, entries: { "<cycleId>:<keyResultId>": { snoozeUntil: 'YYYY-MM-DD', count } } }`. `snoozeUntil` is the first local date the key result may show again. Entries are pruned only on write, only when the active cycle is known (other cycles' entries are dropped), and never because they expired, so the ladder keeps its count.
   - `myokr_day_plan_prompt`: `{ v: 1, date, promptId, krId, outcome, dismissStreak, weeklyUntil }`, the slot's record of today's prompt and the weekly backoff.
-- **Mobile (`mobile/`):** out of scope. Known risk, tracked separately: mobile saves replace whole lists (`mobile/rust/src/api/simple.rs`), so a phone write made before it syncs erases desktop in-place writes to that list on merge. This affects every desktop in-place helper, including the starter task. Because "acted on today" is derived from the document, a lost rescue simply makes the key result eligible again.
+- **Mobile (`mobile/`):** out of scope. Historically tracked as a known risk because legacy mobile saves replaced whole lists (`mobile/rust/src/api/simple.rs`), which could erase desktop in-place writes on merge. *(Resolved by RFC 0009: mobile now writes in place via `mobile/rust/src/api/automerge_ops.rs` and folds foreign histories via `mobile/rust/src/foreign_merge.rs`.)*
 
 ## 5. Safety
 
@@ -112,7 +112,7 @@ flowchart TD
 ## 6. Open questions
 
 - **Settled decisions (2026-12-12):** the gate and the 7-day rules; the one-unit minimum gap; no manual key results; the habit lapse rule with a non-writing `Show habit` action; respecting `On track`; one prompt per day with weekly backoff; the 1/3/7-day snooze ladder; `Move to this cycle` for rolled-over tasks; final-week ranking; forward-looking copy with text labels; the starter task defaults; placement past the budget; the in-place write path.
-- **Tracked separately:** mobile in-place list writes and sync-on-resume; the habit pace mismatch in `pace.ts` (the marker counts span days, while ticks count only within the calendar month), which also affects RFC 0001's surfaces.
+- **Tracked separately:** the habit pace mismatch in `pace.ts` (the marker counts span days, while ticks count only within the calendar month), which also affects RFC 0001's surfaces. *(Mobile in-place list writes and sync-on-resume were resolved by RFC 0009.)*
 
 ## 7. Build steps
 

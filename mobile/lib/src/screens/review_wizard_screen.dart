@@ -159,7 +159,6 @@ class _ReviewWizardScreenState extends State<ReviewWizardScreen> {
       };
 
       await widget.provider.saveReview(reviewData);
-      await widget.provider.syncKeyResultsFromReviews();
 
       if (mounted) {
         Navigator.of(context).pop();

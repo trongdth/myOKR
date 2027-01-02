@@ -1,21 +1,33 @@
-import 'package:flutter_test/flutter_test.dart';
-import 'package:myokr_mobile/src/rust/frb_generated.dart';
-import 'package:myokr_mobile/src/rust/api/simple.dart';
+import 'dart:convert';
 
-import 'dart:io';
-import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:myokr_mobile/src/rust/api/automerge_ops.dart';
+
+import 'helpers/ffi_test_helper.dart';
 
 void main() {
   setUpAll(() async {
-    await RustLib.init(
-      externalLibrary: Platform.isMacOS 
-        ? ExternalLibrary.open('rust/target/debug/librust_lib_myokr_mobile.dylib')
-        : null,
-    );
+    await initRustLibForTest();
   });
 
-  test('Automerge document test', () async {
-    final result = testAutomergeDoc(key: 'my_key', value: 'my_value');
-    expect(result, 'my_value');
+  test('AutomergeDocHandle round-trips ObjType::Text properties and snapshots',
+      () async {
+    final handle = await AutomergeDocHandle.newEmpty();
+    addTearDown(handle.dispose);
+
+    await handle.setRootProperty(
+      key: 'walkthroughState',
+      valueJson: jsonEncode('seen'),
+    );
+    final raw = await handle.getProperty(key: 'walkthroughState');
+    expect(jsonDecode(raw), 'seen');
+
+    final snapshot = await handle.saveFull();
+    expect(snapshot, isNotEmpty);
+
+    final reloaded = await AutomergeDocHandle.loadBytes(bytes: snapshot);
+    addTearDown(reloaded.dispose);
+    final state = jsonDecode(await reloaded.readAllState()) as Map;
+    expect(state['walkthroughState'], 'seen');
   });
 }

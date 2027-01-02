@@ -762,7 +762,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     });
     tasksRef.current = stamped;
     setTasks(stamped);
-    applyTasksDiffInPlace(prev, stamped).catch(console.error); // rule 3 + rule 11: act first, mutate in-place
+    applyTasksDiffInPlace(prev, stamped).catch((err) => { // rule 3 + rule 11: act first, mutate in-place
+      console.error(err);
+      // Not saved: show what the doc holds.
+      loadTasks().then((stored) => {
+        tasksRef.current = stored;
+        setTasks(stored);
+      }).catch(console.error);
+    });
   }, []);
 
   // Add one task IN PLACE (rule 11), not through handleTasksChange, which saves

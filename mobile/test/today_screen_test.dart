@@ -62,6 +62,41 @@ void main() {
     expect(focusStarted, isFalse);
   });
 
+  testWidgets('a blank id offers no Skip or Start and hides no other task',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var focusStarted = false;
+    final provider = _FakeTodayProvider(testTasks: [
+      {'id': '', 'title': 'Blank one', 'completed': false},
+      {'id': ' ', 'title': 'Blank two', 'completed': false},
+    ]);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: TodayScreen(
+          provider: provider,
+          onStartFocus: () => focusStarted = true,
+        ),
+      ),
+    ));
+    await tester.pump();
+
+    final buttons = tester.widgetList<ButtonStyleButton>(find.ancestor(
+      of: find.textContaining(RegExp(r'^(Skip|Start Focus)$')),
+      matching: find.bySubtype<ButtonStyleButton>(),
+    ));
+    expect(buttons.map((b) => b.enabled), everyElement(isFalse));
+    expect(buttons, hasLength(4));
+
+    await tester.tap(find.text('Skip').first);
+    await tester.tap(find.text('Start Focus').first);
+    await tester.pump();
+    expect(focusStarted, isFalse);
+    expect(find.text('Blank one'), findsOneWidget);
+    expect(find.text('Blank two'), findsOneWidget);
+  });
+
   testWidgets('setActiveTaskId failure does not block starting focus', (tester) async {
     var focusStarted = false;
     final provider = _ThrowingActiveTaskProvider(testTasks: [
