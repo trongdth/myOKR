@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import * as Automerge from '@automerge/automerge';
+import { readFileSync } from 'node:fs';
 import { foldLocalIntoRemote, sharesHistory } from '../src/lib/foreign-merge';
 
 // Pure-Node tests for the merge used when two docs share no history (a new
@@ -42,6 +43,33 @@ const focus = (date: string, hour: number): Loose => ({
   startedAt: `${date}T${String(hour).padStart(2, '0')}:00:00.000Z`,
   endedAt: `${date}T${String(hour).padStart(2, '0')}:25:00.000Z`,
   type: 'focus', completed: true,
+});
+
+// The mobile app gives a record it finds without an id one derived from its
+// content (mobile/rust/src/legacy_ids.rs). Both apps are pinned to these vectors.
+const LEGACY_VECTORS: Array<{ name: string; tasks: Loose[]; expected: Array<{ id: string }> }> = JSON.parse(
+  readFileSync('mobile/rust/tests/fixtures/legacy_id_vectors.json', 'utf-8'),
+);
+
+test.describe('legacy tasks the mobile app gave an id', () => {
+  const holding = (tasks: Loose[]): Loose => ({ ...EMPTY, tasks });
+  const tasksAfter = (mine: Loose[], theirs: Loose[]) =>
+    plain(fold(localOf(undefined, holding(mine)), remoteOf(undefined, holding(theirs)))).tasks as Loose[];
+
+  for (const vector of LEGACY_VECTORS) {
+    test(`are matched with the copy that has none: ${vector.name}`, () => {
+      const given = vector.tasks.map((t, i) => ({ ...t, id: vector.expected[i].id }));
+      expect(tasksAfter(vector.tasks, given)).toEqual(plain(given));
+      expect(tasksAfter(given, vector.tasks)).toEqual(plain(vector.tasks));
+    });
+  }
+
+  test('are still matched after the mobile app edited them, and the rest is still added', () => {
+    const [vector] = LEGACY_VECTORS;
+    const edited = { ...vector.tasks[0], id: vector.expected[0].id, title: 'Standup moved' };
+    const out = tasksAfter([...vector.tasks, { title: 'Only here' }], [edited]);
+    expect(out.map((t) => t.title)).toEqual(['Standup moved', 'Only here']);
+  });
 });
 
 test.describe('sharesHistory', () => {

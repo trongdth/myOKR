@@ -12,6 +12,7 @@ import 'package:myokr_mobile/src/pomodoro_normalizer.dart';
 import 'package:myokr_mobile/src/pomodoro_storage.dart';
 import 'package:myokr_mobile/src/services/focus_music.dart';
 import 'package:myokr_mobile/src/storage/automerge_store.dart';
+import 'package:myokr_mobile/src/task_patch.dart';
 import 'package:myokr_mobile/src/today_focus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -649,8 +650,12 @@ class StorageProvider extends ChangeNotifier {
       );
       if (gen != _loadGeneration || _disposed) return;
 
-      if (_pendingOptimisticWrites > 0 && silent) {
+      // What was read lacks a write made since: applying it would take that
+      // change off the screen, and the next whole-list save would undo it.
+      while (_pendingOptimisticWrites > 0 && silent) {
         if (!force) return;
+        // A task write waits its turn before it reaches the store's queue.
+        await _taskDiffChain;
         await flushPendingWrites();
         if (gen != _loadGeneration || _disposed) return;
         raw = await okrStorage.readAllState();
@@ -1698,6 +1703,31 @@ class StorageProvider extends ChangeNotifier {
     _pendingOptimisticWrites--;
   }
 
+  /// One change the user made to one task. Only what [patch] names is written
+  /// (the shape `AutomergeDocHandle.updateTaskInPlace` takes), so what sync or
+  /// another screen changed meanwhile stays. It shows at once; then, saved or
+  /// refused, the screen takes what the store holds.
+  Future<void> updateTask(String taskId, Map<String, dynamic> patch) async {
+    tasks = [
+      for (final t in tasks) t['id'] == taskId ? applyTaskPatch(t, patch) : t,
+    ];
+    _pendingOptimisticWrites++;
+    _safeNotifyListeners();
+
+    // The queue `saveTasks` uses, so writes land in the order they were made.
+    final prevChain = _taskDiffChain;
+    final done = Completer<void>();
+    _taskDiffChain = done.future;
+    try {
+      await prevChain;
+      await pomodoroStorage.updateTaskInPlace(taskId, patch);
+    } finally {
+      _pendingOptimisticWrites--;
+      done.complete();
+      await reloadFromStore(force: true);
+    }
+  }
+
   Future<void> saveTasks(List<Map<String, dynamic>> newTasks) async {
     final nextJson = jsonEncode(newTasks);
     final clonedNext = (jsonDecode(nextJson) as List)
@@ -1732,7 +1762,12 @@ class StorageProvider extends ChangeNotifier {
         // optimistic write counter so UI stays aligned with disk.
         shouldReload = true;
       }
-    } catch (_) {
+    } catch (e) {
+      // In the document though not on disk: the write queued next must start
+      // from it, or it counts a pomodoro a second time.
+      if (e is CrdtWriteException && e.code == kNotPersisted) {
+        _lastPersistedTasksJson = nextJson;
+      }
       _pendingOptimisticWrites--;
       done.complete();
       if (seq == _taskWriteSeq) {

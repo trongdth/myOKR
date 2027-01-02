@@ -1,4 +1,5 @@
 import 'dart:math';
+import 'package:myokr_mobile/src/task_id.dart';
 
 const int dailyFocusMinutes = 240;
 
@@ -124,8 +125,8 @@ List<Map<String, dynamic>> pickForBudget(
     final remaining = max(0, estimated - completed);
     if (remaining > 0 && remaining <= budget - cumActual) {
       picked.push(c);
-      final id = c['id'];
-      if (id is String) pickedIds.add(id);
+      final id = nonBlankId(c['id']);
+      if (id != null) pickedIds.add(id);
       cumActual += remaining;
       cumSlices += todaysSlice(c, maxShare);
     }
@@ -134,14 +135,14 @@ List<Map<String, dynamic>> pickForBudget(
   // Phase 2
   for (final c in candidates) {
     if (picked.length >= 5) break;
-    // Non-string ids can't participate in id-based dedup; they were already
-    // considered in Phase 1, so skip them here rather than picking twice.
-    if (c['id'] is! String || pickedIds.contains(c['id'])) continue;
+    // A task listed twice under one id is picked once; one with no id is only
+    // ever itself.
+    final id = nonBlankId(c['id']);
+    if (picked.contains(c) || pickedIds.contains(id)) continue;
     final slice = todaysSlice(c, maxShare);
     if (slice > 0 && slice <= budget - cumSlices) {
       picked.push(c);
-      final id = c['id'];
-      if (id is String) pickedIds.add(id);
+      if (id != null) pickedIds.add(id);
       cumSlices += slice;
     }
   }

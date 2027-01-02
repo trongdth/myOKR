@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -58,6 +59,19 @@ class _ScriptedDropboxService extends DropboxService {
       );
     }
     return true;
+  }
+}
+
+/// Runs [onRead] as soon as a read of the whole document is queued.
+class _ReadHookStore extends AutomergeStore {
+  _ReadHookStore({super.testDirectory});
+  void Function()? onRead;
+
+  @override
+  Future<Map<String, dynamic>> readAllState() {
+    final read = super.readAllState();
+    onRead?.call();
+    return read;
   }
 }
 
@@ -716,49 +730,333 @@ void main() {
   });
 
   test(
-      'saveTasks persists edits, additions, and deletions on legacy ID-less tasks across reload',
+      'a legacy task with no id gets one on import and can then be edited, replaced and deleted',
       () async {
-    final (_, okrStorage, _, provider) =
-        await createProvider('provider_unkeyed_tasks_');
+    final (_, _, _, provider) = await createProvider('provider_legacy_tasks_');
 
-    await okrStorage.saveProperty('tasks', [
-      {
-        'title': 'Legacy task',
-        'estimatedPomodoros': 1,
-        'completedPomodoros': 0,
-        'isCompleted': false,
-      },
-    ]);
+    await provider.replaceAllData({
+      'tasks': [
+        {
+          'title': 'Legacy task',
+          'estimatedPomodoros': 1,
+          'completedPomodoros': 0,
+          'isCompleted': false,
+        },
+      ],
+    }, clearMissing: false);
+    expect(provider.tasks.single['id'], startsWith('legacy-'));
 
-    await provider.loadAllData();
-    expect(provider.tasks.length, 1);
-    expect(provider.tasks.single['title'], 'Legacy task');
-
-    final edited = [
+    await provider.saveTasks([
       {
         ...provider.tasks.single,
         'title': 'Legacy task edited',
         'isCompleted': true,
       },
-    ];
-    await provider.saveTasks(edited);
+    ]);
     await provider.reloadFromStore();
-    expect(provider.tasks.length, 1);
     expect(provider.tasks.single['title'], 'Legacy task edited');
     expect(provider.tasks.single['isCompleted'], isTrue);
 
-    // Replace with a different newly added ID-less task (delete + add)
+    // A record with no id cannot be told apart from another: nothing is
+    // written, and the list on screen goes back to what is stored.
+    await expectLater(
+      provider.saveTasks([
+        ...provider.tasks,
+        {'title': 'No id'},
+      ]),
+      throwsA(predicate((e) => e.toString().contains('MISSING_ID'))),
+    );
+    expect(provider.tasks.map((t) => t['title']), ['Legacy task edited']);
+
     await provider.saveTasks([
       {
-        'title': 'Imported no-id',
+        'id': 'replacement',
+        'title': 'Replacement',
         'estimatedPomodoros': 2,
         'completedPomodoros': 0,
         'isCompleted': false,
       },
     ]);
     await provider.reloadFromStore();
-    expect(provider.tasks.length, 1);
-    expect(provider.tasks.single['title'], 'Imported no-id');
+    expect(provider.tasks.map((t) => t['title']), ['Replacement']);
+  });
+
+  Future<StorageProvider> providerWithTask(String prefix) async {
+    final (_, _, _, provider) = await createProvider(prefix);
+    await provider.replaceAllData({
+      'tasks': [
+        {
+          'id': 't1',
+          'title': 'A',
+          'estimatedPomodoros': 1,
+          'completedPomodoros': 0,
+          'isCompleted': false,
+        },
+      ],
+    }, clearMissing: false);
+    return provider;
+  }
+
+  test(
+      'updateTask shows its change at once, and a save queued behind it keeps it',
+      () async {
+    final provider = await providerWithTask('provider_update_task_');
+
+    final update = provider.updateTask('t1', {
+      'todoOps': {
+        'add': [
+          {'id': 'td1', 'text': 'Todo'},
+        ],
+      },
+    });
+    expect((provider.tasks.single['todos'] as List).single['text'], 'Todo');
+    // The timer saves the list it sees while the update is still queued.
+    final save = provider.saveTasks([
+      {...provider.tasks.single, 'completedPomodoros': 1},
+    ]);
+    await Future.wait<void>([update, save]);
+    await provider.reloadFromStore();
+
+    expect(provider.tasks.single['completedPomodoros'], 1);
+    expect(
+      (provider.tasks.single['todos'] as List).map((t) => t['id']),
+      ['td1'],
+    );
+  });
+
+  test('a save whose file write failed is not counted again by the next one',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('provider_not_on_disk_');
+    addTearDown(() => dir.delete(recursive: true));
+    var failures = 0;
+    final store = AutomergeStore(
+      testDirectory: dir,
+      atomicWriter: (file, bytes) async {
+        if (failures > 0) {
+          failures--;
+          throw const FileSystemException('simulated ENOSPC');
+        }
+        await file.writeAsBytes(bytes, flush: true);
+      },
+    );
+    addTearDown(store.dispose);
+    final provider = StorageProvider(
+      okrStorage: OkrStorage(testDirectory: dir, store: store),
+      pomodoroStorage: PomodoroStorage(testDirectory: dir, store: store),
+    );
+    addTearDown(provider.dispose);
+    await provider.saveTasks([
+      {'id': 't', 'title': 'T', 'completedPomodoros': 0, 'estimatedPomodoros': 1},
+    ]);
+
+    failures = 1;
+    final counted = provider.saveTasks([
+      {...provider.tasks.single, 'completedPomodoros': 1},
+    ]);
+    // Queued before the first one fails.
+    final renamed = provider.saveTasks([
+      {...provider.tasks.single, 'title': 'Renamed'},
+    ]);
+    await expectLater(counted, throwsA(isA<CrdtWriteException>()));
+    await renamed;
+
+    await provider.reloadFromStore(force: true);
+    expect(provider.tasks.single['completedPomodoros'], 1);
+    expect(provider.tasks.single['title'], 'Renamed');
+  });
+
+  test('a reload waits for the writes queued while it was reading', () async {
+    final dir = await Directory.systemTemp.createTemp('provider_reload_race_');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = _ReadHookStore(testDirectory: dir);
+    addTearDown(store.dispose);
+    final provider = StorageProvider(
+      okrStorage: OkrStorage(testDirectory: dir, store: store),
+      pomodoroStorage: PomodoroStorage(testDirectory: dir, store: store),
+    );
+    addTearDown(provider.dispose);
+    await provider.replaceAllData({
+      'tasks': [
+        for (var i = 0; i < 3; i++) {'id': 't$i', 'title': 'Task $i'},
+      ],
+    }, clearMissing: false);
+
+    final ticks = <Future<void>>[];
+    void tick(int index) {
+      final next = [
+        for (final t in provider.tasks) Map<String, dynamic>.from(t),
+      ];
+      next[index]['isCompleted'] = true;
+      ticks.add(provider.saveTasks(next));
+    }
+
+    // One tick lands while the reload after the edit is reading, and one more
+    // while it is reading again for the first.
+    var reads = 0;
+    store.onRead = () {
+      reads++;
+      if (reads <= 2) tick(reads);
+    };
+    await provider.updateTask('t0', {'title': 'Renamed'});
+    await Future.wait(ticks);
+    store.onRead = null;
+
+    expect(
+      [for (final t in provider.tasks) t['isCompleted']],
+      [false, true, true],
+    );
+  });
+
+  test('what updateTask shows at once is what it then stores', () async {
+    final (_, _, _, provider) = await createProvider('provider_update_parity_');
+    await provider.replaceAllData({
+      'cycles': [
+        {'id': 'c', 'month': 0, 'year': 2026},
+      ],
+      'objectives': [
+        {'id': 'o', 'cycleId': 'c', 'title': 'O'},
+      ],
+      'keyResults': [
+        {'id': 'kr', 'objectiveId': 'o', 'title': 'KR'},
+      ],
+      'tasks': [
+        {
+          'id': 't1',
+          'title': 'A',
+          'category': 'do',
+          'estimatedPomodoros': 1,
+          'completedPomodoros': 0,
+          'isCompleted': false,
+          'todos': [
+            {'id': 'a', 'text': 'A', 'completed': false},
+            {'id': 'b', 'text': 'B', 'completed': false},
+          ],
+        },
+      ],
+    }, clearMissing: false);
+
+    // Times are stamped by whoever writes, so they are left out.
+    Map<String, dynamic> untimed(Map<String, dynamic> task) =>
+        jsonDecode(jsonEncode(task), reviver: (k, v) {
+          if (v is Map) {
+            v.remove('createdAt');
+            v.remove('updatedAt');
+          }
+          return v;
+        }) as Map<String, dynamic>;
+
+    final patches = <Map<String, dynamic>>[
+      {'title': 'Renamed'},
+      {'title': null},
+      {'category': 'delegate'},
+      {'category': ''},
+      {'category': null},
+      {'description': 'Notes'},
+      {'description': null, 'allowClearNotes': true},
+      {'keyResultId': 'kr'},
+      {'keyResultId': '  '},
+      {'estimatedPomodoros': 3},
+      {'weeklyPomodoroPlan': 5},
+      {'weeklyPomodoroPlan': null},
+      {
+        'todoOps': {
+          'add': [
+            {'id': 'n', 'text': 'New'},
+          ],
+        },
+      },
+      {
+        'todoOps': {
+          'update': [
+            {'id': 'b', 'completed': true},
+          ],
+        },
+      },
+      {
+        'todoOps': {
+          'reorder': {'movingId': 'n', 'targetId': 'a'},
+        },
+      },
+      {
+        'todoOps': {
+          'reorder': {'movingId': 'n', 'targetId': null},
+        },
+      },
+      {
+        'todoOps': {
+          'removeIds': ['a'],
+        },
+      },
+      {
+        'commentOps': {
+          'add': [
+            {'id': 'cm', 'text': 'Comment'},
+          ],
+        },
+      },
+      {
+        'commentOps': {
+          'removeIds': ['cm'],
+        },
+      },
+    ];
+
+    for (final patch in patches) {
+      final write = provider.updateTask('t1', patch);
+      final shown = untimed(provider.tasks.single);
+      await write;
+      expect(shown, untimed(provider.tasks.single), reason: '$patch');
+    }
+  });
+
+  test('ticking several subtasks in a row never shows one unticked again',
+      () async {
+    final provider = await providerWithTask('provider_update_burst_');
+    await provider.updateTask('t1', {
+      'todoOps': {
+        'add': [
+          for (final id in ['a', 'b', 'c', 'd']) {'id': id, 'text': id},
+        ],
+      },
+    });
+
+    final seen = <int>[];
+    provider.addListener(() {
+      final todos = provider.tasks.single['todos'] as List;
+      seen.add(todos.where((t) => t['completed'] == true).length);
+    });
+    await Future.wait<void>([
+      for (final id in ['a', 'b', 'c', 'd'])
+        provider.updateTask('t1', {
+          'todoOps': {
+            'update': [
+              {'id': id, 'completed': true},
+            ],
+          },
+        }),
+    ]);
+
+    expect(seen.last, 4);
+    expect(seen, List.of(seen)..sort(), reason: 'ticked counts: $seen');
+  });
+
+  test('a refused updateTask puts the screen back to what is stored', () async {
+    final provider = await providerWithTask('provider_update_refused_');
+
+    await expectLater(
+      provider.updateTask('t1', {
+        'title': 'Unsaved title',
+        'todoOps': {
+          'update': [
+            {'id': 'gone', 'completed': true},
+          ],
+        },
+      }),
+      throwsA(predicate((e) => e.toString().contains('NOT_FOUND'))),
+    );
+
+    expect(provider.tasks.single['title'], 'A');
+    expect(provider.tasks.single.containsKey('todos'), isFalse);
   });
 
   test(

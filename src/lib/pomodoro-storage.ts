@@ -9,6 +9,7 @@ import {
   updateAutomergeDocWithDeadline,
 } from './automerge-storage';
 import { WRITE_CAPS, WriteValidationError, assertIdIsFree, resolveEntityId } from './mcp-write-validation';
+import { isDerivedId, storeShownIds, withShownIds } from './legacy-ids';
 import {
   AMBIENT_PRESETS,
   DEFAULT_SETTINGS,
@@ -107,15 +108,25 @@ export function normalizeDailyRecord(r: unknown): DailyRecord | null {
   return normalizeDailyRecordCore(r);
 }
 
+// A task, subtask or comment with no usable id (none, a placeholder, or one
+// another record has) is shown under the id the mobile app would give it
+// (`legacy-ids.ts`). Every write to tasks stores those ids first.
+
+/** The task list as the screen shows it. */
+function shownTasks(list: readonly unknown[]): PomodoroTask[] {
+  return withShownIds(list).map((t, i) => normalizeTask(t, i)).filter((t): t is PomodoroTask => t !== null);
+}
+
 /**
  * Safely complete a pomodoro for a single active task in the Automerge document.
  */
 export async function completePomodoroForTask(taskId: string, now: string): Promise<PomodoroTask[]> {
   let updatedTasks: PomodoroTask[] = [];
-  await updateAutomergeDoc('Complete pomodoro for task', (d) => {
+  await updateAutomergeDoc('Complete pomodoro for task', (d, before) => {
     if (!Array.isArray(d.tasks)) {
       d.tasks = [];
     }
+    storeShownIds(d.tasks, before.tasks);
     const idx = d.tasks.findIndex((t) => plainId(t) === taskId);
     if (idx !== -1) {
       const normalized = normalizeTask(d.tasks[idx], idx);
@@ -179,9 +190,7 @@ export async function saveSettings(settings: PomodoroSettings): Promise<void> {
 export async function loadTasks(): Promise<PomodoroTask[]> {
   try {
     const doc = await getAutomergeDoc();
-    const tasks = Array.isArray(doc.tasks)
-      ? doc.tasks.map((t, i) => normalizeTask(t, i)).filter((t): t is PomodoroTask => t !== null)
-      : [];
+    const tasks = Array.isArray(doc.tasks) ? shownTasks(doc.tasks) : [];
     return JSON.parse(JSON.stringify(tasks));
   } catch {
     return [];
@@ -190,7 +199,7 @@ export async function loadTasks(): Promise<PomodoroTask[]> {
 
 export async function saveTasks(tasks: PomodoroTask[]): Promise<void> {
   await updateAutomergeDoc('Update tasks', (d) => {
-    d.tasks = sanitizeForAutomerge(tasks);
+    d.tasks = sanitizeForAutomerge(withShownIds(tasks) as PomodoroTask[]);
   });
   notifyDataChanged();
 }
@@ -212,7 +221,8 @@ export async function assignTaskKeyResults(
   const result: AssignKeyResultsResult = { updatedTaskIds: [], skippedTaskIds: [] };
   const nowIso = opts.nowIso ?? new Date().toISOString();
 
-  await updateAutomergeDocWithDeadline('Assign tasks to key results', (d) => {
+  await updateAutomergeDocWithDeadline('Assign tasks to key results', (d, before) => {
+    storeShownIds(d.tasks, before.tasks);
     const tasks = Array.isArray(d.tasks) ? d.tasks : [];
     const cycles = Array.isArray(d.cycles) ? d.cycles : [];
     const keyResults = Array.isArray(d.keyResults) ? d.keyResults : [];
@@ -303,8 +313,9 @@ export async function appendTask(
   opts: { deadlineEpochMs?: number } = {},
 ): Promise<PomodoroTask[]> {
   let updatedTasks: PomodoroTask[] = [];
-  await updateAutomergeDocWithDeadline('Append task', (d) => {
+  await updateAutomergeDocWithDeadline('Append task', (d, before) => {
     if (!Array.isArray(d.tasks)) d.tasks = [];
+    storeShownIds(d.tasks, before.tasks);
     if (!d.tasks.some((t) => plainId(t) === task.id)) {
       d.tasks.push(sanitizeForAutomerge(task));
     }
@@ -340,18 +351,28 @@ export async function applyTasksDiffInPlace(
     return;
   }
 
-  await updateAutomergeDoc('Update tasks in place', (d) => {
+  await updateAutomergeDoc('Update tasks in place', (d, before) => {
     if (!Array.isArray(d.tasks)) d.tasks = [];
-    for (const delId of deletedIds) {
-      const idx = d.tasks.findIndex((t) => plainId(t) === delId);
-      if (idx !== -1) d.tasks.splice(idx, 1);
-    }
-    for (const updated of changedTasks) {
-      const idx = d.tasks.findIndex((t) => plainId(t) === updated.id);
-      const clean = sanitizeForAutomerge(updated);
-      if (idx !== -1) d.tasks[idx] = clean;
+    // Positions in the list as it is before anything below changes it.
+    const ids = storeShownIds(d.tasks, before.tasks);
+    const locate = (shown: PomodoroTask) => {
+      const index = ids.indexOf(shown.id);
+      // Such a record, gone, was changed or removed elsewhere. Appending it would
+      // leave two copies of one task.
+      if (index === -1 && isDerivedId(shown.id)) {
+        throw new WriteValidationError(`"${shown.title}" was changed elsewhere. Reload and try again.`, 'NOT_FOUND');
+      }
+      return index;
+    };
+    const edits = changedTasks.map((next) => ({ next, index: locate(next) }));
+    const removals = deletedIds.map((id) => locate(prevById.get(id)!)).filter((index) => index !== -1);
+
+    for (const { next, index } of edits) {
+      const clean = sanitizeForAutomerge(next);
+      if (index !== -1) d.tasks[index] = clean;
       else d.tasks.push(clean);
     }
+    for (const index of removals.sort((a, b) => b - a)) d.tasks.splice(index, 1);
     for (const added of addedTasks) {
       if (!d.tasks.some((t) => plainId(t) === added.id)) {
         d.tasks.push(sanitizeForAutomerge(added));
@@ -381,8 +402,9 @@ export async function createTaskInPlace(
   const taskId = input.id?.trim() || generateId();
   let created: PomodoroTask | null = null;
 
-  await updateAutomergeDocWithDeadline('Create task', (d) => {
+  await updateAutomergeDocWithDeadline('Create task', (d, before) => {
     if (!Array.isArray(d.tasks)) d.tasks = [];
+    storeShownIds(d.tasks, before.tasks);
     assertIdIsFree(d.tasks, taskId, plainId, 'Task');
 
     let resolvedKrId: string | undefined;
@@ -460,10 +482,11 @@ export async function updateTaskInPlace(
   const nowIso = opts.nowIso ?? new Date().toISOString();
   let updatedOut: PomodoroTask | null = null;
 
-  await updateAutomergeDocWithDeadline('Update task', (d) => {
+  await updateAutomergeDocWithDeadline('Update task', (d, before) => {
     if (!Array.isArray(d.tasks)) {
       throw new WriteValidationError(`Task not found: ${taskId}`, 'NOT_FOUND');
     }
+    storeShownIds(d.tasks, before.tasks);
     const resolvedId = resolveEntityId(d.tasks, taskId, plainId, 'Task');
     if (!resolvedId) {
       throw new WriteValidationError(`Task not found: ${taskId}`, 'NOT_FOUND');
@@ -637,10 +660,11 @@ export async function deleteTaskInPlace(
   let deletedId = '';
   const refuseWithHistory = opts.refuseWithHistory !== false;
 
-  await updateAutomergeDocWithDeadline('Delete task', (d) => {
+  await updateAutomergeDocWithDeadline('Delete task', (d, before) => {
     if (!Array.isArray(d.tasks)) {
       throw new WriteValidationError(`Task not found: ${taskId}`, 'NOT_FOUND');
     }
+    storeShownIds(d.tasks, before.tasks);
     const resolvedId = resolveEntityId(d.tasks, taskId, plainId, 'Task');
     if (!resolvedId) {
       throw new WriteValidationError(`Task not found: ${taskId}`, 'NOT_FOUND');
@@ -676,8 +700,9 @@ export async function toggleTasksCompletionInPlace(
 ): Promise<void> {
   if (taskIds.length === 0) return;
   const idSet = new Set(taskIds);
-  await updateAutomergeDoc(completed ? 'Complete tasks' : 'Reopen tasks', (d) => {
+  await updateAutomergeDoc(completed ? 'Complete tasks' : 'Reopen tasks', (d, before) => {
     if (!Array.isArray(d.tasks)) return;
+    storeShownIds(d.tasks, before.tasks);
     for (const raw of d.tasks) {
       const id = plainId(raw);
       if (!id || !idSet.has(id)) continue;

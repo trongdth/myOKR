@@ -1,0 +1,56 @@
+[
+  {
+    "name": "content only: key order, null and nested ids do not count",
+    "tasks": [
+      {
+        "title": "Standup",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "description": null,
+        "todos": [{ "id": "todo-9", "text": "agenda", "completed": false }]
+      }
+    ],
+    "expected": [{ "id": "legacy-4c18a479227f0a2d", "todos": ["todo-9"] }]
+  },
+  {
+    "name": "todos and comments get their own ids",
+    "tasks": [
+      {
+        "title": "Standup",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "todos": [{ "text": "agenda", "completed": false }],
+        "comments": [{ "text": "agenda", "completed": false }]
+      }
+    ],
+    "expected": [
+      {
+        "id": "legacy-a8373d560392a806",
+        "todos": ["legacy-3d2bfca0de8e85f5"],
+        "comments": ["legacy-3d2bfca0de8e85f5"]
+      }
+    ]
+  },
+  {
+    "name": "identical records, repeated ids, blank ids and desktop placeholders",
+    "tasks": [
+      { "title": "A" },
+      { "title": "A" },
+      { "id": "missing-task-2", "title": "B" },
+      { "id": "keep", "title": "C" },
+      { "id": "keep", "title": "C" },
+      { "id": "  ", "title": "B" }
+    ],
+    "expected": [
+      { "id": "legacy-d16400e2d6c1895c" },
+      { "id": "legacy-d16400e2d6c1895c-1" },
+      { "id": "legacy-3a4af64b37877bb1" },
+      { "id": "keep" },
+      { "id": "legacy-a7da501ce076df1a" },
+      { "id": "legacy-3a4af64b37877bb1-1" }
+    ]
+  },
+  {
+    "name": "a number as id, integral floats and text outside the BMP",
+    "tasks": [{ "id": 7, "title": "Học 📚", "estimatedPomodoros": 2.0 }],
+    "expected": [{ "id": "legacy-b3b0c85cad6f4e7e" }]
+  }
+]

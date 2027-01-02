@@ -13,6 +13,7 @@ use crate::doc_codec::{
     put_text_lww, read_f64, read_i64, read_map_to_json, read_plain_id, read_plain_str,
     replace_json_elem, resolve_entity_in_list, run_tx, EntityKind,
 };
+use crate::legacy_ids::backfill_tx;
 use crate::time_utils::{is_tick_in_cycle_month, parse_iso_date};
 
 // ===== HABITS =====
@@ -1083,7 +1084,7 @@ pub fn replace_all_data_atomic(
             put_text_lww(tx, &ROOT, "walkthroughState", "not_seen")?;
         }
 
-        Ok(())
+        backfill_tx(tx)
     })?;
     Ok(changed)
 }

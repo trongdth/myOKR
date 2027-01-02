@@ -87,6 +87,18 @@ test.describe('In-app MCP engine', () => {
     await seedStoredTexts(page);
   });
 
+  test('a task stored with no id is read under the id it can be written with', async ({ page }) => {
+    const id = await page.evaluate(async () => {
+      const pomo = await import('/src/lib/pomodoro-storage.ts');
+      const store = await import('/src/lib/automerge-storage.ts');
+      await store.updateAutomergeDoc('An old task', (d: any) => { d.tasks.push({ title: 'No id yet' }); });
+      return (await pomo.loadTasks()).at(-1)!.id;
+    });
+    const got = await callTool(page, 'plan_get_task', { taskId: id }, READ_ONLY);
+    expect(got.isError, got.text).toBe(false);
+    expect(got.text).toContain('No id yet');
+  });
+
   test('with reads off, every write answers with a receipt and nothing myOKR stores', async ({ page }) => {
     // [tool, arguments, the id the receipt names]
     const writes: Array<[string, Record<string, unknown>, string?]> = [

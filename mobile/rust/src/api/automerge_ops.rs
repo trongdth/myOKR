@@ -17,6 +17,7 @@ use crate::doc_codec::{
 use crate::foreign_merge::{
     fold_local_into_remote, reconcile_root_collection_conflicts, shares_history,
 };
+use crate::legacy_ids::{backfill, backfill_or_keep};
 use crate::mutations_habits_reviews as mut_hr;
 use crate::mutations_okr as mut_okr;
 use crate::mutations_tasks as mut_tasks;
@@ -83,14 +84,18 @@ impl AutomergeDocHandle {
         if bytes.is_empty() {
             return Err(err("EMPTY_BINARY", "Local Automerge file is empty"));
         }
-        let doc = Automerge::load(&bytes)
+        let mut doc = Automerge::load(&bytes)
             .map_err(|e| err("LOAD_ERROR", format!("Failed to load Automerge binary: {e}")))?;
+        // The heads the disk holds: the backfill below is a change it lacks, so
+        // the next save has to carry it.
         let heads = doc.get_heads();
+        backfill_or_keep(&mut doc);
         Ok(Self::from_doc(doc, heads))
     }
 
     pub fn recover_chunks(bytes: Vec<u8>) -> Result<ChunkRecoveryOutput, String> {
-        let res = recover_from_chunks(&bytes);
+        let mut res = recover_from_chunks(&bytes);
+        backfill_or_keep(&mut res.doc);
         Ok(ChunkRecoveryOutput {
             handle: Self::from_doc(res.doc, Vec::new()),
             chunks_recovered: res.chunks_recovered,
@@ -164,7 +169,7 @@ impl AutomergeDocHandle {
     ) -> Result<MergeCandidate, String> {
         let mut remote_doc = Self::load_remote_doc(&remote_bytes)?;
 
-        let (mode, next_doc) = {
+        let (mode, mut next_doc) = {
             let state = self.lock_state()?;
             // Only adopt remote verbatim when there is neither a persisted local
             // doc nor any unsaved local in-memory changes (e.g. failed first write).
@@ -178,11 +183,17 @@ impl AutomergeDocHandle {
                 reconcile_root_collection_conflicts(&mut merged)?;
                 ("merged".to_owned(), merged)
             } else {
+                // The fold matches records by id, so the remote copy of a
+                // legacy record needs the id this device already gave it. A
+                // remote that cannot be given ids fails the merge: folded as it
+                // is, its copy would come back as a second record.
+                backfill(&mut remote_doc).map_err(|e| err("FOREIGN_MERGE_UNREPRESENTABLE", e))?;
                 let folded = fold_local_into_remote(&state.doc, &remote_doc)?;
                 ("folded".to_owned(), folded)
             }
         };
 
+        backfill_or_keep(&mut next_doc);
         let full_snapshot = next_doc.save();
         let heads = next_doc.get_heads();
         Ok(MergeCandidate {
@@ -633,7 +644,9 @@ impl AutomergeDocHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doc_codec::{canonicalize_id, MAX_ID_CHARS};
     use serde_json::json;
+    use std::collections::HashSet;
 
     const NOW: &str = "2026-08-10T10:00:00.000Z";
 
@@ -1189,200 +1202,6 @@ mod tests {
         let hist = after["history"].as_array().unwrap();
         assert_eq!(hist.len(), 1);
         assert_eq!(hist[0]["completedPomodoros"], 1);
-    }
-
-    #[test]
-    fn apply_tasks_diff_in_place_persists_edits_adds_and_deletes_on_unkeyed_and_blank_id_tasks() {
-        let base = AutomergeDocHandle::new_empty();
-        base.set_root_property(
-            "tasks".to_owned(),
-            json!([
-                {
-                    "title": "Legacy task",
-                    "estimatedPomodoros": 1,
-                    "completedPomodoros": 0,
-                    "isCompleted": false
-                },
-                {
-                    "id": "   ",
-                    "title": "Blank id task",
-                    "estimatedPomodoros": 2,
-                    "completedPomodoros": 0,
-                    "isCompleted": false
-                },
-                {
-                    "id": "t-keyed",
-                    "title": "Keyed task",
-                    "estimatedPomodoros": 1,
-                    "completedPomodoros": 0,
-                    "isCompleted": false
-                }
-            ])
-            .to_string(),
-        )
-        .unwrap();
-        let base_bytes = base.save_full().unwrap();
-
-        let mobile = AutomergeDocHandle::load_bytes(base_bytes.clone()).unwrap();
-        let desktop = AutomergeDocHandle::load_bytes(base_bytes).unwrap();
-
-        // No-op diff must return false and leave unsaved changes untouched.
-        let prev_json = mobile.get_property("tasks".to_owned()).unwrap();
-        assert!(!mobile
-            .apply_tasks_diff_in_place(prev_json.clone(), prev_json.clone())
-            .unwrap());
-        assert!(!mobile.has_unsaved_changes().unwrap());
-
-        // 1. Edit both the ID-less and blank-ID tasks on mobile while desktop
-        //    concurrently edits the keyed task and appends a new desktop task.
-        let mut next_arr: Vec<JsonValue> = serde_json::from_str(&prev_json).unwrap();
-        next_arr[0]["title"] = json!("Legacy task edited");
-        next_arr[0]["isCompleted"] = json!(true);
-        next_arr[1]["title"] = json!("Blank id edited");
-        let next_json = serde_json::to_string(&next_arr).unwrap();
-
-        let changed = mobile
-            .apply_tasks_diff_in_place(prev_json, next_json.clone())
-            .unwrap();
-        assert!(changed, "editing unkeyed tasks must persist and return true");
-
-        desktop
-            .update_task_in_place(
-                "t-keyed".to_owned(),
-                json!({ "title": "Desktop edited keyed" }).to_string(),
-                None,
-                NOW.to_owned(),
-            )
-            .unwrap();
-        desktop
-            .append_task(
-                json!({
-                    "id": "t-desktop-new",
-                    "title": "From desktop",
-                    "estimatedPomodoros": 1,
-                    "completedPomodoros": 0,
-                    "isCompleted": false
-                })
-                .to_string(),
-            )
-            .unwrap();
-
-        let merged = mobile
-            .prepare_remote_merge(desktop.save_full().unwrap(), true)
-            .unwrap();
-        assert_eq!(merged.mode, "merged");
-        let state: JsonValue =
-            serde_json::from_str(&merged.handle.read_all_state().unwrap()).unwrap();
-        let tasks = state["tasks"].as_array().unwrap();
-        assert_eq!(tasks.len(), 4);
-        assert_eq!(tasks[0]["title"], "Legacy task edited");
-        assert_eq!(tasks[0]["isCompleted"], true);
-        assert_eq!(tasks[1]["title"], "Blank id edited");
-        assert_eq!(tasks[2]["title"], "Desktop edited keyed");
-        assert_eq!(tasks[3]["id"], "t-desktop-new");
-
-        // 2. Delete the first unkeyed task (keeping the second untouched) and
-        //    append a brand-new unkeyed task — surviving unkeyed item must keep
-        //    its Automerge identity across concurrent edits!
-        let m2_base = merged.handle.save_full().unwrap();
-        let m2 = AutomergeDocHandle::load_bytes(m2_base.clone()).unwrap();
-        let d2 = AutomergeDocHandle::load_bytes(m2_base).unwrap();
-
-        let prev2_json = m2.get_property("tasks".to_owned()).unwrap();
-        let mut next2_arr: Vec<JsonValue> = serde_json::from_str(&prev2_json).unwrap();
-        next2_arr.remove(0); // delete "Legacy task edited"
-        next2_arr.push(json!({
-            "title": "Newly added unkeyed",
-            "estimatedPomodoros": 3,
-            "completedPomodoros": 0,
-            "isCompleted": false
-        }));
-        assert!(m2
-            .apply_tasks_diff_in_place(prev2_json, serde_json::to_string(&next2_arr).unwrap())
-            .unwrap());
-
-        // Concurrently edit the surviving 2nd unkeyed task on d2 via another diff.
-        let d2_prev = d2.get_property("tasks".to_owned()).unwrap();
-        let mut d2_next: Vec<JsonValue> = serde_json::from_str(&d2_prev).unwrap();
-        d2_next[1]["estimatedPomodoros"] = json!(5);
-        assert!(d2
-            .apply_tasks_diff_in_place(d2_prev, serde_json::to_string(&d2_next).unwrap())
-            .unwrap());
-
-        let merged2 = m2.prepare_remote_merge(d2.save_full().unwrap(), true).unwrap();
-        let out2: JsonValue =
-            serde_json::from_str(&merged2.handle.read_all_state().unwrap()).unwrap();
-        let titles: Vec<&str> = out2["tasks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["title"].as_str().unwrap())
-            .collect();
-        assert!(!titles.contains(&"Legacy task edited"));
-        assert!(titles.contains(&"Blank id edited"));
-        assert!(titles.contains(&"Newly added unkeyed"));
-        let surviving = out2["tasks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["title"] == "Blank id edited")
-            .unwrap();
-        assert_eq!(
-            surviving["estimatedPomodoros"], 5,
-            "deleting an earlier unkeyed task must preserve the surviving unkeyed task's CRDT ObjId"
-        );
-
-        // 3. Normalized default `"bucket": "backlog"` in prev_json must still match
-        //    legacy unkeyed tasks omitting `bucket` on disk, even after a remote unkeyed prepend,
-        //    and editing the first of duplicate unkeyed tasks must patch it in-place.
-        let norm_doc = AutomergeDocHandle::new_empty();
-        norm_doc
-            .set_root_property(
-                "tasks".to_owned(),
-                json!([
-                    { "title": "Remote unkeyed first", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false },
-                    { "title": "Legacy no bucket", "estimatedPomodoros": 2, "completedPomodoros": 0, "isCompleted": false }
-                ])
-                .to_string(),
-            )
-            .unwrap();
-        let norm_prev = json!([
-            { "title": "Legacy no bucket", "estimatedPomodoros": 2, "completedPomodoros": 0, "isCompleted": false, "bucket": "backlog" }
-        ])
-        .to_string();
-        let norm_next = json!([
-            { "title": "Legacy edited", "estimatedPomodoros": 2, "completedPomodoros": 0, "isCompleted": true, "bucket": "backlog" }
-        ])
-        .to_string();
-        assert!(norm_doc
-            .apply_tasks_diff_in_place(norm_prev, norm_next)
-            .unwrap());
-        let norm_tasks: JsonValue =
-            serde_json::from_str(&norm_doc.get_property("tasks".to_owned()).unwrap()).unwrap();
-        assert_eq!(norm_tasks[0]["title"], "Remote unkeyed first");
-        assert_eq!(norm_tasks[1]["title"], "Legacy edited");
-        assert_eq!(norm_tasks[1]["isCompleted"], true);
-
-        // Duplicate unkeyed edit [U, U] -> [U', U] patches slot 0 without dropping/reordering slot 1.
-        let dup_doc = AutomergeDocHandle::new_empty();
-        let dup_init = json!([
-            { "title": "Same", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false },
-            { "title": "Same", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false }
-        ])
-        .to_string();
-        dup_doc
-            .set_root_property("tasks".to_owned(), dup_init.clone())
-            .unwrap();
-        let dup_next = json!([
-            { "title": "First Edited", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false },
-            { "title": "Same", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false }
-        ])
-        .to_string();
-        assert!(dup_doc.apply_tasks_diff_in_place(dup_init, dup_next).unwrap());
-        let dup_out: JsonValue =
-            serde_json::from_str(&dup_doc.get_property("tasks".to_owned()).unwrap()).unwrap();
-        assert_eq!(dup_out[0]["title"], "First Edited");
-        assert_eq!(dup_out[1]["title"], "Same");
     }
 
     #[test]
@@ -2268,7 +2087,356 @@ mod tests {
     }
 
     #[test]
-    fn unkeyed_and_blank_id_todos_and_comments_diff_in_place_without_spurious_lists() {
+    fn a_remote_that_cannot_be_given_ids_is_reported_as_one_that_cannot_be_folded() {
+        let local = AutomergeDocHandle::new_empty();
+        local
+            .append_task(json!({"id": "t", "title": "T"}).to_string())
+            .unwrap();
+        // A task with no id, nested past what can be read.
+        use automerge::transaction::Transactable;
+        let mut remote = Automerge::new();
+        remote
+            .transact::<_, _, automerge::AutomergeError>(|tx| {
+                let tasks = tx.put_object(ROOT, "tasks", automerge::ObjType::List)?;
+                let mut at = tx.insert_object(&tasks, 0, automerge::ObjType::Map)?;
+                for _ in 0..70 {
+                    at = tx.put_object(&at, "n", automerge::ObjType::Map)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        let error = local.prepare_remote_merge(remote.save(), true).err().unwrap();
+
+        // The code the app offers an overwrite of the remote for.
+        assert!(
+            error.starts_with("[FOREIGN_MERGE_UNREPRESENTABLE]"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_change_to_a_record_with_no_id_is_refused_and_nothing_is_written() {
+        // Written after the doc was opened, so no id was given to these.
+        let handle = AutomergeDocHandle::new_empty();
+        handle
+            .set_root_property(
+                "tasks".to_owned(),
+                json!([
+                    {"title": "No id"},
+                    {"id": "k", "title": "Keyed", "todos": [{"text": "bare"}]},
+                ])
+                .to_string(),
+            )
+            .unwrap();
+        let read = handle.get_property("tasks".to_owned()).unwrap();
+        let wanted = |edit: fn(&mut Vec<JsonValue>)| {
+            let mut tasks: Vec<JsonValue> = serde_json::from_str(&read).unwrap();
+            edit(&mut tasks);
+            json!(tasks).to_string()
+        };
+        let save = |next: String| handle.apply_tasks_diff_in_place(read.clone(), next);
+
+        for refused in [
+            wanted(|t| {
+                t[0]["title"] = json!("edited");
+                t[1]["title"] = json!("edited too");
+            }),
+            wanted(|t| {
+                t.remove(0);
+            }),
+            wanted(|t| t.push(json!({"title": "new, no id"}))),
+            wanted(|t| {
+                t[1]["title"] = json!("edited");
+                t[1]["todos"][0]["text"] = json!("edited");
+            }),
+        ] {
+            let error = save(refused).unwrap_err();
+            assert!(error.starts_with("[MISSING_ID]"), "{error}");
+            assert_eq!(handle.get_property("tasks".to_owned()).unwrap(), read);
+        }
+
+        assert!(save(wanted(|t| t[1]["title"] = json!("edited"))).unwrap());
+        let after: JsonValue =
+            serde_json::from_str(&handle.get_property("tasks".to_owned()).unwrap()).unwrap();
+        assert_eq!(after[0], json!({"title": "No id"}));
+        assert_eq!(after[1]["title"], "edited");
+        assert_eq!(after[1]["todos"][0], json!({"text": "bare"}));
+    }
+
+    #[test]
+    fn a_record_is_found_by_the_id_it_stores_or_by_its_shortened_form() {
+        let long = "t".repeat(200);
+        let short = crate::doc_codec::canonicalize_id(&long, crate::doc_codec::MAX_ID_CHARS);
+        let tasks = |padded: &str, long: &str| {
+            json!([
+                {"id": " w ", "title": padded, "todos": [{"id": " td ", "text": padded}]},
+                {"id": long, "title": padded},
+            ])
+        };
+        let handle = AutomergeDocHandle::new_empty();
+        handle
+            .set_root_property("tasks".to_owned(), tasks("before", &long).to_string())
+            .unwrap();
+
+        // The screen holds the long id in its shortened form.
+        handle
+            .apply_tasks_diff_in_place(
+                tasks("before", &short).to_string(),
+                tasks("after", &short).to_string(),
+            )
+            .unwrap();
+
+        let after: JsonValue =
+            serde_json::from_str(&handle.get_property("tasks".to_owned()).unwrap()).unwrap();
+        let mut expected = tasks("after", &long);
+        expected[1]["id"] = json!(long);
+        assert_eq!(after, expected);
+    }
+
+    fn only_task(handle: &AutomergeDocHandle) -> JsonValue {
+        serde_json::from_str::<JsonValue>(&handle.get_property("tasks".to_owned()).unwrap()).unwrap()
+            [0]
+        .clone()
+    }
+
+    fn update(handle: &AutomergeDocHandle, patch: JsonValue) -> Result<String, String> {
+        handle.update_task_in_place("t".to_owned(), patch.to_string(), None, NOW.to_owned())
+    }
+
+    #[test]
+    fn a_field_update_sets_and_clears_the_weekly_plan() {
+        let handle = AutomergeDocHandle::new_empty();
+        handle
+            .append_task(json!({"id": "t", "title": "T"}).to_string())
+            .unwrap();
+
+        update(&handle, json!({"weeklyPomodoroPlan": 7})).unwrap();
+        assert_eq!(only_task(&handle)["weeklyPomodoroPlan"], 7);
+
+        for bad in [json!(100), json!(-1), json!(1.5), json!("3")] {
+            let error = update(&handle, json!({"weeklyPomodoroPlan": bad})).unwrap_err();
+            assert!(error.starts_with("[INVALID_INPUT]"), "{error}");
+        }
+        assert_eq!(only_task(&handle)["weeklyPomodoroPlan"], 7);
+
+        update(&handle, json!({"weeklyPomodoroPlan": null})).unwrap();
+        assert!(only_task(&handle).get("weeklyPomodoroPlan").is_none());
+    }
+
+    #[test]
+    fn a_pomodoro_counted_from_an_older_view_adds_to_what_the_doc_holds() {
+        let task = |count: Option<i64>| {
+            let mut task = json!({"id": "t", "title": "T"});
+            if let Some(count) = count {
+                task["completedPomodoros"] = json!(count);
+            }
+            json!([task]).to_string()
+        };
+        let cases = [
+            // In the doc (synced from the desktop), on the screen, then saved.
+            (Some(3), Some(0), Some(1), 4),
+            (Some(2), None, Some(1), 3),
+            (Some(5), Some(5), Some(2), 2),
+            // Never below zero.
+            (Some(1), Some(3), Some(0), 0),
+        ];
+
+        for (stored, shown, saved, expected) in cases {
+            let handle = AutomergeDocHandle::new_empty();
+            handle
+                .set_root_property("tasks".to_owned(), task(stored))
+                .unwrap();
+            handle
+                .apply_tasks_diff_in_place(task(shown), task(saved))
+                .unwrap();
+            assert_eq!(
+                only_task(&handle)["completedPomodoros"],
+                expected,
+                "stored {stored:?}, shown {shown:?}, saved {saved:?}"
+            );
+        }
+    }
+
+    /// What a reorder does, said the slow and obvious way: keep the longest run
+    /// already in order, then put every other wanted record, lowest wanted
+    /// place first, before the first record that belongs after it.
+    fn reordered_by_hand(doc: &[String], wanted: &[String]) -> Vec<String> {
+        let place = |id: &String| wanted.iter().position(|w| w == id);
+        let ranked: Vec<(usize, usize)> = doc
+            .iter()
+            .enumerate()
+            .filter_map(|(at, id)| place(id).map(|rank| (at, rank)))
+            .collect();
+        if ranked.windows(2).all(|w| w[0].1 < w[1].1) {
+            return doc.to_vec();
+        }
+        let mut length = vec![1; ranked.len()];
+        let mut before = vec![None; ranked.len()];
+        for i in 0..ranked.len() {
+            for j in 0..i {
+                if ranked[j].1 < ranked[i].1 && length[j] + 1 > length[i] {
+                    length[i] = length[j] + 1;
+                    before[i] = Some(j);
+                }
+            }
+        }
+        let longest = *length.iter().max().unwrap();
+        let mut stays = HashSet::new();
+        let mut step = length.iter().position(|&l| l == longest);
+        while let Some(i) = step {
+            stays.insert(ranked[i].0);
+            step = before[i];
+        }
+        let mut moved: Vec<(usize, String)> = ranked
+            .iter()
+            .filter(|(at, _)| !stays.contains(at))
+            .map(|&(at, rank)| (rank, doc[at].clone()))
+            .collect();
+        moved.sort_by_key(|(rank, _)| *rank);
+        let mut result: Vec<String> = doc
+            .iter()
+            .enumerate()
+            .filter(|(at, id)| place(id).is_none() || stays.contains(at))
+            .map(|(_, id)| id.clone())
+            .collect();
+        for (rank, id) in moved {
+            let at = result
+                .iter()
+                .position(|other| place(other).is_some_and(|r| r > rank))
+                .unwrap_or(result.len());
+            result.insert(at, id);
+        }
+        result
+    }
+
+    fn task_list(ids: &[String]) -> String {
+        json!(ids
+            .iter()
+            .map(|id| json!({"id": id, "title": id}))
+            .collect::<Vec<_>>())
+        .to_string()
+    }
+
+    fn stored_ids(handle: &AutomergeDocHandle) -> Vec<String> {
+        serde_json::from_str::<Vec<JsonValue>>(&handle.get_property("tasks".to_owned()).unwrap())
+            .unwrap()
+            .iter()
+            .map(|task| task["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_reorder_moves_records_as_it_always_has() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut random = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below.max(1) as u64) as usize
+        };
+        let mut shuffled = |ids: &[String]| {
+            let mut ids = ids.to_vec();
+            for i in (1..ids.len()).rev() {
+                ids.swap(i, random(i + 1));
+            }
+            ids
+        };
+
+        for case in 0..400 {
+            let on_screen: Vec<String> = (0..2 + case % 9).map(|i| format!("s{i}")).collect();
+            let mut in_doc = on_screen.clone();
+            // Records another device added, and now and then a repeated id.
+            in_doc.extend((0..case % 4).map(|i| format!("r{i}")));
+            if case % 5 == 0 {
+                in_doc.push(on_screen[0].clone());
+            }
+            let (in_doc, read, wanted) = (shuffled(&in_doc), shuffled(&on_screen), shuffled(&on_screen));
+            if read == wanted {
+                continue;
+            }
+
+            let handle = AutomergeDocHandle::new_empty();
+            handle
+                .set_root_property("tasks".to_owned(), task_list(&in_doc))
+                .unwrap();
+            handle
+                .apply_tasks_diff_in_place(task_list(&read), task_list(&wanted))
+                .unwrap();
+
+            assert_eq!(
+                stored_ids(&handle),
+                reordered_by_hand(&in_doc, &wanted),
+                "doc {in_doc:?}, wanted {wanted:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shortened_id_does_not_take_the_place_of_a_record_stored_under_it() {
+        let long = "x".repeat(200);
+        let short = canonicalize_id(&long, MAX_ID_CHARS);
+        let handle = AutomergeDocHandle::new_empty();
+        handle
+            .set_root_property("tasks".to_owned(), task_list(&[short.clone(), long.clone()]))
+            .unwrap();
+
+        handle
+            .apply_tasks_diff_in_place(
+                task_list(&[short.clone(), long.clone()]),
+                task_list(&[long.clone(), short.clone()]),
+            )
+            .unwrap();
+
+        assert_eq!(stored_ids(&handle), [long, short]);
+    }
+
+    #[test]
+    fn five_thousand_tasks_can_be_turned_around_quickly() {
+        let ids: Vec<String> = (0..5000).map(|i| format!("t{i}")).collect();
+        let reversed: Vec<String> = ids.iter().rev().cloned().collect();
+        let handle = AutomergeDocHandle::new_empty();
+        handle
+            .set_root_property("tasks".to_owned(), task_list(&ids))
+            .unwrap();
+
+        let started = std::time::Instant::now();
+        handle
+            .apply_tasks_diff_in_place(task_list(&ids), task_list(&reversed))
+            .unwrap();
+        let took = started.elapsed();
+
+        assert_eq!(stored_ids(&handle), reversed);
+        assert!(took.as_secs() < 30, "took {took:?}");
+    }
+
+    #[test]
+    fn a_todo_moved_to_no_target_goes_to_the_end() {
+        let handle = AutomergeDocHandle::new_empty();
+        handle
+            .append_task(
+                json!({"id": "t", "title": "T", "todos": [
+                    {"id": "a", "text": "a"},
+                    {"id": "b", "text": "b"},
+                    {"id": "c", "text": "c"},
+                ]})
+                .to_string(),
+            )
+            .unwrap();
+
+        update(&handle, json!({"todoOps": {"reorder": {"movingId": "a", "targetId": null}}})).unwrap();
+
+        let order: Vec<JsonValue> = only_task(&handle)["todos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].clone())
+            .collect();
+        assert_eq!(order, [json!("b"), json!("c"), json!("a")]);
+    }
+
+    #[test]
+    fn todos_and_comments_diff_in_place_without_spurious_lists() {
         let base = AutomergeDocHandle::new_empty();
         base.set_root_property(
             "tasks".to_owned(),
@@ -2305,7 +2473,7 @@ mod tests {
         let mobile = AutomergeDocHandle::load_bytes(base_bytes.clone()).unwrap();
         let desktop = AutomergeDocHandle::load_bytes(base_bytes).unwrap();
 
-        // 1. Edit ID-less todo, blank-ID todo, and ID-less comment on mobile WITHOUT
+        // 1. Edit todos and a comment that were written without ids, on mobile, WITHOUT
         //    changing the parent title (and leave t-no-children with empty todos/comments).
         let prev_json = mobile.get_property("tasks".to_owned()).unwrap();
         let mut next_arr: Vec<JsonValue> = serde_json::from_str(&prev_json).unwrap();
@@ -2313,7 +2481,8 @@ mod tests {
         next_arr[0]["todos"][0]["completed"] = json!(true);
         next_arr[0]["todos"][1]["text"] = json!("Blank id todo edited");
         next_arr[0]["todos"].as_array_mut().unwrap().push(json!({
-            "text": "Added unkeyed todo",
+            "id": "td-added",
+            "text": "Added todo",
             "completed": false
         }));
         next_arr[0]["comments"][0]["text"] = json!("Edited comment");
@@ -2326,7 +2495,7 @@ mod tests {
             mobile
                 .apply_tasks_diff_in_place(prev_json, serde_json::to_string(&next_arr).unwrap())
                 .unwrap(),
-            "editing unkeyed todos/comments must return true"
+            "editing todos/comments must return true"
         );
 
         // Desktop concurrently toggles keyed todo & appends a keyed comment.
@@ -2355,7 +2524,7 @@ mod tests {
             .iter()
             .any(|t| t["text"] == "Edited todo" && t["completed"] == true));
         assert!(todos.iter().any(|t| t["text"] == "Blank id todo edited"));
-        assert!(todos.iter().any(|t| t["text"] == "Added unkeyed todo"));
+        assert!(todos.iter().any(|t| t["text"] == "Added todo"));
         assert!(todos
             .iter()
             .any(|t| t["id"] == "td-keyed" && t["completed"] == true));
@@ -2430,341 +2599,6 @@ mod tests {
             .unwrap()
             .iter()
             .any(|t| t["id"] == "td-keyed" && t["text"] == "Keyed todo revived"));
-    }
-
-    #[test]
-    fn unkeyed_safe_delete_identity_gap_matching_and_reorder_resist_divergence() {
-        // 1. Validation Repro #2: live [B, C], baseline [A, B], next [B] -> C MUST survive!
-        let d1 = AutomergeDocHandle::new_empty();
-        d1.set_root_property(
-            "tasks".to_owned(),
-            json!([
-                { "title": "Task B", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false },
-                { "title": "Task C", "estimatedPomodoros": 2, "completedPomodoros": 0, "isCompleted": false }
-            ])
-            .to_string(),
-        )
-        .unwrap();
-        let prev1 = json!([
-            { "title": "Task A", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false },
-            { "title": "Task B", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false }
-        ])
-        .to_string();
-        let next1 = json!([
-            { "title": "Task B", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false }
-        ])
-        .to_string();
-        d1.apply_tasks_diff_in_place(prev1, next1).unwrap();
-        let out1: JsonValue =
-            serde_json::from_str(&d1.get_property("tasks".to_owned()).unwrap()).unwrap();
-        let titles1: Vec<&str> = out1
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["title"].as_str().unwrap())
-            .collect();
-        assert_eq!(titles1, vec!["Task B", "Task C"], "remote C must not be deleted");
-
-        // 2. Validation Repro #3: live [A, B-remote(desc), K], baseline [A, B, K], next [B-local, K]
-        //    -> A deleted, B-local keeps remote description on B's own ObjId!
-        let d2 = AutomergeDocHandle::new_empty();
-        d2.set_root_property(
-            "tasks".to_owned(),
-            json!([
-                { "title": "Task A", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false },
-                { "title": "Task B", "description": "Remote B desc", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false },
-                { "id": "K", "title": "Keyed K", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false }
-            ])
-            .to_string(),
-        )
-        .unwrap();
-        let prev2 = json!([
-            { "title": "Task A", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false },
-            { "title": "Task B", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false },
-            { "id": "K", "title": "Keyed K", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false }
-        ])
-        .to_string();
-        let next2 = json!([
-            { "title": "Task B", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": true },
-            { "id": "K", "title": "Keyed K", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false }
-        ])
-        .to_string();
-        assert!(d2.apply_tasks_diff_in_place(prev2, next2).unwrap());
-        let out2: JsonValue =
-            serde_json::from_str(&d2.get_property("tasks".to_owned()).unwrap()).unwrap();
-        assert_eq!(out2.as_array().unwrap().len(), 2);
-        let b2 = out2
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["title"] == "Task B")
-            .unwrap();
-        assert_eq!(b2["isCompleted"], true);
-        assert_eq!(
-            b2["description"], "Remote B desc",
-            "delete+edit must preserve remote description on B's ObjId"
-        );
-
-        // 3. Red-Team P0-1a: duplicate legacy tasks omitting `bucket` — deleting 1 of 2 when
-        //    remote already deleted 1 MUST keep 1 surviving copy (never wipe to [])!
-        let d3 = AutomergeDocHandle::new_empty();
-        d3.set_root_property(
-            "tasks".to_owned(),
-            json!([{ "title": "A" }]).to_string(),
-        )
-        .unwrap();
-        let prev3 = json!([
-            { "title": "A", "bucket": "backlog", "estimatedPomodoros": 0, "completedPomodoros": 0, "isCompleted": false },
-            { "title": "A", "bucket": "backlog", "estimatedPomodoros": 0, "completedPomodoros": 0, "isCompleted": false }
-        ])
-        .to_string();
-        let next3 = json!([
-            { "title": "A", "bucket": "backlog", "estimatedPomodoros": 0, "completedPomodoros": 0, "isCompleted": false }
-        ])
-        .to_string();
-        d3.apply_tasks_diff_in_place(prev3, next3).unwrap();
-        let out3: JsonValue =
-            serde_json::from_str(&d3.get_property("tasks".to_owned()).unwrap()).unwrap();
-        assert_eq!(
-            out3.as_array().unwrap().len(),
-            1,
-            "surviving legacy duplicate omitting bucket must not be deleted"
-        );
-
-        // 4. Red-Team P0-1b: distinct legacy tasks sharing title omitting `bucket`.
-        let d4 = AutomergeDocHandle::new_empty();
-        d4.set_root_property(
-            "tasks".to_owned(),
-            json!([{ "title": "Standup", "isCompleted": true }]).to_string(),
-        )
-        .unwrap();
-        let prev4 = json!([
-            { "title": "Standup", "isCompleted": false, "bucket": "backlog", "estimatedPomodoros": 0, "completedPomodoros": 0 },
-            { "title": "Standup", "isCompleted": true, "bucket": "backlog", "estimatedPomodoros": 0, "completedPomodoros": 0 }
-        ])
-        .to_string();
-        let next4 = json!([
-            { "title": "Standup", "isCompleted": true, "bucket": "backlog", "estimatedPomodoros": 0, "completedPomodoros": 0 }
-        ])
-        .to_string();
-        d4.apply_tasks_diff_in_place(prev4, next4).unwrap();
-        let out4: JsonValue =
-            serde_json::from_str(&d4.get_property("tasks".to_owned()).unwrap()).unwrap();
-        assert_eq!(out4.as_array().unwrap().len(), 1);
-        assert_eq!(out4[0]["isCompleted"], true);
-
-        // 5. Red-Team P0-2: multi-item gap with shared default scalars must NOT leak A's remote
-        //    description onto unrelated new task C!
-        let d5 = AutomergeDocHandle::new_empty();
-        d5.set_root_property(
-            "tasks".to_owned(),
-            json!([
-                { "title": "Buy milk", "description": "Remote secret", "bucket": "backlog", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false },
-                { "title": "Write spec", "bucket": "backlog", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false }
-            ])
-            .to_string(),
-        )
-        .unwrap();
-        let prev5 = json!([
-            { "title": "Buy milk", "bucket": "backlog", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false },
-            { "title": "Write spec", "bucket": "backlog", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false }
-        ])
-        .to_string();
-        let next5 = json!([
-            { "title": "Call dentist", "bucket": "backlog", "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false }
-        ])
-        .to_string();
-        d5.apply_tasks_diff_in_place(prev5, next5).unwrap();
-        let out5: JsonValue =
-            serde_json::from_str(&d5.get_property("tasks".to_owned()).unwrap()).unwrap();
-        assert_eq!(out5.as_array().unwrap().len(), 1);
-        assert_eq!(out5[0]["title"], "Call dentist");
-        assert!(
-            out5[0].get("description").is_none(),
-            "unrelated new task must never inherit deleted task's remote description"
-        );
-
-        // 6. Red-Team P0-5: duplicate anchors [X, A, X, X, B] -> [A, X, X, B2] preserves B's desc.
-        let d6 = AutomergeDocHandle::new_empty();
-        d6.set_root_property(
-            "tasks".to_owned(),
-            json!([
-                { "title": "X", "isCompleted": true },
-                { "title": "A", "isCompleted": false },
-                { "title": "X", "isCompleted": true },
-                { "title": "X", "isCompleted": true },
-                { "title": "B", "isCompleted": false, "description": "Keep B desc" }
-            ])
-            .to_string(),
-        )
-        .unwrap();
-        let prev6 = json!([
-            { "title": "X", "isCompleted": true },
-            { "title": "A", "isCompleted": false },
-            { "title": "X", "isCompleted": true },
-            { "title": "X", "isCompleted": true },
-            { "title": "B", "isCompleted": false }
-        ])
-        .to_string();
-        let next6 = json!([
-            { "title": "A", "isCompleted": false },
-            { "title": "X", "isCompleted": true },
-            { "title": "X", "isCompleted": true },
-            { "title": "B", "isCompleted": true }
-        ])
-        .to_string();
-        d6.apply_tasks_diff_in_place(prev6, next6).unwrap();
-        let out6: JsonValue =
-            serde_json::from_str(&d6.get_property("tasks".to_owned()).unwrap()).unwrap();
-        assert_eq!(out6.as_array().unwrap().len(), 4);
-        let b6 = out6
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["title"] == "B")
-            .unwrap();
-        assert_eq!(b6["isCompleted"], true);
-        assert_eq!(b6["description"], "Keep B desc");
-
-        // 7. Red-Team P1-2: Delete(A) must NOT delete C matching only on description with conflicting title.
-        let d7 = AutomergeDocHandle::new_empty();
-        d7.set_root_property(
-            "tasks".to_owned(),
-            json!([{ "title": "Q2 Roadmap", "description": "Weekly checklist" }]).to_string(),
-        )
-        .unwrap();
-        let prev7 = json!([{ "title": "Q1 Cleanup", "description": "Weekly checklist" }]).to_string();
-        d7.apply_tasks_diff_in_place(prev7, "[]".to_owned()).unwrap();
-        let out7: JsonValue =
-            serde_json::from_str(&d7.get_property("tasks".to_owned()).unwrap()).unwrap();
-        assert_eq!(out7.as_array().unwrap().len(), 1);
-        assert_eq!(out7[0]["title"], "Q2 Roadmap");
-
-        // 8. Red-Team P1-3: Unkeyed reorder [U1, U2] -> [U2, U1] persists new order.
-        let d8 = AutomergeDocHandle::new_empty();
-        let init8 = json!([
-            { "title": "U1", "isCompleted": false },
-            { "title": "U2", "isCompleted": false }
-        ])
-        .to_string();
-        d8.set_root_property("tasks".to_owned(), init8.clone()).unwrap();
-        let next8 = json!([
-            { "title": "U2", "isCompleted": false },
-            { "title": "U1", "isCompleted": false }
-        ])
-        .to_string();
-        assert!(d8.apply_tasks_diff_in_place(init8, next8).unwrap());
-        let out8: JsonValue =
-            serde_json::from_str(&d8.get_property("tasks".to_owned()).unwrap()).unwrap();
-        assert_eq!(out8[0]["title"], "U2");
-        assert_eq!(out8[1]["title"], "U1");
-
-        // 9. Q2-A: Patch on remotely deleted unkeyed task re-inserts (add-wins) without touching C.
-        let d9 = AutomergeDocHandle::new_empty();
-        d9.set_root_property(
-            "tasks".to_owned(),
-            json!([{ "title": "Remote C", "isCompleted": false }]).to_string(),
-        )
-        .unwrap();
-        let prev9 = json!([{ "title": "Deleted A", "isCompleted": false }]).to_string();
-        let next9 = json!([{ "title": "Edited A", "isCompleted": true }]).to_string();
-        assert!(d9.apply_tasks_diff_in_place(prev9, next9).unwrap());
-        let out9: JsonValue =
-            serde_json::from_str(&d9.get_property("tasks".to_owned()).unwrap()).unwrap();
-        let titles9: Vec<&str> = out9
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["title"].as_str().unwrap())
-            .collect();
-        assert_eq!(titles9, vec!["Remote C", "Edited A"]);
-
-        // 10. Float vs int canonicalization + 2-field unkeyed todo concurrent cases.
-        let d10 = AutomergeDocHandle::new_empty();
-        d10.set_root_property(
-            "tasks".to_owned(),
-            json!([
-                {
-                    "id": "t-todo-2f",
-                    "title": "Parent",
-                    "todos": [
-                        { "text": "Legacy", "completed": true }
-                    ]
-                },
-                {
-                    "id": "t-todo-2f-ren",
-                    "title": "Parent 2",
-                    "todos": [
-                        { "text": "Remote rename", "completed": false }
-                    ]
-                }
-            ])
-            .to_string(),
-        )
-        .unwrap();
-        let prev10 = json!([
-            { "id": "t-todo-2f", "title": "Parent", "todos": [{ "text": "Legacy", "completed": false }] },
-            { "id": "t-todo-2f-ren", "title": "Parent 2", "todos": [{ "text": "Legacy", "completed": false }] }
-        ])
-        .to_string();
-        let next10 = json!([
-            { "id": "t-todo-2f", "title": "Parent", "todos": [{ "text": "Edited", "completed": false }] },
-            { "id": "t-todo-2f-ren", "title": "Parent 2", "todos": [{ "text": "Legacy", "completed": true }] }
-        ])
-        .to_string();
-        assert!(d10.apply_tasks_diff_in_place(prev10, next10).unwrap());
-        let out10: JsonValue =
-            serde_json::from_str(&d10.get_property("tasks".to_owned()).unwrap()).unwrap();
-        // Remote toggle + local rename merges onto the same todo via matching `text: "Legacy"`.
-        assert_eq!(out10[0]["todos"].as_array().unwrap().len(), 1);
-        assert_eq!(out10[0]["todos"][0]["text"], "Edited");
-        assert_eq!(out10[0]["todos"][0]["completed"], true);
-        // Documented Q2-A trade-off: remote rename + local toggle on 2-field id-less todo keeps both.
-        assert_eq!(out10[1]["todos"].as_array().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn unkeyed_5000_legacy_tasks_scale_without_quadratic_memory() {
-        let n = 5000usize;
-        let disk_tasks: Vec<JsonValue> = (0..n)
-            .map(|i| json!({ "title": format!("Legacy {i}"), "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false }))
-            .collect();
-        let prev_tasks: Vec<JsonValue> = (0..n)
-            .map(|i| json!({ "title": format!("Legacy {i}"), "estimatedPomodoros": 1, "completedPomodoros": 0, "isCompleted": false, "bucket": "backlog" }))
-            .collect();
-        let mut next_tasks = prev_tasks.clone();
-        next_tasks[2500]["isCompleted"] = json!(true);
-        next_tasks.remove(100);
-
-        let handle = AutomergeDocHandle::new_empty();
-        handle
-            .set_root_property("tasks".to_owned(), serde_json::to_string(&disk_tasks).unwrap())
-            .unwrap();
-
-        let prev_json = serde_json::to_string(&prev_tasks).unwrap();
-        let next_json = serde_json::to_string(&next_tasks).unwrap();
-
-        let started = std::time::Instant::now();
-        // No-op diff must return false cleanly in O(N).
-        assert!(!handle
-            .apply_tasks_diff_in_place(prev_json.clone(), prev_json.clone())
-            .unwrap());
-        // Single edit + single delete across 5,000 legacy tasks omitting `bucket`.
-        assert!(handle
-            .apply_tasks_diff_in_place(prev_json, next_json)
-            .unwrap());
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed.as_secs() < 10,
-            "5000 unkeyed task diff took {:?}, expected linear-memory speed",
-            elapsed
-        );
-        let out: JsonValue =
-            serde_json::from_str(&handle.get_property("tasks".to_owned()).unwrap()).unwrap();
-        let arr = out.as_array().unwrap();
-        assert_eq!(arr.len(), n - 1);
-        assert!(arr.iter().any(|t| t["title"] == "Legacy 2500" && t["isCompleted"] == true));
-        assert!(!arr.iter().any(|t| t["title"] == "Legacy 100"));
     }
 
     #[test]
@@ -2883,240 +2717,4 @@ mod tests {
         assert!(!empty.has_unsaved_changes().unwrap());
     }
 
-    #[test]
-    fn red_team_post_fix_unkeyed_regressions() {
-        // 1. P0: Tier 1a/1b surviving anchors claim BEFORE active Delete/Patch.
-        //    prev = [A, B, A], live = [B, A], next = [B, A] -> surviving A must NOT be wiped!
-        let d1 = AutomergeDocHandle::new_empty();
-        d1.set_root_property(
-            "tasks".to_owned(),
-            json!([
-                { "title": "B", "isCompleted": false },
-                { "title": "A", "isCompleted": false }
-            ])
-            .to_string(),
-        )
-        .unwrap();
-        let prev1 = json!([
-            { "title": "A", "isCompleted": false },
-            { "title": "B", "isCompleted": false },
-            { "title": "A", "isCompleted": false }
-        ])
-        .to_string();
-        let next1 = json!([
-            { "title": "B", "isCompleted": false },
-            { "title": "A", "isCompleted": false }
-        ])
-        .to_string();
-        d1.apply_tasks_diff_in_place(prev1, next1).unwrap();
-        let out1: JsonValue =
-            serde_json::from_str(&d1.get_property("tasks".to_owned()).unwrap()).unwrap();
-        let titles1: Vec<&str> = out1
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["title"].as_str().unwrap())
-            .collect();
-        assert_eq!(titles1, vec!["B", "A"]);
-
-        // 2. P1: moved_by_key keyed by prev_unkeyed preserves concurrent remote edits on reorder.
-        let d2 = AutomergeDocHandle::new_empty();
-        d2.set_root_property(
-            "tasks".to_owned(),
-            json!([
-                { "title": "U1", "isCompleted": false, "description": "Remote note" },
-                { "title": "U2", "isCompleted": false }
-            ])
-            .to_string(),
-        )
-        .unwrap();
-        let prev2 = json!([
-            { "title": "U1", "isCompleted": false },
-            { "title": "U2", "isCompleted": false }
-        ])
-        .to_string();
-        let next2 = json!([
-            { "title": "U2", "isCompleted": false },
-            { "title": "U1", "isCompleted": false }
-        ])
-        .to_string();
-        d2.apply_tasks_diff_in_place(prev2, next2).unwrap();
-        let out2: JsonValue =
-            serde_json::from_str(&d2.get_property("tasks".to_owned()).unwrap()).unwrap();
-        assert_eq!(out2[0]["title"], "U2");
-        assert_eq!(out2[1]["title"], "U1");
-        assert_eq!(out2[1]["description"], "Remote note");
-
-        // 3. P1: Tier 1a duplicate matching prefers exact/nearest index ([A0, B, A2] -> [B, A2]).
-        let d3 = AutomergeDocHandle::new_empty();
-        d3.set_root_property(
-            "tasks".to_owned(),
-            json!([
-                { "title": "A", "isCompleted": false },
-                { "title": "B", "isCompleted": false },
-                { "title": "A", "isCompleted": false }
-            ])
-            .to_string(),
-        )
-        .unwrap();
-        let prev3 = d3.get_property("tasks".to_owned()).unwrap();
-        let next3 = json!([
-            { "title": "B", "isCompleted": false },
-            { "title": "A", "isCompleted": false }
-        ])
-        .to_string();
-        d3.apply_tasks_diff_in_place(prev3, next3).unwrap();
-        let out3: JsonValue =
-            serde_json::from_str(&d3.get_property("tasks".to_owned()).unwrap()).unwrap();
-        let titles3: Vec<&str> = out3
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["title"].as_str().unwrap())
-            .collect();
-        assert_eq!(titles3, vec!["B", "A"]);
-
-        // 4. P1: Tier 3 global best-score-first stops Delete(0) from stealing Patch(1).
-        let d4 = AutomergeDocHandle::new_empty();
-        d4.set_root_property(
-            "tasks".to_owned(),
-            json!([
-                { "title": "Standup", "description": "Team sync", "isCompleted": false, "updatedAt": "remote" }
-            ])
-            .to_string(),
-        )
-        .unwrap();
-        let prev4 = json!([
-            { "title": "Standup", "isCompleted": false },
-            { "title": "Standup", "description": "Team sync", "isCompleted": false }
-        ])
-        .to_string();
-        let next4 = json!([
-            { "title": "Standup", "description": "Team sync", "isCompleted": true }
-        ])
-        .to_string();
-        d4.apply_tasks_diff_in_place(prev4, next4).unwrap();
-        let out4: JsonValue =
-            serde_json::from_str(&d4.get_property("tasks".to_owned()).unwrap()).unwrap();
-        assert_eq!(out4.as_array().unwrap().len(), 1);
-        assert_eq!(out4[0]["isCompleted"], true);
-        assert_eq!(out4[0]["updatedAt"], "remote");
-
-        // 5. P1: 66 duplicate-title tasks edited remotely — Delete(0) must NOT delete surviving anchor 65.
-        let prev5_arr: Vec<JsonValue> = (0..66)
-            .map(|i| json!({ "title": "Daily check", "estimatedPomodoros": i + 1, "isCompleted": false }))
-            .collect();
-        let live5_arr: Vec<JsonValue> = (0..66)
-            .map(|i| json!({ "title": "Daily check", "estimatedPomodoros": i + 1, "isCompleted": false, "updatedAt": "remote" }))
-            .collect();
-        let mut next5_arr = prev5_arr.clone();
-        next5_arr.remove(0);
-        let d5 = AutomergeDocHandle::new_empty();
-        d5.set_root_property("tasks".to_owned(), serde_json::to_string(&live5_arr).unwrap())
-            .unwrap();
-        d5.apply_tasks_diff_in_place(
-            serde_json::to_string(&prev5_arr).unwrap(),
-            serde_json::to_string(&next5_arr).unwrap(),
-        )
-        .unwrap();
-        let out5: JsonValue =
-            serde_json::from_str(&d5.get_property("tasks".to_owned()).unwrap()).unwrap();
-        assert!(out5
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["estimatedPomodoros"] == 66 && t["updatedAt"] == "remote"));
-
-        // 6. P1: Template-description collision guard on BOTH Patch and missing-title Delete.
-        let d6 = AutomergeDocHandle::new_empty();
-        d6.set_root_property(
-            "tasks".to_owned(),
-            json!([{ "title": "Q2 Roadmap", "description": "Weekly checklist", "isCompleted": false }])
-                .to_string(),
-        )
-        .unwrap();
-        d6.apply_tasks_diff_in_place(
-            json!([{ "title": "Q1 Cleanup", "description": "Weekly checklist", "isCompleted": false }])
-                .to_string(),
-            json!([{ "title": "Q1 Cleanup Done", "description": "Weekly checklist", "isCompleted": true }])
-                .to_string(),
-        )
-        .unwrap();
-        let out6: JsonValue =
-            serde_json::from_str(&d6.get_property("tasks".to_owned()).unwrap()).unwrap();
-        assert!(out6.as_array().unwrap().iter().any(|t| t["title"] == "Q2 Roadmap" && t["isCompleted"] == false));
-        assert!(out6.as_array().unwrap().iter().any(|t| t["title"] == "Q1 Cleanup Done"));
-
-        let d6b = AutomergeDocHandle::new_empty();
-        d6b.set_root_property(
-            "tasks".to_owned(),
-            json!([{ "title": "Q2 Roadmap", "description": "Weekly checklist" }]).to_string(),
-        )
-        .unwrap();
-        d6b.apply_tasks_diff_in_place(
-            json!([{ "description": "Weekly checklist" }]).to_string(),
-            "[]".to_owned(),
-        )
-        .unwrap();
-        let out6b: JsonValue =
-            serde_json::from_str(&d6b.get_property("tasks".to_owned()).unwrap()).unwrap();
-        assert_eq!(out6b.as_array().unwrap().len(), 1);
-        assert_eq!(out6b[0]["title"], "Q2 Roadmap");
-
-        // 7. P1: Large-gap (>4096) same-createdAt reorder pairs by (createdAt, title) without swapping.
-        let prev7: Vec<JsonValue> = (0..66)
-            .map(|i| json!({ "title": format!("Item {i}"), "createdAt": "2026-08-01T00:00:00Z", "isCompleted": false }))
-            .collect();
-        let mut live7 = prev7.clone();
-        live7[0]["description"] = json!("Note on Item 0");
-        let mut next7 = prev7.clone();
-        for item in &mut next7 {
-            item["isCompleted"] = json!(true);
-        }
-        next7.swap(0, 1);
-        let d7 = AutomergeDocHandle::new_empty();
-        d7.set_root_property("tasks".to_owned(), serde_json::to_string(&live7).unwrap())
-            .unwrap();
-        d7.apply_tasks_diff_in_place(
-            serde_json::to_string(&prev7).unwrap(),
-            serde_json::to_string(&next7).unwrap(),
-        )
-        .unwrap();
-        let out7: JsonValue =
-            serde_json::from_str(&d7.get_property("tasks".to_owned()).unwrap()).unwrap();
-        let item0 = out7
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["title"] == "Item 0")
-            .unwrap();
-        let item1 = out7
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["title"] == "Item 1")
-            .unwrap();
-        assert_eq!(item0["description"], "Note on Item 0");
-        assert!(item1.get("description").is_none());
-
-        // 8. P2: "Sprint 1"/"Sprint 2" -> "Sprint 3"/"Sprint 4" does NOT cross-inherit remote description.
-        let d8 = AutomergeDocHandle::new_empty();
-        d8.set_root_property(
-            "tasks".to_owned(),
-            json!([
-                { "title": "Sprint 1", "description": "Old sprint 1 notes" },
-                { "title": "Sprint 2", "description": "Old sprint 2 notes" }
-            ])
-            .to_string(),
-        )
-        .unwrap();
-        d8.apply_tasks_diff_in_place(
-            json!([{ "title": "Sprint 1" }, { "title": "Sprint 2" }]).to_string(),
-            json!([{ "title": "Sprint 3" }, { "title": "Sprint 4" }]).to_string(),
-        )
-        .unwrap();
-        let out8: JsonValue =
-            serde_json::from_str(&d8.get_property("tasks".to_owned()).unwrap()).unwrap();
-        assert!(out8.as_array().unwrap().iter().all(|t| t.get("description").is_none()));
-    }
 }

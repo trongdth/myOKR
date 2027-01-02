@@ -2,6 +2,7 @@ pub mod api;
 mod doc_codec;
 mod foreign_merge;
 mod frb_generated;
+mod legacy_ids;
 mod mutations_habits_reviews;
 mod mutations_okr;
 mod mutations_tasks;

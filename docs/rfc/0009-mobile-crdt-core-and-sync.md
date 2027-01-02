@@ -78,6 +78,17 @@ flowchart TD
    - Add `<uses-permission android:name="android.permission.INTERNET" />` to `mobile/android/app/src/main/AndroidManifest.xml`.
    - Fix BYOK Dropbox OAuth by passing `redirect_uri` identically to both `/oauth2/authorize` and `/oauth2/token` (see §6).
 
+### Records with no id
+
+Docs written by older builds hold tasks, subtasks and comments with no id (or a blank, repeated or `missing-*` placeholder one). Everything on mobile finds records by id, so those are given one instead of being matched by content at every write.
+
+- **Backfill (`mobile/rust/src/legacy_ids.rs`):** after load, chunk recovery, merge, foreign-history fold, adopting a remote, root-conflict reconciliation and import, each such record gets `legacy-<hash of its content>`, with `-1`, `-2` for identical ones. The id is derived from content so two devices that backfill the same record on their own arrive at the same id. Nothing is written when nothing needs an id.
+- **Desktop:** shows such a record under the same id (`src/lib/legacy-ids.ts`, pinned with the Rust side to `mobile/rust/tests/fixtures/legacy_id_vectors.json`), so ids on screen are unique and do not move when the list does. Its first write to tasks stores the ids on every record that lacked one, as the mobile backfill does, and it refuses a write when a `legacy-` id no longer names anything. The first-sync fold matches on the same ids without writing them.
+- **Diff writes:** `apply_tasks_diff_in_place` refuses (`MISSING_ID`) a change to a record with no id rather than guessing which one it is.
+- **Task Details** writes only what the user changed (`StorageProvider.updateTask` → `update_task_in_place` with `todoOps`/`commentOps`), so what sync brings in while it is open stays.
+- **Pomodoro count:** the diff applies how far `completedPomodoros` moved to what the doc holds, not the screen's number.
+- **Reorder** keeps the longest run already in order and moves only the rest, in O(n log n).
+
 ## 4. Data
 
 - **Automerge CRDT (`AppState`):** Zero schema changes. All 10 root keys match `src/lib/domain-types.ts`.
@@ -94,7 +105,7 @@ flowchart TD
 
 - **Persistence Rules 1–11:** Serialized queue with guaranteed settlement (Rules 1–2), non-blocking UI callers (Rule 3), full snapshot after every merge (Rule 4), corrupt stash abort-on-failure (Rule 5), fail-closed foreign-merge fold (Rule 6), no `undefined`/`null` holes or unsafe prototype keys (Rule 7), token isolation (Rule 8), off-UI-isolate async FRB (Rule 9), bounded `inactive`/`paused` flush (Rule 10), in-place item mutations with `Text`+`ScalarValue::Str` ID matching (Rule 11).
 - **Atomic rollback:** `Automerge::transact_with` ensures a failed multi-key write (`create_goal_atomic`, `delete_habit_atomic`) leaves the in-memory handle unchanged.
-- **No `FakeAsync` test deadlocks:** Widget tests running inside `testWidgets` inject an in-memory fake `AutomergeStore` (or wrap real async FFI in `tester.runAsync`), while Rust/storage integration tests run in regular `test(...)` against the freshly built debug shared library.
+- **No `FakeAsync` test deadlocks:** Widget tests running inside `testWidgets` inject an in-memory fake `AutomergeStore` or drive real async FFI through `tester.runAsync`, pumping between short runs when the work waits on writes a widget started (`runAsync` alone deadlocks; see `task_details_sheet_test.dart`). Rust/storage integration tests run in regular `test(...)` against the freshly built debug shared library.
 - **Cross-platform binary verification:** Commit a Desktop-generated `@automerge/automerge` v3 fixture containing `ObjType::Text` strings and verify two-way round-trips (Desktop -> Mobile Rust -> Desktop) with zero corruption or `ImmutableString` regressions.
 
 ## 6. Settled decisions (formerly open questions)
@@ -102,6 +113,8 @@ flowchart TD
 1. **Dropbox BYOK OAuth redirect flow — Settled (`flutter_web_auth_2` + `myokr://oauth/dropbox`):**
    - Uses `flutter_web_auth_2` (ASWebAuthenticationSession on iOS, Chrome Custom Tabs on Android) with `redirect_uri=myokr://oauth/dropbox` sent identically to **both** `/oauth2/authorize` and `/oauth2/token`, Android `CallbackActivity` intent filter + iOS URL scheme, and `minSdk = 30` (Android 11+ OS-level StrandHogg mitigation alongside `flutter_web_auth_2` #113; explicitly approved by product/release sign-off, dropping Android 7–10).
 2. **Foreground resume sync cooldown — Settled:** Minimum `60s` between automatic resume syncs (manual `Sync now` always bypasses cooldown).
+3. **Focus history of records that had no id — Settled (history is not rewritten):** older desktop builds recorded their sessions under `missing-task-N`. No task goes by such a name now, on desktop or mobile, so those sessions no longer count toward their task and focus-derived key result progress can drop. Sessions recorded from now on name the id the task keeps. Rewriting `history[].sessions[].taskId` would change how both apps' folds de-duplicate sessions, where a mistake counts a session twice.
+4. **Known limitation — a desktop edit concurrent with a mobile reorder:** a reorder deletes and reinserts the records it moves, so a record the desktop edited meanwhile can come back as two after the merge.
 
 ## 7. Build steps
 

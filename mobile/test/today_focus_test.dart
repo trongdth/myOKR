@@ -54,6 +54,25 @@ void main() {
     expect(picked[1]['id'], 'task-2');
   });
 
+  test('picking one task with no id does not rule out another', () {
+    Map<String, dynamic> task(String title, String category, int estimate) => {
+          'id': '',
+          'title': title,
+          'category': category,
+          'estimatedPomodoros': estimate,
+        };
+
+    // Budget 10: the first fits whole, the second only a share of it.
+    final picked = pickForBudget(
+      [task('small', 'do', 2), task('large', 'decide', 9)],
+      const [],
+      null,
+      {'focusDuration': 24},
+    );
+
+    expect(picked.map((t) => t['title']), ['small', 'large']);
+  });
+
   test('pickForBudget stops when the budget is exactly full', () {
     final settings = {
       'focusDuration': 240,

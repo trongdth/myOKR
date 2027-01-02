@@ -1,15 +1,13 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:myokr_mobile/src/providers/storage_provider.dart';
+import 'package:myokr_mobile/src/task_id.dart';
 import 'package:myokr_mobile/src/widgets/timer_ring.dart';
 import 'package:myokr_mobile/src/theme.dart';
 import 'package:myokr_mobile/src/widgets/task_details_sheet.dart';
 import 'package:myokr_mobile/src/widgets/settings_sheet.dart';
 import 'package:myokr_mobile/src/services/background_timer_manager.dart';
 import 'package:myokr_mobile/src/widgets/analytics_view.dart';
-
-String? _nonBlankTaskId(Object? raw) =>
-    (raw is String && raw.trim().isNotEmpty) ? raw : null;
 
 class TimerScreen extends StatefulWidget {
   final StorageProvider provider;
@@ -79,10 +77,10 @@ class _TimerScreenState extends State<TimerScreen> with SingleTickerProviderStat
   }
 
   void _toggleTimer() {
-    final activeTaskId = _nonBlankTaskId(widget.provider.activeTaskId);
+    final activeTaskId = nonBlankId(widget.provider.activeTaskId);
     final activeTask = activeTaskId != null
         ? widget.provider.tasks.firstWhere(
-            (t) => _nonBlankTaskId(t['id']) == activeTaskId,
+            (t) => nonBlankId(t['id']) == activeTaskId,
             orElse: () => <String, dynamic>{},
           )
         : null;
@@ -135,10 +133,10 @@ class _TimerScreenState extends State<TimerScreen> with SingleTickerProviderStat
       final isLongBreak = _completedPomos % pomosBeforeLong == 0;
       
       // Update active task focus counts
-      final activeId = _nonBlankTaskId(widget.provider.activeTaskId);
+      final activeId = nonBlankId(widget.provider.activeTaskId);
       if (activeId != null) {
         final updatedTasks = widget.provider.tasks.map((t) {
-          if (_nonBlankTaskId(t['id']) == activeId) {
+          if (nonBlankId(t['id']) == activeId) {
             final updated = Map<String, dynamic>.from(t);
             updated['completedPomodoros'] = ((updated['completedPomodoros'] as num?)?.toInt() ?? 0) + 1;
             return updated;
@@ -259,10 +257,10 @@ class _TimerScreenState extends State<TimerScreen> with SingleTickerProviderStat
                 : _sessionType == 'shortBreak' ? 'Short Break' 
                 : 'Long Break';
 
-    final activeTaskId = _nonBlankTaskId(widget.provider.activeTaskId);
+    final activeTaskId = nonBlankId(widget.provider.activeTaskId);
     final activeTask = activeTaskId != null
         ? widget.provider.tasks.firstWhere(
-            (t) => _nonBlankTaskId(t['id']) == activeTaskId,
+            (t) => nonBlankId(t['id']) == activeTaskId,
             orElse: () => <String, dynamic>{},
           )
         : null;
@@ -493,7 +491,7 @@ class _TimerScreenState extends State<TimerScreen> with SingleTickerProviderStat
                           // persistence failure must not block it (ticket 23).
                           unawaited(
                             widget.provider
-                                .setActiveTaskId(_nonBlankTaskId(task['id']))
+                                .setActiveTaskId(nonBlankId(task['id']))
                                 .catchError((Object e) {
                               debugPrint('setActiveTaskId failed: $e');
                             }),
@@ -554,10 +552,10 @@ class _TimerScreenState extends State<TimerScreen> with SingleTickerProviderStat
         widget.provider.tasks.map((t) => Map<String, dynamic>.from(t)).toList();
     updatedTasks[index]['completed'] = isCompleted;
 
-    final taskId = _nonBlankTaskId(updatedTasks[index]['id']);
+    final taskId = nonBlankId(updatedTasks[index]['id']);
     if (isCompleted &&
         taskId != null &&
-        _nonBlankTaskId(widget.provider.activeTaskId) == taskId) {
+        nonBlankId(widget.provider.activeTaskId) == taskId) {
       unawaited(
         widget.provider.setActiveTaskId(null).catchError((Object e) {
           debugPrint('setActiveTaskId failed: $e');
@@ -578,9 +576,9 @@ class _TimerScreenState extends State<TimerScreen> with SingleTickerProviderStat
 
   Future<void> _deleteTask(int index) async {
     final task = widget.provider.tasks[index];
-    final taskId = _nonBlankTaskId(task['id']);
+    final taskId = nonBlankId(task['id']);
     if (taskId != null &&
-        _nonBlankTaskId(widget.provider.activeTaskId) == taskId) {
+        nonBlankId(widget.provider.activeTaskId) == taskId) {
       unawaited(
         widget.provider.setActiveTaskId(null).catchError((Object e) {
           debugPrint('setActiveTaskId failed: $e');

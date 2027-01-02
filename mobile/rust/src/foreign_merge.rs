@@ -12,6 +12,7 @@ use crate::doc_codec::{
     get_root_list, is_unsafe_key, json_as_i64, put_json_field, put_text_lww, read_plain_str,
     replace_json_elem, run_tx, EntityKind, MAX_DEPTH, MAX_SAFE_INT,
 };
+use crate::legacy_ids::backfill_json;
 use crate::time_utils::session_minutes_from_iso;
 
 const FOLD_MESSAGE: &str = "Merge local data into a remote doc with no shared history";
@@ -904,6 +905,15 @@ pub fn reconcile_root_collection_conflicts(doc: &mut Automerge) -> Result<(), St
     }
     if losing_snapshots.is_empty() {
         return Ok(());
+    }
+
+    // A legacy record may have its id on one branch only. Give both the id, so
+    // the two copies are matched instead of kept twice.
+    if let Some(tasks) = view.get_mut("tasks") {
+        backfill_json(tasks)?;
+    }
+    for loser in losing_snapshots.get_mut("tasks").into_iter().flatten() {
+        backfill_json(loser)?;
     }
 
     // Collect cycleIds that have objectives across BOTH winning & losing branches

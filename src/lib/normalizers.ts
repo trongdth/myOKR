@@ -2,6 +2,8 @@
 // and the read-only MCP server. Zero Tauri, DOM, or crypto.randomUUID() calls.
 
 import { parseIsoDateParts } from './date-utils';
+import { hashHex64 } from './hash';
+import { withShownIds } from './legacy-ids';
 import {
   AMBIENT_PRESETS,
   CONFIDENCE_VALUES,
@@ -182,17 +184,6 @@ function nonEmptyString(v: unknown): string | undefined {
 
 function safeString(v: unknown, fallback = ''): string {
   return typeof v === 'string' ? v : fallback;
-}
-
-function hashHex64(input: string): string {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
-  for (let i = 0; i < input.length; i++) {
-    const ch = input.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 0x01000193);
-    h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b);
-  }
-  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
 export function canonicalizeId(raw: string, opts?: NormalizeOptions): string {
@@ -572,7 +563,7 @@ export function normalizeAppState(rawDoc: unknown, opts?: NormalizeOptions): App
     reviews: mapList(doc.reviews, normalizeReview),
     walkthroughState: normalizeWalkthroughState(doc.walkthroughState, plainOpts),
     settings: normalizeSettings(doc.settings, plainOpts),
-    tasks: mapList(doc.tasks, normalizeTask),
+    tasks: mapList(Array.isArray(doc.tasks) ? withShownIds(doc.tasks) : [], normalizeTask),
     history: aggregateHistoryByDate(
       Array.isArray(doc.history)
         ? doc.history.map((r) => normalizeDailyRecord(r, plainOpts)).filter((r): r is DailyRecord => r !== null)

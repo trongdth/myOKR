@@ -17,6 +17,10 @@ const String kForceSyncOverwritePrefKey = 'myokr_force_sync_overwrite';
 const int kDefaultCompactionThresholdBytes = 2 * 1024 * 1024; // 2 MB
 
 /// Structured exception parsed from Rust `Err("[CODE] message")` responses.
+/// [CrdtWriteException.code] for a change that is in the document but whose file
+/// write failed: a later write puts it on disk.
+const String kNotPersisted = 'NOT_PERSISTED';
+
 class CrdtWriteException implements Exception {
   final String code;
   final String message;
@@ -622,7 +626,13 @@ class AutomergeStore {
       final handle = _handle!;
       try {
         final result = await action(handle);
-        await _persistAfterLocalEdit(handle);
+        try {
+          await _persistAfterLocalEdit(handle);
+        } catch (e) {
+          final cause = CrdtWriteException.fromError(e);
+          if (cause.code == 'HANDLE_POISONED') rethrow;
+          throw CrdtWriteException(kNotPersisted, cause.message);
+        }
         return result;
       } catch (e) {
         final mapped = CrdtWriteException.fromError(e);
